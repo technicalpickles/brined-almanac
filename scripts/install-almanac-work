@@ -1,25 +1,31 @@
 #!/usr/bin/env bash
 # Installs one LaunchAgent per target repo that runs scripts/almanac-work-run --when-idle every two
 # hours, brineworks on even hours and pickleclaw on odd ones. The wrapper's budget rule and
-# unworked-report check decide whether a tick spends anything. --print renders the plists to stdout
-# and changes nothing.
+# unworked-report check decide whether a tick spends anything. --systemd installs a systemd user
+# service and timer per repo instead, for a Linux VM. --print renders what would be installed to
+# stdout and changes nothing.
 set -euo pipefail
 
 repos=(brineworks pickleclaw)
 print_only=0
+systemd=0
 
-case ${1:-} in
-  "") ;;
-  --print) print_only=1 ;;
-  -h | --help)
-    echo "Usage: scripts/install-almanac-work [--print]"
-    exit 0
-    ;;
-  *)
-    echo "install-almanac-work: unknown argument $1" >&2
-    exit 2
-    ;;
-esac
+for arg in "$@"; do
+  case $arg in
+    --print) print_only=1 ;;
+    --systemd) systemd=1 ;;
+    -h | --help)
+      echo "Usage: scripts/install-almanac-work [--systemd] [--print]"
+      echo "  --systemd  install systemd user timers (Linux) instead of LaunchAgents"
+      echo "  --print    render what would be installed to stdout and change nothing"
+      exit 0
+      ;;
+    *)
+      echo "install-almanac-work: unknown argument $arg" >&2
+      exit 2
+      ;;
+  esac
+done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -28,14 +34,25 @@ checkout=$(git -C "$here" worktree list --porcelain | sed -n '1s/^worktree //p')
 log_dir=$HOME/.local/state/brined-almanac/almanac-work
 plist_dir=$HOME/Library/LaunchAgents
 
-for value in "$checkout" "$HOME"; do
-  case $value in
-    *[\&\<\>\"\']*)
-      echo "install-almanac-work: refusing a path with XML metacharacters: $value" >&2
+if ((systemd)); then
+  # The checkout lands unquoted in ExecStart and WorkingDirectory, where whitespace splits the
+  # command and % starts a specifier.
+  case $checkout in
+    *[[:space:]%]*)
+      echo "install-almanac-work: refusing a checkout path with whitespace or %: $checkout" >&2
       exit 1
       ;;
   esac
-done
+else
+  for value in "$checkout" "$HOME"; do
+    case $value in
+      *[\&\<\>\"\']*)
+        echo "install-almanac-work: refusing a path with XML metacharacters: $value" >&2
+        exit 1
+        ;;
+    esac
+  done
+fi
 ((print_only)) || [[ -x $checkout/scripts/almanac-work-run ]] || {
   echo "install-almanac-work: $checkout/scripts/almanac-work-run does not exist; merge it to main first" >&2
   exit 1
@@ -79,6 +96,64 @@ EOF
 </plist>
 EOF
 }
+
+# Output goes to the journal: the wrapper's own lines carry timestamps and the tick log lives in
+# $log_dir. The wrapper sources its env file itself, so the units carry no environment. Each unit
+# starts at a "# --- <filename>" header line.
+render_systemd() {
+  local repo=$1 first_hour=$2
+  cat <<EOF
+# --- almanac-work-$repo.service
+[Unit]
+Description=Almanac work tick for $repo
+
+[Service]
+Type=oneshot
+WorkingDirectory=$checkout
+ExecStart=$checkout/scripts/almanac-work-run --when-idle $repo
+# --- almanac-work-$repo.timer
+[Unit]
+Description=Almanac work ticks for $repo, every two hours
+
+[Timer]
+OnCalendar=*-*-* $(printf '%02d' "$first_hour")/2:17:00
+Persistent=false
+Unit=almanac-work-$repo.service
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+install_systemd() {
+  local unit_dir=$HOME/.config/systemd/user stage name i repo
+  mkdir -p "$unit_dir"
+  # Stage in the unit dir so each mv is an atomic rename on the same filesystem.
+  stage=$(mktemp -d "$unit_dir/.stage.XXXXXX")
+  for i in "${!repos[@]}"; do
+    render_systemd "${repos[$i]}" "$i"
+  done | awk -v dir="$stage" '/^# --- /{ out = dir "/" $3; next } { print > out }'
+  for name in "$stage"/*; do
+    mv "$name" "$unit_dir/"
+  done
+  rmdir "$stage"
+  systemctl --user daemon-reload
+  for repo in "${repos[@]}"; do
+    systemctl --user enable --now "almanac-work-$repo.timer"
+    echo "install-almanac-work: enabled almanac-work-$repo.timer (journalctl --user -u almanac-work-$repo.service)"
+  done
+}
+
+if ((systemd)); then
+  if ((print_only)); then
+    for i in "${!repos[@]}"; do
+      render_systemd "${repos[$i]}" "$i"
+    done
+  else
+    install_systemd
+  fi
+  exit 0
+fi
 
 domain=gui/$(id -u)
 mkdir -p "$log_dir"
