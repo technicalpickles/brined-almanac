@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# Builds the almanac-runner OrbStack VM that runs almanac-work on systemd timers with its own
+# credentials (docs/superpowers/specs/2026-12-06-almanac-runner-vm-design.md). Run it on the Mac.
+#   scripts/runner-vm-bootstrap            create what's missing, change nothing that's already right
+#   scripts/runner-vm-bootstrap --verify   print one line per check, exit 1 on any FAIL
+# It installs no timers and places no credentials: docs/runbooks/almanac-runner.md covers both.
+set -euo pipefail
+
+vm=almanac-runner
+user=runner
+repo_url=https://github.com/technicalpickles/brined-almanac.git
+required_plugin=pstack
+
+verify=0
+case ${1:-} in
+  "") ;;
+  --verify) verify=1 ;;
+  -h | --help)
+    sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
+    exit 0
+    ;;
+  *)
+    echo "runner-vm-bootstrap: unknown argument $1" >&2
+    exit 2
+    ;;
+esac
+
+# The VM reads and writes these through OrbStack's mount of the Mac's /Users, so they are the
+# Mac's paths. They go in the VM's env file, never in the repository.
+state=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}
+transcripts=$HOME/.claude/projects
+log_dir=$HOME/.local/state/brined-almanac/almanac-work
+pull_marker=$state/transcripts/.last-pull
+
+# Step scripts go in files under /private/tmp, which OrbStack mounts, and run as `bash <file>`:
+# `bash -c` through orb mangles quoting.
+steps=$(mktemp -d /private/tmp/runner-vm-bootstrap.XXXXXX)
+trap 'rm -rf "$steps"' EXIT
+
+# `orb -m` inherits the Mac's cwd, which may not exist in the VM; run from /.
+in_vm() {
+  local as=$1 script=$2
+  shift 2
+  (cd / && orb -m "$vm" -u "$as" bash "$steps/$script" "$@")
+}
+
+vm_status() { orb list 2>/dev/null | awk -v vm="$vm" '$1 == vm { print $2 }'; }
+
+marketplace_for() {
+  jq -r --arg p "$1" '.[] | select(.id | startswith($p + "@")) | .id | sub("^[^@]*@"; "")' \
+    <<<"$(claude plugin list --json)" | head -n1
+}
+
+cat >"$steps/root.sh" <<'EOF'
+set -euo pipefail
+user=$1
+say() { printf '%s\n' "$*"; }
+
+if id "$user" >/dev/null 2>&1; then say "already: user $user"; else
+  useradd -m -s /bin/bash "$user"
+  say "created: user $user"
+fi
+
+if [ "$(loginctl show-user "$user" -p Linger --value 2>/dev/null)" = yes ]; then say "already: linger"; else
+  loginctl enable-linger "$user"
+  say "enabled: linger"
+fi
+
+keyring=/usr/share/keyrings/1password-archive-keyring.gpg
+if [ -f /etc/apt/sources.list.d/1password.list ]; then say "already: 1password apt repo"; else
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq curl gpg >/dev/null
+  curl -fsSL https://downloads.1password.com/linux/keys/1password.asc | gpg --dearmor --yes -o "$keyring"
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=$keyring] https://downloads.1password.com/linux/debian/$(dpkg --print-architecture) stable main" \
+    >/etc/apt/sources.list.d/1password.list
+  mkdir -p /etc/debsig/policies/AC2D62742012EA22 /usr/share/debsig/keyrings/AC2D62742012EA22
+  curl -fsSL https://downloads.1password.com/linux/debian/debsig/1password.pol \
+    -o /etc/debsig/policies/AC2D62742012EA22/1password.pol
+  curl -fsSL https://downloads.1password.com/linux/keys/1password.asc \
+    | gpg --dearmor --yes -o /usr/share/debsig/keyrings/AC2D62742012EA22/debsig.gpg
+  say "added: 1password apt repo"
+fi
+
+packages=(git gh jq python3 tzdata coreutils curl 1password-cli)
+missing=()
+for p in "${packages[@]}"; do
+  dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
+done
+if [ ${#missing[@]} -eq 0 ]; then say "already: packages"; else
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq "${missing[@]}" >/dev/null
+  say "installed: ${missing[*]}"
+fi
+EOF
+
+cat >"$steps/runner.sh" <<'EOF'
+set -euo pipefail
+marketplace_name=$1 marketplace_source=$2 plugin=$3 repo_url=$4 env_body=$5
+say() { printf '%s\n' "$*"; }
+cd "$HOME"
+export PATH="$HOME/.local/bin:$PATH"
+
+if command -v claude >/dev/null 2>&1; then say "already: claude"; else
+  curl -fsSL https://claude.ai/install.sh | bash >/dev/null
+  say "installed: claude $(claude --version)"
+fi
+
+if claude plugin marketplace list --json | jq -e --arg m "$marketplace_name" 'any(.[]; .name == $m)' >/dev/null; then
+  say "already: marketplace $marketplace_name"
+else
+  claude plugin marketplace add "$marketplace_source" >/dev/null
+  say "added: marketplace $marketplace_name"
+fi
+
+if claude plugin list --json | jq -e --arg id "$plugin@$marketplace_name" 'any(.[]; .id == $id and .enabled)' >/dev/null; then
+  say "already: plugin $plugin"
+else
+  claude plugin install "$plugin@$marketplace_name" >/dev/null
+  say "installed: plugin $plugin"
+fi
+
+checkout=$HOME/brined-almanac
+if [ -d "$checkout/.git" ]; then say "already: checkout"; else
+  git clone --quiet --branch main "$repo_url" "$checkout"
+  say "cloned: checkout"
+fi
+
+config=$HOME/.claude.json
+[ -f "$config" ] || echo '{}' >"$config"
+if jq -e --arg d "$checkout" '.projects[$d].hasTrustDialogAccepted == true' "$config" >/dev/null; then
+  say "already: trust"
+else
+  tmp=$(mktemp "$config.XXXXXX")
+  jq --arg d "$checkout" '.projects[$d].hasTrustDialogAccepted = true' "$config" >"$tmp"
+  mv "$tmp" "$config"
+  say "set: trust"
+fi
+
+dir=$HOME/.config/almanac-runner
+mkdir -p "$dir"
+chmod 700 "$dir"
+if [ -f "$dir/env" ] && [ "$(cat "$dir/env")" = "$env_body" ]; then say "already: env"; else
+  printf '%s\n' "$env_body" >"$dir/env.new"
+  mv "$dir/env.new" "$dir/env"
+  say "wrote: env"
+fi
+EOF
+
+cat >"$steps/verify.sh" <<'EOF'
+set -uo pipefail
+plugin=$1 pull_marker=$2 mac_mtime=$3 log_dir=$4
+export PATH="$HOME/.local/bin:$PATH"
+cd "$HOME"
+line() { printf '%s: %s\n' "$1" "$2"; }
+
+if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ]; then line linger ok; else line linger FAIL; fi
+
+for b in git gh jq python3 op claude date find; do
+  if command -v "$b" >/dev/null 2>&1; then line "bin $b" ok; else line "bin $b" "FAIL not on PATH"; fi
+done
+if [ -f /usr/share/zoneinfo/America/New_York ]; then line tzdata ok; else line tzdata FAIL; fi
+
+if claude plugin list --json 2>/dev/null | jq -e --arg p "$plugin" 'any(.[]; (.id | startswith($p + "@")) and .enabled)' >/dev/null; then
+  line "plugin $plugin" ok
+else
+  line "plugin $plugin" FAIL
+fi
+
+if jq -e --arg d "$HOME/brined-almanac" '.projects[$d].hasTrustDialogAccepted == true' "$HOME/.claude.json" >/dev/null 2>&1; then
+  line trust ok
+else
+  line trust FAIL
+fi
+
+if [ -f "$HOME/.config/almanac-runner/env" ]; then line env ok; else line env FAIL; fi
+
+if vm_mtime=$(stat -c %Y "$pull_marker" 2>/dev/null); then
+  diff=$((vm_mtime - mac_mtime))
+  if [ "${diff#-}" -le 2 ]; then line "mount mtime" ok; else line "mount mtime" "FAIL vm $vm_mtime, mac $mac_mtime"; fi
+else
+  line "mount mtime" "FAIL $pull_marker not visible in the VM"
+fi
+
+probe=$log_dir/.runner-probe.$$
+if touch "$probe" 2>/dev/null && rm -f "$probe"; then line "log dir writable" ok; else line "log dir writable" FAIL; fi
+
+token=$HOME/.config/almanac-runner/op-token
+if [ ! -e "$token" ]; then
+  line op-token "pending: Josh"
+elif [ "$(stat -c %a "$token")" = 600 ]; then
+  line op-token ok
+else
+  line op-token "FAIL mode $(stat -c %a "$token"), want 600"
+fi
+EOF
+
+if ((verify)); then
+  out=$(
+    if [ "$(vm_status)" = running ]; then echo "vm running: ok"; else echo "vm running: FAIL"; fi
+    if [ "$(vm_status)" = running ]; then
+      # /usr/bin/stat is BSD stat; a GNU stat earlier on PATH reads -f differently.
+      mac_mtime=$(/usr/bin/stat -f %m "$pull_marker" 2>/dev/null || echo 0)
+      in_vm "$user" verify.sh "$required_plugin" "$pull_marker" "$mac_mtime" "$log_dir"
+    fi
+  )
+  printf '%s\n' "$out"
+  if grep -q ': FAIL' <<<"$out"; then exit 1; fi
+  exit 0
+fi
+
+command -v orb >/dev/null || {
+  echo "runner-vm-bootstrap: orb not found; install OrbStack" >&2
+  exit 1
+}
+
+case $(vm_status) in
+  running) echo "already: vm $vm" ;;
+  "")
+    orb create ubuntu:noble "$vm" >/dev/null
+    echo "created: vm $vm"
+    ;;
+  *)
+    orb start "$vm" >/dev/null
+    echo "started: vm $vm"
+    ;;
+esac
+
+marketplace=$(marketplace_for "$required_plugin")
+[[ -n $marketplace ]] || {
+  echo "runner-vm-bootstrap: plugin $required_plugin is not installed on the Mac, so its marketplace is unknown" >&2
+  exit 1
+}
+marketplace_source=$(jq -r --arg m "$marketplace" '.[$m].source | .repo // .url // empty' \
+  "$HOME/.claude/plugins/known_marketplaces.json")
+[[ -n $marketplace_source ]] || {
+  echo "runner-vm-bootstrap: no source for marketplace $marketplace in known_marketplaces.json" >&2
+  exit 1
+}
+
+# shellcheck disable=SC2016 # $HOME and $PATH expand in the VM, when the wrapper sources this file.
+env_body=$(
+  printf '# Written by scripts/runner-vm-bootstrap. Paths are the Mac'"'"'s, seen through the OrbStack mount.\n'
+  printf 'PATH="$HOME/.local/bin:$PATH"\n'
+  printf 'BRINED_ALMANAC_STATE=%q\n' "$state"
+  printf 'ALMANAC_BUDGET_TRANSCRIPTS=%q\n' "$transcripts"
+  printf 'ALMANAC_WORK_LOG_DIR=%q\n' "$log_dir"
+  printf 'OP_TOKEN_FILE="$HOME/.config/almanac-runner/op-token"\n'
+)
+
+in_vm root root.sh "$user"
+in_vm "$user" runner.sh "$marketplace" "$marketplace_source" "$required_plugin" "$repo_url" "$env_body"
+echo "runner-vm-bootstrap: done. Next: scripts/runner-vm-bootstrap --verify"
