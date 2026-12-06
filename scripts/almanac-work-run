@@ -21,11 +21,14 @@ load_runner_credentials() {
   local token_file="${OP_TOKEN_FILE:-}"
   [[ -n $token_file && -r $token_file ]] || fail "OP_TOKEN_FILE is unset or unreadable; the runner cannot reach 1Password"
   OP_SERVICE_ACCOUNT_TOKEN="$(<"$token_file")"
+  export OP_SERVICE_ACCOUNT_TOKEN
   GH_TOKEN="$(op read op://almanac-runner/github-pat/credential 2>/dev/null)" \
     || fail "op could not read op://almanac-runner/github-pat/credential"
   CLAUDE_CODE_OAUTH_TOKEN="$(op read op://almanac-runner/claude-setup-token/credential 2>/dev/null)" \
     || fail "op could not read op://almanac-runner/claude-setup-token/credential"
-  export OP_SERVICE_ACCOUNT_TOKEN GH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+  export GH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+  # claude -p must not inherit vault access.
+  unset OP_SERVICE_ACCOUNT_TOKEN
 }
 
 # Runner mode only: never run against stale code.

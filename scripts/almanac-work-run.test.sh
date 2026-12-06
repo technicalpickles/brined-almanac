@@ -20,7 +20,7 @@ case "\$1 \$2" in
   "auth status") echo '{"loggedIn":true}' ;;
   "plugin list") echo '[{"id":"pstack@stub","enabled":true}]' ;;
   *)
-    printf 'state=%s gh=%s\n' "\${BRINED_ALMANAC_STATE:-}" "\${GH_TOKEN:-}" >>"$TMP/claude-env"
+    printf 'state=%s gh=%s opsa=%s\n' "\${BRINED_ALMANAC_STATE:-}" "\${GH_TOKEN:-}" "\${OP_SERVICE_ACCOUNT_TOKEN:-unset}" >>"$TMP/claude-env"
     echo '{"type":"system","subtype":"init","model":"stub"}'
     printf '{"type":"result","subtype":"success","is_error":%s,"num_turns":1,"total_cost_usd":0,"usage":{},"permission_denials":[],"result":"done"}\n' "\${CLAUDE_IS_ERROR:-false}"
     ;;
@@ -39,7 +39,15 @@ STUB
 cat >"$TMP/bin/op" <<STUB
 #!/usr/bin/env bash
 printf 'op %s\n' "\$*" >>"$TMP/calls"
-[ "\${OP_RC:-0}" = 0 ] || exit "\$OP_RC"
+if [ -z "\${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
+  echo "op stub: OP_SERVICE_ACCOUNT_TOKEN not in environment" >&2
+  exit 1
+fi
+if [ "\${OP_RC:-0}" != 0 ]; then
+  echo "$SECRET"
+  echo "$SECRET" >&2
+  exit "\$OP_RC"
+fi
 echo "$SECRET"
 STUB
 
@@ -145,9 +153,10 @@ check "no-env-file" "0 0 0 marker" "$rc $(called op) $(called git) $(marker)"
 reset 1
 run_wrapper --when-idle brineworks
 state_seen=$(sed -n 's/^state=\([^ ]*\) .*/\1/p' "$TMP/claude-env")
-gh_seen=$(sed -n 's/.* gh=//p' "$TMP/claude-env")
+gh_seen=$(sed -n 's/.* gh=\([^ ]*\) .*/\1/p' "$TMP/claude-env")
+opsa_seen=$(sed -n 's/.* opsa=//p' "$TMP/claude-env")
 leaked=$(grep -c "$SECRET" <<<"$out" || true)
-check "runner-ok" "0 marker 2 1 $TMP/state $SECRET 0" \
-  "$rc $(marker) $(called op) $(called git) $state_seen $gh_seen $leaked"
+check "runner-ok" "0 marker 2 1 $TMP/state $SECRET unset 0" \
+  "$rc $(marker) $(called op) $(called git) $state_seen $gh_seen $opsa_seen $leaked"
 
 [ "$fails" -eq 0 ] || exit 1
