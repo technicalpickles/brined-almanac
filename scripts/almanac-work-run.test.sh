@@ -17,10 +17,18 @@ cat >"$TMP/bin/claude" <<STUB
 #!/usr/bin/env bash
 printf 'claude %s\n' "\$*" >>"$TMP/calls"
 case "\$1 \$2" in
-  "auth status") echo '{"loggedIn":true}' ;;
+  "auth status") echo "{\"loggedIn\":\${CLAUDE_LOGGED_IN:-true}}" ;;
   "plugin list") echo '[{"id":"pstack@stub","enabled":true}]' ;;
   *)
-    printf 'state=%s gh=%s opsa=%s\n' "\${BRINED_ALMANAC_STATE:-}" "\${GH_TOKEN:-}" "\${OP_SERVICE_ACCOUNT_TOKEN:-unset}" >>"$TMP/claude-env"
+    printf 'state=%s gh=%s optf=%s opsa=%s\n' "\${BRINED_ALMANAC_STATE:-}" "\${GH_TOKEN:-}" "\${OP_TOKEN_FILE:-unset}" "\${OP_SERVICE_ACCOUNT_TOKEN:-unset}" >>"$TMP/claude-env"
+    # Keep the settings file the run was given: the wrapper may delete a temp one afterwards.
+    while [ \$# -gt 0 ]; do
+      if [ "\$1" = --settings ]; then
+        printf '%s\n' "\$2" >"$TMP/settings-arg"
+        cp "\$2" "$TMP/settings-seen"
+      fi
+      shift
+    done
     echo '{"type":"system","subtype":"init","model":"stub"}'
     printf '{"type":"result","subtype":"success","is_error":%s,"num_turns":1,"total_cost_usd":0,"usage":{},"permission_denials":[],"result":"done"}\n' "\${CLAUDE_IS_ERROR:-false}"
     ;;
@@ -81,10 +89,10 @@ check() {
 
 # reset clears per-case state and the RC knobs; reset 1 also writes the runner env file.
 reset() {
-  rm -rf "$TMP/log" "$TMP/transcripts" "$TMP/calls" "$TMP/claude-env" "$TMP/env"
+  rm -rf "$TMP/log" "$TMP/transcripts" "$TMP/calls" "$TMP/claude-env" "$TMP/env" "$TMP/settings-arg" "$TMP/settings-seen"
   mkdir -p "$TMP/transcripts"
   touch "$TMP/calls"
-  unset GH_AUTH_RC GH_COUNT OP_RC GIT_RC CLAUDE_IS_ERROR
+  unset GH_AUTH_RC GH_COUNT OP_RC GIT_RC CLAUDE_IS_ERROR CLAUDE_LOGGED_IN
   if [ "${1:-0}" = 1 ]; then
     cat >"$TMP/env" <<ENV
 BRINED_ALMANAC_STATE=$TMP/state
@@ -149,14 +157,37 @@ check "issue-url" "0 0" "$rc $others"
 reset
 run_wrapper --when-idle brineworks
 check "no-env-file" "0 0 0 marker" "$rc $(called op) $(called git) $(marker)"
+check "mac-settings" ".claude/settings.json" "$(cat "$TMP/settings-arg")"
+
+reset
+export CLAUDE_LOGGED_IN=false
+run_wrapper --when-idle brineworks
+check "mac-claude-logged-out" "1 1" "$rc $(grep -c 'claude auth login' <<<"$out" || true)"
+
+reset 1
+export CLAUDE_LOGGED_IN=false
+run_wrapper --when-idle brineworks
+check "runner-claude-logged-out" "1 1 0" \
+  "$rc $(grep -c 'claude-setup-token' <<<"$out" || true) $(grep -c 'claude auth login' <<<"$out" || true)"
 
 reset 1
 run_wrapper --when-idle brineworks
 state_seen=$(sed -n 's/^state=\([^ ]*\) .*/\1/p' "$TMP/claude-env")
 gh_seen=$(sed -n 's/.* gh=\([^ ]*\) .*/\1/p' "$TMP/claude-env")
+optf_seen=$(sed -n 's/.* optf=\([^ ]*\) .*/\1/p' "$TMP/claude-env")
 opsa_seen=$(sed -n 's/.* opsa=//p' "$TMP/claude-env")
 leaked=$(grep -c "$SECRET" <<<"$out" || true)
-check "runner-ok" "0 marker 2 1 $TMP/state $SECRET unset 0" \
-  "$rc $(marker) $(called op) $(called git) $state_seen $gh_seen $opsa_seen $leaked"
+check "runner-ok" "0 marker 2 1 $TMP/state $SECRET unset unset 0" \
+  "$rc $(marker) $(called op) $(called git) $state_seen $gh_seen $optf_seen $opsa_seen $leaked"
+
+# Runner mode hands claude one settings file: the repo's rules plus .claude/runner-settings.json,
+# arrays concatenated, so every deny from both files is present.
+want_denies=$(jq -s '[.[].permissions.deny[]] | sort' "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json")
+want_allows=$(jq -s '[.[].permissions.allow // [] | .[]] | sort' "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json")
+got_denies=$(jq '.permissions.deny | sort' "$TMP/settings-seen")
+got_allows=$(jq '.permissions.allow | sort' "$TMP/settings-seen")
+merged=no
+[ "$want_denies" = "$got_denies" ] && [ "$want_allows" = "$got_allows" ] && merged=yes
+check "runner-settings-merged" "yes no" "$merged $([ "$(cat "$TMP/settings-arg")" = .claude/settings.json ] && echo yes || echo no)"
 
 [ "$fails" -eq 0 ] || exit 1
