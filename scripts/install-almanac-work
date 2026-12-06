@@ -111,6 +111,8 @@ Description=Almanac work tick for $repo
 Type=oneshot
 WorkingDirectory=$checkout
 ExecStart=$checkout/scripts/almanac-work-run --when-idle $repo
+# A oneshot has no start timeout by default, so a hung claude -p would block every later tick.
+TimeoutStartSec=90min
 # --- almanac-work-$repo.timer
 [Unit]
 Description=Almanac work ticks for $repo, every two hours

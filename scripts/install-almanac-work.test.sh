@@ -50,6 +50,7 @@ check "pickleclaw timer: Persistent=false" has almanac-work-pickleclaw.timer 'Pe
 for repo in brineworks pickleclaw; do
   svc=almanac-work-$repo.service
   check "$repo service: Type=oneshot" has "$svc" 'Type=oneshot'
+  check "$repo service: TimeoutStartSec=90min" has "$svc" 'TimeoutStartSec=90min'
   check "$repo service: WorkingDirectory" has "$svc" "WorkingDirectory=$checkout"
   check "$repo service: ExecStart" has "$svc" "ExecStart=$checkout/scripts/almanac-work-run --when-idle $repo"
   check "$repo service: no StandardOutput" lacks "$svc" '^StandardOutput='
