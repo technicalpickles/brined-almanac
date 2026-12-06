@@ -146,6 +146,18 @@ check, one `claude -p` case, summary. The changes:
 GNU and BSD differences are kept to the commands the wrapper already uses. The
 wrapper already uses `date -u +%Y...` and `find -mmin`, which behave the same on both.
 
+### Allow rules in the repository
+
+Under `--print` a command outside the allow rules is denied. Today the repo's
+`.claude/settings.json` allows only the two `gh issue comment` forms, and every
+other command a run makes (`gh issue list`, `gh issue view`, `gh pr view`,
+`gh search code`, `gh api repos/...`, `python3 .claude/skills/almanac-work/scripts/tool-calls.py`,
+`mkdir -p .scratch/...`) passes because of Josh's user settings, which the
+`runner` user doesn't have. Those rules move into the repo's
+`.claude/settings.json`, scoped to brineworks and pickleclaw the way the comment
+rules are, so the run behaves the same on either host. The list comes from the
+commands in the last real run (2026-11-19) and the skill's Unattended section.
+
 ### Scheduling
 
 `scripts/install-almanac-work` gets a `--systemd` mode. It writes one user
@@ -176,7 +188,7 @@ client in the VM copies a sync credential (the same question as task
 `042f94e2`).
 
 Interim: the VM installs no `task`, and the skill's Unattended section says that
-when `task` isn't present, follow-ups go in the proof comment under a
+when `task` isn't present, the run skips its taskwarrior reads and annotations, and follow-ups go in the proof comment under a
 `Follow-ups` heading and are listed in the report under "not done". Whoever
 reviews the run files them. This is revisited along with `042f94e2`.
 
