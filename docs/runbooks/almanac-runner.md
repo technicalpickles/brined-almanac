@@ -7,7 +7,7 @@ credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowe
 
 | Piece | Where | What it does |
 |---|---|---|
-| `almanac-runner` | OrbStack VM on the Mac, Ubuntu | Hosts the job. User `runner` lingers, so its timers run with nobody logged in. |
+| `almanac-runner` | OrbStack VM on the Mac, Ubuntu, isolated | Hosts the job. User `runner` lingers, so its timers run with nobody logged in. The VM sees no Mac files except three mounted directories (below). |
 | `almanac-work-<repo>.timer` | systemd user units for `runner` | brineworks at minute 17 of even hours, pickleclaw at minute 17 of odd hours. Each starts `scripts/almanac-work-run --when-idle <repo>`. |
 | `~runner/brined-almanac` | VM | A public HTTPS clone of `main`. Every tick fast-forwards it before running. |
 | `~runner/.config/almanac-runner/env` | VM | Written by the bootstrap. Points the wrapper at the Mac's transcripts, state and log directory through the OrbStack mount. |
@@ -18,6 +18,13 @@ credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowe
 
 `scripts/runner-vm-bootstrap` builds the VM and `scripts/runner-vm-bootstrap --verify` checks it.
 Both run on the Mac and are safe to re-run.
+
+The VM is created with OrbStack's `--isolated`, so it can't read or write the Mac's home. It mounts,
+at the same paths as on the Mac, only what the job needs: `~/.claude/projects` (the budget rule
+reads transcript times), the prod puller's `transcripts` directory under the brined-almanac state
+directory (for `tool-calls.py`), and the almanac-work log directory (run logs and markers). Mounts
+are fixed when the VM is created. To change them, `orb delete almanac-runner` and run the bootstrap
+again, then redo one-time step 5.
 
 ## One-time steps
 
@@ -131,7 +138,7 @@ Look at the journal for that repo (above). The usual causes:
 | `op could not read op://almanac-runner/...` | The service account token was revoked or the network is down | Replace `op-token` (one-time step 5) |
 | `gh is not authenticated` | The GitHub token expired or lost access | Rotate it (above) |
 | `claude CLI is not logged in`, or the summary line shows an error | The Claude token expired | Make a new one (one-time step 4) |
-| `checkout at ... could not fast-forward` | Someone committed in the VM's clone | `orb -m almanac-runner -u runner git -C brined-almanac reset --hard origin/main` |
+| `checkout at ... could not fast-forward` | The VM's clone has local changes, most likely from a run editing tracked files | `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch -q && git reset --hard origin/main'` |
 | Nothing new in the journal | The VM is stopped, or the timers are disabled | `orb start almanac-runner`, then `scripts/runner-vm-bootstrap --verify` and `list-timers` |
 
 A Mac that slept pauses the VM too; the collector's wake grace covers that, so a short sleep

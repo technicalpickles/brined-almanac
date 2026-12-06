@@ -63,7 +63,8 @@ own Linux user, on systemd timers.
 
 ### The VM
 
-- An OrbStack Ubuntu VM named `almanac-runner`, with a user `runner` that has
+- An isolated OrbStack Ubuntu VM named `almanac-runner` (no shared home, only the mounts below),
+  with a user `runner` that has
   lingering enabled, so its systemd user timers run without a login.
 - Packages: `git`, `gh`, `jq`, `python3`, `tzdata`, `coreutils`, and Claude Code,
   installed with the official installer for that user.
@@ -80,7 +81,8 @@ that's already right.
 
 ### Inputs, through the Mac mount
 
-OrbStack mounts the Mac's `/Users` into the VM. The run reads, through that mount:
+The VM is created `--isolated`, so it sees none of the Mac's files by default. It mounts three
+Mac directories at their Mac paths, and nothing else. The run reads, through those mounts:
 
 - `~/.claude/projects` on the Mac, for the budget rule's "did a session write
   recently" check. The wrapper takes the path from `ALMANAC_BUDGET_TRANSCRIPTS`,

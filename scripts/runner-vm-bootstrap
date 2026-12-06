@@ -25,26 +25,44 @@ case ${1:-} in
     ;;
 esac
 
-# The VM reads and writes these through OrbStack's mount of the Mac's /Users, so they are the
-# Mac's paths. They go in the VM's env file, never in the repository.
+# The VM is isolated: it sees none of the Mac's files except these three directories, mounted at
+# the same paths. They are the Mac's paths, so they go in the VM's env file, never in the repository.
 state=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}
 transcripts=$HOME/.claude/projects
 log_dir=$HOME/.local/state/brined-almanac/almanac-work
 pull_marker=$state/transcripts/.last-pull
 
-# Step scripts go in files under /private/tmp, which OrbStack mounts, and run as `bash <file>`:
-# `bash -c` through orb mangles quoting.
-steps=$(mktemp -d /private/tmp/runner-vm-bootstrap.XXXXXX)
+mounts=("$transcripts" "$state/transcripts" "$log_dir")
+
+# Step scripts are written here and fed to `bash -s` on stdin, since an isolated VM can't read Mac
+# files outside its mounts and `bash -c` through orb mangles quoting.
+steps=$(mktemp -d)
 trap 'rm -rf "$steps"' EXIT
 
-# `orb -m` inherits the Mac's cwd, which may not exist in the VM; run from /.
+# `orb -m` inherits the Mac's cwd, which doesn't exist in the VM; run from /.
 in_vm() {
   local as=$1 script=$2
   shift 2
-  (cd / && orb -m "$vm" -u "$as" bash "$steps/$script" "$@")
+  # bash parses a { } group whole before running it, so a command that reads stdin (claude, the
+  # installer) gets /dev/null instead of the rest of the script.
+  (cd / && { printf '{\n'; cat "$steps/$script"; printf '\n} </dev/null\n'; } \
+    | orb -m "$vm" -u "$as" bash -s -- "$@")
 }
 
 vm_status() { orb list 2>/dev/null | awk -v vm="$vm" '$1 == vm { print $2 }'; }
+
+# Empty when the VM is isolated with exactly the mounts above; otherwise what's wrong.
+isolation_problem() {
+  local config want
+  config=$(orb info "$vm" --format json | jq -c '.record.config')
+  want=$(printf '%s\n' "${mounts[@]}" | jq -R . | jq -sc 'sort')
+  jq -e '.isolated == true' <<<"$config" >/dev/null || {
+    echo "not isolated, so it sees the Mac's whole home"
+    return
+  }
+  jq -e --argjson want "$want" '[.mounts[] | select(.source == .destination) | .source] | sort == $want' \
+    <<<"$config" >/dev/null || echo "mounts differ from: ${mounts[*]}"
+}
 
 marketplace_for() {
   jq -r --arg p "$1" '.[] | select(.id | startswith($p + "@")) | .id | sub("^[^@]*@"; "")' \
@@ -150,7 +168,7 @@ EOF
 
 cat >"$steps/verify.sh" <<'EOF'
 set -uo pipefail
-plugin=$1 pull_marker=$2 mac_mtime=$3 log_dir=$4
+plugin=$1 pull_marker=$2 mac_mtime=$3 log_dir=$4 transcripts=$5 mac_recent=$6
 export PATH="$HOME/.local/bin:$PATH"
 cd "$HOME"
 line() { printf '%s: %s\n' "$1" "$2"; }
@@ -183,6 +201,10 @@ else
   line "mount mtime" "FAIL $pull_marker not visible in the VM"
 fi
 
+# The budget rule's question, asked on both sides of the mount: transcripts written in the last hour.
+vm_recent=$(find "$transcripts" -name '*.jsonl' -mmin -60 2>/dev/null | wc -l | tr -d ' ')
+if [ "$vm_recent" = "$mac_recent" ]; then line "budget find" ok; else line "budget find" "FAIL vm $vm_recent, mac $mac_recent"; fi
+
 probe=$log_dir/.runner-probe.$$
 if touch "$probe" 2>/dev/null && rm -f "$probe"; then line "log dir writable" ok; else line "log dir writable" FAIL; fi
 
@@ -200,9 +222,12 @@ if ((verify)); then
   out=$(
     if [ "$(vm_status)" = running ]; then echo "vm running: ok"; else echo "vm running: FAIL"; fi
     if [ "$(vm_status)" = running ]; then
+      problem=$(isolation_problem)
+      if [ -z "$problem" ]; then echo "vm isolated: ok"; else echo "vm isolated: FAIL $problem"; fi
       # /usr/bin/stat is BSD stat; a GNU stat earlier on PATH reads -f differently.
       mac_mtime=$(/usr/bin/stat -f %m "$pull_marker" 2>/dev/null || echo 0)
-      in_vm "$user" verify.sh "$required_plugin" "$pull_marker" "$mac_mtime" "$log_dir"
+      mac_recent=$(find "$transcripts" -name '*.jsonl' -mmin -60 2>/dev/null | wc -l | tr -d ' ')
+      in_vm "$user" verify.sh "$required_plugin" "$pull_marker" "$mac_mtime" "$log_dir" "$transcripts" "$mac_recent"
     fi
   )
   printf '%s\n' "$out"
@@ -215,17 +240,28 @@ command -v orb >/dev/null || {
   exit 1
 }
 
+# A mount's source has to exist when the VM is created.
+mkdir -p "${mounts[@]}"
+
 case $(vm_status) in
   running) echo "already: vm $vm" ;;
   "")
-    orb create ubuntu:noble "$vm" >/dev/null
-    echo "created: vm $vm"
+    mount_args=()
+    for m in "${mounts[@]}"; do mount_args+=(--mount "$m:$m"); done
+    orb create --isolated "${mount_args[@]}" ubuntu:noble "$vm" >/dev/null
+    echo "created: vm $vm (isolated)"
     ;;
   *)
     orb start "$vm" >/dev/null
     echo "started: vm $vm"
     ;;
 esac
+
+problem=$(isolation_problem)
+[[ -z $problem ]] || {
+  echo "runner-vm-bootstrap: $vm is $problem. Mounts are fixed at creation: run \`orb delete $vm\`, then this script again." >&2
+  exit 1
+}
 
 marketplace=$(marketplace_for "$required_plugin")
 [[ -n $marketplace ]] || {
