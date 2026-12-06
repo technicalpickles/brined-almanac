@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Reads the .last-ok-<repo> markers the almanac-work wrapper writes after each clean tick.
+log_dir=${ALMANAC_WORK_LOG_DIR:-$HOME/.local/state/brined-almanac/almanac-work}
+repos=${ALMANAC_WORK_REPOS:-brineworks pickleclaw}
+# Brineworks and pickleclaw each tick every two hours, so 6h is three missed ticks.
+warn=${ALMANAC_WORK_WARN:-21600}
+crit=${ALMANAC_WORK_CRIT:-43200}
+now=${CHECK_NOW:-$(date +%s)}
+
+# Severity rank: CRITICAL > UNKNOWN > WARNING > OK. The first repo at the worst rank is the one named.
+worst_rank=0
+worst_text=""
+worst_rc=0
+ok_parts=()
+perf=()
+
+note() {
+  local rank=$1 rc=$2 text=$3
+  if [ "$rank" -gt "$worst_rank" ]; then
+    worst_rank=$rank
+    worst_rc=$rc
+    worst_text=$text
+  fi
+}
+
+for repo in $repos; do
+  marker="$log_dir/.last-ok-$repo"
+  if [ ! -f "$marker" ]; then
+    note 3 2 "CRITICAL - $repo has no ok tick recorded"
+    continue
+  fi
+  if ! stamp=$(cat "$marker" 2>/dev/null); then
+    note 2 3 "UNKNOWN - $repo marker unreadable"
+    continue
+  fi
+  if [[ ! $stamp =~ ^[0-9]{1,12}$ ]]; then
+    note 2 3 "UNKNOWN - $repo marker is not a timestamp"
+    continue
+  fi
+
+  age=$((now - 10#$stamp))
+  [ "$age" -ge 0 ] || age=0
+  perf+=("$repo=${age}s;${warn};${crit}")
+
+  if [ "$age" -ge "$crit" ]; then
+    note 3 2 "CRITICAL - $repo last ok ${age}s ago, limit ${crit}s"
+  elif [ "$age" -ge "$warn" ]; then
+    note 1 1 "WARNING - $repo last ok ${age}s ago, limit ${warn}s"
+  else
+    ok_parts+=("$repo ${age}s")
+  fi
+done
+
+if [ "${#ok_parts[@]}" -eq 0 ] && [ "$worst_rank" -eq 0 ]; then
+  worst_rank=2
+  worst_rc=3
+  worst_text="UNKNOWN - no repos configured"
+elif [ "$worst_rank" -eq 0 ]; then
+  worst_text="OK - $(printf '%s, ' "${ok_parts[@]}")"
+  worst_text=${worst_text%, }
+fi
+
+line="ALMANAC-WORK $worst_text"
+if [ "${#perf[@]}" -gt 0 ]; then
+  line="$line | ${perf[*]}"
+fi
+echo "$line"
+exit "$worst_rc"
