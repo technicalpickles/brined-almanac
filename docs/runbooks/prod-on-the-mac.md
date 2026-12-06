@@ -70,7 +70,7 @@ Do this once, before the first deploy. The seven steps in 1Password come first.
    Check the permissions before saving it: `GH_TOKEN=<new token> gh api -i
    repos/technicalpickles/dotfiles/vulnerability-alerts` answers 204. If it
    answers 403, the Administration permission is missing. Then check
-   `repos/technicalpickles/bb-plugin-taskwarrior/secret-scanning/alerts`
+   `repos/technicalpickles/brined-almanac/secret-scanning/alerts`
    answers 200. Use a repository with secret scanning on: one with it off
    answers 404 before GitHub checks the token, so it passes without the
    permission. A 403 there means Secret scanning alerts is missing, which is
