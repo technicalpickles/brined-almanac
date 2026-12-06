@@ -1,8 +1,53 @@
 {
   "permissions": {
     "allow": [
+      "Bash(gh auth status)",
+      "Bash(gh auth status *)",
+      "Bash(gh issue list *-R technicalpickles/brineworks *)",
+      "Bash(gh issue list *-R technicalpickles/brineworks)",
+      "Bash(gh issue list *-R technicalpickles/pickleclaw *)",
+      "Bash(gh issue list *-R technicalpickles/pickleclaw)",
+      "Bash(gh issue view *-R technicalpickles/brineworks *)",
+      "Bash(gh issue view *-R technicalpickles/brineworks)",
+      "Bash(gh issue view *-R technicalpickles/pickleclaw *)",
+      "Bash(gh issue view *-R technicalpickles/pickleclaw)",
+      "Bash(gh issue create *-R technicalpickles/brineworks *)",
+      "Bash(gh issue create *-R technicalpickles/pickleclaw *)",
       "Bash(gh issue comment * -R technicalpickles/pickleclaw --body-file *)",
-      "Bash(gh issue comment * -R technicalpickles/brineworks --body-file *)"
+      "Bash(gh issue comment * -R technicalpickles/brineworks --body-file *)",
+      "Bash(gh pr list *-R technicalpickles/brineworks *)",
+      "Bash(gh pr list *-R technicalpickles/brineworks)",
+      "Bash(gh pr list *-R technicalpickles/pickleclaw *)",
+      "Bash(gh pr list *-R technicalpickles/pickleclaw)",
+      "Bash(gh pr view *-R technicalpickles/brineworks *)",
+      "Bash(gh pr view *-R technicalpickles/brineworks)",
+      "Bash(gh pr view *-R technicalpickles/pickleclaw *)",
+      "Bash(gh pr view *-R technicalpickles/pickleclaw)",
+      "Bash(gh search code *--repo technicalpickles/brineworks *)",
+      "Bash(gh search code *--repo technicalpickles/brineworks)",
+      "Bash(gh search code *--repo technicalpickles/pickleclaw *)",
+      "Bash(gh search code *--repo technicalpickles/pickleclaw)",
+      "Bash(gh api repos/technicalpickles/brineworks/*)",
+      "Bash(gh api 'repos/technicalpickles/brineworks/*)",
+      "Bash(gh api \"repos/technicalpickles/brineworks/*)",
+      "Bash(gh api repos/technicalpickles/pickleclaw/*)",
+      "Bash(gh api 'repos/technicalpickles/pickleclaw/*)",
+      "Bash(gh api \"repos/technicalpickles/pickleclaw/*)",
+      "Bash(python3 .claude/skills/almanac-work/scripts/tool-calls.py *)",
+      "Bash(mkdir -p .scratch/*)",
+      "Bash(command -v task)",
+      "Bash(task add *)",
+      "Bash(task * annotate *)",
+      "Bash(task rc.uda.almanac_key.type=string *)"
+    ],
+    "deny": [
+      "Bash(gh api * -X*)",
+      "Bash(gh api * --method*)",
+      "Bash(gh api * -f*)",
+      "Bash(gh api * -F*)",
+      "Bash(gh api * --field*)",
+      "Bash(gh api * --raw-field*)",
+      "Bash(gh api * --input*)"
     ]
   }
 }
