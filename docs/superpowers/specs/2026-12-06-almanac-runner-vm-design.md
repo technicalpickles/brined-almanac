@@ -122,7 +122,8 @@ Rotating the PAT is then an edit to a 1Password item, from a phone, and the next
 tick picks it up.
 
 The one step that needs a shell in the VM is placing the service account token,
-once. It is planned for the Mac, because the host-state design treated Remote Login as off. If Josh can reach a shell on the Mac from his phone, this step works from there too.
+once. It needs a shell on the Mac, in person or over SSH: Remote Login is on, so a phone SSH
+client works for this step and for `claude setup-token`.
 
 A GitHub App replaces the PAT later: short-lived tokens, and comments signed as
 the App. The roadmap already needs an App for the OSS-PR workflow. Out of scope here.
@@ -210,7 +211,7 @@ reviews the run files them. This is revisited along with `042f94e2`.
 | Wrapper, installer, check, bootstrap, runbook | an agent session, in a worktree, as a PR | nothing from Josh |
 | Create the VM and run the bootstrap | an agent session | the PR's branch |
 | Create the `almanac-runner` vault, the PAT, the service account, and the setup-token | Josh | a phone for the vault, PAT and service account; a shell for `claude setup-token` |
-| Place the service account token in the VM | Josh, at the Mac | one command, from the runbook |
+| Place the service account token in the VM | Josh, at the Mac or over SSH | one command, from the runbook |
 | Dry run, enable timers, cut over | an agent session | the token placed |
 
 The agent session sends a push notification when it reaches Josh's steps, with

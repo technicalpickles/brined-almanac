@@ -28,7 +28,9 @@ again, then redo one-time step 5.
 
 ## One-time steps
 
-Do these once, after the PR that adds this runbook merges. Steps 1 to 3 work from a phone.
+Do these once. Steps 1 to 3 work from a phone. Steps 4 to 6 need a shell on the Mac, either at
+the Mac or over SSH (from a phone SSH client works too). Over SSH, connect with `ssh -t` so `orb`
+gets a terminal, and make sure the OrbStack app is running, since `orb` talks to it.
 
 1. In 1Password, create a vault named `almanac-runner`.
 2. On GitHub, create a fine-grained personal access token:
@@ -41,15 +43,16 @@ Do these once, after the PR that adds this runbook merges. Steps 1 to 3 work fro
    named `credential`.
 3. In 1Password, create a service account with read access to the `almanac-runner` vault and
    nothing else. Keep its token on screen for step 5.
-4. At the Mac, make the Claude token:
+4. On the Mac (in person or over SSH), make the Claude token:
 
    ```bash
    orb -m almanac-runner -u runner claude setup-token
    ```
 
-   Save the token it prints in the `almanac-runner` vault as an item named `claude-setup-token`,
+   It prints a URL. Open it in any browser (over SSH it can't open one for you), approve, and
+   paste the code back. Save the token it prints in the `almanac-runner` vault as an item named `claude-setup-token`,
    field `credential`. Note the expiry date (one year out) in the item.
-5. At the Mac, open a shell in the VM as `runner`:
+5. On the Mac (in person or over SSH), open a shell in the VM as `runner`:
 
    ```bash
    orb -m almanac-runner -u runner
@@ -63,7 +66,7 @@ Do these once, after the PR that adds this runbook merges. Steps 1 to 3 work fro
    ```
 
    Type `exit` to leave the VM shell.
-6. Check it on the Mac. Every line should say `ok`:
+6. Check it on the Mac (in person or over SSH), from the repository checkout. Every line should say `ok`:
 
    ```bash
    scripts/runner-vm-bootstrap --verify
