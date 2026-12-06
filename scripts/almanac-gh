@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# The only gh writes and gh api reads an unattended almanac-work run may make. A glob allow rule
+# can't hold "GET only, these two repos, a body file from .scratch/" (stacked short flags, a second
+# -R, an issue URL, --body-file pointing at a secret), so .claude/settings.json denies raw
+# `gh api` and `gh issue comment/create` and allows this script instead. It validates every
+# argument and then execs gh with a fixed argv.
+#
+#   scripts/almanac-gh get <repo> <path> [--jq <expr>] [--paginate] [--raw]
+#   scripts/almanac-gh comment <repo> <issue-number> <body-file>
+#   scripts/almanac-gh create <repo> <title> <body-file> [<label>...]
+#
+# <repo> is brineworks or pickleclaw. <path> is relative to repos/technicalpickles/<repo>/ and
+# may carry a query string. <body-file> must be a regular file under this checkout's .scratch/.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+
+usage() {
+  sed -n 's/^#   \(scripts\/almanac-gh .*\)/usage: \1/p' "$0" >&2
+  exit 2
+}
+die() {
+  printf 'almanac-gh: %s\n' "$*" >&2
+  exit 2
+}
+
+check_repo() {
+  case $1 in
+    brineworks | pickleclaw) ;;
+    *) die "repo must be brineworks or pickleclaw, not '$1'" ;;
+  esac
+}
+
+check_path() {
+  local p=$1
+  [[ -n $p ]] || die "empty api path"
+  [[ $p != /* ]] || die "api path must be relative to repos/technicalpickles/<repo>/: $p"
+  [[ $p != *..* ]] || die "api path must not contain '..': $p"
+  [[ $p != *//* ]] || die "api path must not contain '//': $p"
+  [[ $p =~ ^[A-Za-z0-9._~/?\&=,:@+-]+$ ]] || die "api path has a character outside [A-Za-z0-9._~/?&=,:@+-]: $p"
+}
+
+# gojq can read the environment, which holds GH_TOKEN on the runner.
+check_jq() {
+  [[ $1 != *env* && $1 != *ENV* && $1 != *input* ]] || die "--jq must not use env, \$ENV or input"
+}
+
+check_body_file() {
+  local f=$1 real scratch
+  [[ -e $f ]] || die "body file does not exist: $f"
+  real=$(realpath "$f") || die "cannot resolve body file: $f"
+  scratch=$(realpath "$root/.scratch" 2>/dev/null) || die "no .scratch/ in $root"
+  [[ $scratch == "$root/.scratch" ]] || die "$root/.scratch must be a directory, not a link"
+  [[ $real == "$scratch"/* ]] || die "body file must be under $scratch/: $f"
+  [[ -f $real ]] || die "body file must be a regular file: $f"
+  printf '%s' "$real"
+}
+
+[[ $# -ge 1 ]] || usage
+cmd=$1
+shift
+
+case $cmd in
+  get)
+    [[ $# -ge 2 ]] || usage
+    repo=$1 path=$2
+    shift 2
+    check_repo "$repo"
+    check_path "$path"
+    extra=()
+    while [[ $# -gt 0 ]]; do
+      case $1 in
+        --jq)
+          [[ $# -ge 2 ]] || die "--jq needs an expression"
+          check_jq "$2"
+          extra+=("--jq=$2")
+          shift 2
+          ;;
+        --paginate) extra+=(--paginate) && shift ;;
+        --raw) extra+=(-H "Accept: application/vnd.github.raw") && shift ;;
+        *) die "unknown get option: $1" ;;
+      esac
+    done
+    exec gh api --method GET "repos/technicalpickles/$repo/$path" ${extra[@]+"${extra[@]}"}
+    ;;
+  comment)
+    [[ $# -eq 3 ]] || usage
+    check_repo "$1"
+    [[ $2 =~ ^[0-9]+$ ]] || die "issue number must be digits, not '$2'"
+    body=$(check_body_file "$3")
+    exec gh issue comment "$2" -R "technicalpickles/$1" --body-file "$body"
+    ;;
+  create)
+    [[ $# -ge 3 ]] || usage
+    repo=$1 title=$2 file=$3
+    shift 3
+    check_repo "$repo"
+    [[ -n $title && $title != *$'\n'* ]] || die "title must be one non-empty line"
+    body=$(check_body_file "$file")
+    labels=()
+    for l in "$@"; do
+      [[ $l =~ ^[A-Za-z0-9\ ._:/-]+$ ]] || die "label has a character outside [A-Za-z0-9 ._:/-]: $l"
+      labels+=("--label=$l")
+    done
+    exec gh issue create -R "technicalpickles/$repo" "--title=$title" --body-file "$body" ${labels[@]+"${labels[@]}"}
+    ;;
+  *) usage ;;
+esac
