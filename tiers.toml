@@ -86,12 +86,6 @@ signal = "public, outside bot pull request"
 note = "main unchanged since July"
 
 [[repo]]
-name = "technicalpickles/bb-plugin-taskwarrior"
-tiers = ["maintained"]
-signal = "plugin for get-bb/bb"
-note = "no commits since 09-19"
-
-[[repo]]
 name = "technicalpickles/chirpfinder"
 tiers = ["dormant"]
 note = "iOS app on hold, 56 pending tasks"
