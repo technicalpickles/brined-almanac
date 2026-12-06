@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(gh issue list *)",
+      "Bash(gh issue view *)",
+      "Bash(gh pr *)",
+      "Bash(gh search *)",
+      "Bash(cp *)",
+      "Bash(mv *)",
+      "Bash(ln *)",
+      "Bash(chmod *)",
+      "Bash(sed *-i*)",
+      "Bash(sed *--in-place*)",
+      "Bash(tee *)",
+      "Bash(dd *)",
+      "Bash(install *)",
+      "Bash(rm *)",
+      "Bash(rmdir *)",
+      "Bash(truncate *)",
+      "Bash(cd *)",
+      "Read(~/.config/almanac-runner/**)",
+      "Read(//proc/**)"
+    ]
+  }
+}
