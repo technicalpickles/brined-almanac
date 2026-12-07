@@ -2,6 +2,7 @@
   "kind": "check",
   "project": "brined-almanac",
   "subject": "mac.disk.2026-11-10T14:50Z",
+  "outage": "mac.disk",
   "host": "mac",
   "check": "disk",
   "status": "warning",

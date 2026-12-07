@@ -186,10 +186,13 @@ func denied(kind, attests string) string {
 	return kind + " " + attests
 }
 
-// titleOf is a File's title or an Ask's question.
+// titleOf is a File's title, an Ask's question, or a Resolve's evidence.
 func titleOf(e debug) string {
 	if title, ok := e.fields["title"]; ok {
 		return title.str()
+	}
+	if evidence, ok := e.fields["evidence"]; ok {
+		return evidence.str()
 	}
 	return e.fields["question"].str()
 }
