@@ -110,6 +110,25 @@ Use `almanac-work-pickleclaw.timer` for the other one. A paused repo stops writi
 
 To stop everything at once, stop the VM: `orb stop almanac-runner`.
 
+## Tuning the budget rule
+
+A tick runs only when no Claude Code transcript on the Mac has been written for the idle minutes
+of the window it falls in. The windows live in `budget.toml` at the repository root; its comments
+describe the format.
+
+To change them, edit `budget.toml` on main, from GitHub's web editor on a phone or through a PR.
+The VM pulls main before every tick, so the change applies at the next one. If the file doesn't
+parse, ticks fail with "budget.toml is invalid" and `almanac-work-age` flags them; CI runs
+`scripts/budget-check --check` on it too.
+
+Each `--when-idle` tick appends its decision to `ticks.jsonl` in the log directory: the time, the
+repo, run or skip, which window applied, and how many minutes the Mac had been idle. Read it before
+changing a number:
+
+```bash
+jq -r '[.at, .target, .decision, .window, .idle_minutes] | @tsv' ~/.local/state/brined-almanac/almanac-work/ticks.jsonl | tail -30
+```
+
 ## Reading a run
 
 Each case writes `<time>-<repo>.jsonl`, `.err` and `.summary.json` to the almanac-work log

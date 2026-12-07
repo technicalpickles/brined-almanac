@@ -1,0 +1,23 @@
+# The budget rule's idle windows (docs/vision.md, "The budget rule").
+#
+# A scheduled almanac-work tick runs only when no Claude Code transcript has been written for
+# `idle_minutes`, where the window is the first one below that contains the current local time.
+# The runner VM pulls main before every tick, so a change merged here applies at the next tick.
+# scripts/budget-check --check validates this file; an invalid file fails the tick, it doesn't
+# fall back to other numbers.
+#
+# hours: "HH-HH" in 24-hour local time, start inclusive, end exclusive. "23-07" wraps midnight.
+# days:  optional list of mon, tue, wed, thu, fri, sat, sun. Omitted means every day.
+# Every hour of every day must fall in some window.
+
+timezone = "America/New_York"
+
+# Waking hours: a burst may be under way, so wait out a longer quiet stretch.
+[[window]]
+hours = "07-24"
+idle_minutes = 30
+
+# Overnight: only an actively working session should hold a run off.
+[[window]]
+hours = "00-07"
+idle_minutes = 5

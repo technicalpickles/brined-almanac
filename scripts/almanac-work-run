@@ -81,16 +81,17 @@ runner_settings() {
   printf '%s' "$1"
 }
 
-# docs/vision.md "The budget rule": nothing runs while any session wrote in the last 5 minutes, and
-# in waking hours (07:00 to 24:00 US Eastern) nothing runs within 30 minutes of a session write.
+# docs/vision.md "The budget rule". The idle windows live in budget.toml, read after the pull so a
+# change merged to main applies at the next tick. Every decision is appended to ticks.jsonl for
+# tuning those numbers. An invalid budget.toml fails the tick instead of guessing.
 budget_allows() {
-  local hour window
-  hour=$(TZ=America/New_York date +%H)
-  window=5
-  ((10#$hour >= 7)) && window=30
-  if [[ -n "$(find "$transcripts" -name '*.jsonl' -mmin "-$window" -print -quit 2>/dev/null)" ]]; then
-    skip "a session wrote its transcript in the last $window minutes"
-  fi
+  local decision
+  decision=$("$repo_root/scripts/budget-check" --config "$repo_root/budget.toml" --transcripts "$transcripts") \
+    || fail "budget.toml is invalid (scripts/budget-check --check); not running on numbers nobody chose"
+  mkdir -p "$log_dir"
+  jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg target "$target" \
+    '{at: $at, target: $target} + .' <<<"$decision" >>"$log_dir/ticks.jsonl"
+  [[ $(jq -r .decision <<<"$decision") == run ]] || skip "$(jq -r .reason <<<"$decision")"
 }
 
 # Almanac files the issue and only a worker or Josh comments on it, so an open report with no
