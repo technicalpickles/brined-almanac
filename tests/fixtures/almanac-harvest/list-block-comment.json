@@ -1,0 +1,4 @@
+{
+  "html_url": "https://github.com/technicalpickles/brineworks/issues/212#issuecomment-1000000013",
+  "body": "Two records as one yaml list.\n\n```yaml\n# almanac-case\n- date: 2026-11-13\n  repo: brineworks\n  verdict: fixed\n- date: 2026-11-13\n  repo: brineworks\n  verdict: fixed\n```\n"
+}
