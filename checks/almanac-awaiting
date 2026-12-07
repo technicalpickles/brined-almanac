@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Reads the .awaiting-<repo> files the almanac-work wrapper writes each --when-idle tick: open
+# almanac reports a worker has commented on, waiting on Josh's decision. Any wait is a WARNING; the
+# host-state scan files a task once a WARNING has held for 24 hours, so a task means something has
+# waited about a day. A missing or old file is not this check's problem: the wrapper writes it on
+# every clean tick, so almanac-work-age already flags ticks that stopped.
+log_dir=${ALMANAC_WORK_LOG_DIR:-$HOME/.local/state/brined-almanac/almanac-work}
+repos=${ALMANAC_WORK_REPOS:-brineworks pickleclaw}
+now=${CHECK_NOW:-$(date +%s)}
+
+waiting=()
+unknown=()
+quiet=()
+perf=()
+
+for repo in $repos; do
+  file="$log_dir/.awaiting-$repo"
+  if [ ! -f "$file" ]; then
+    quiet+=("$repo not reported yet")
+    continue
+  fi
+  # "<count>\t<#n age, ...>", ages in whole hours since each report's latest comment.
+  if ! summary=$(jq -r --argjson now "$now" '
+      (.reports | map("#\(.number) \(([($now - (.latest_comment_at | fromdateiso8601)) / 3600, 0] | max) | floor)h")) as $r
+      | if (.count | type) == "number" and .count == ($r | length) then "\(.count)\t\($r | join(", "))"
+        else error("count does not match reports") end
+    ' "$file" 2>/dev/null); then
+    unknown+=("$repo awaiting file unreadable")
+    continue
+  fi
+  count=${summary%%$'\t'*}
+  perf+=("$repo=$count")
+  if [ "$count" -eq 0 ]; then
+    quiet+=("$repo 0 waiting")
+  else
+    waiting+=("$repo $count waiting (${summary#*$'\t'})")
+  fi
+done
+
+join() {
+  local IFS=';'
+  local s="$*"
+  printf '%s' "${s//;/; }"
+}
+
+if [ "${#unknown[@]}" -gt 0 ]; then
+  rc=3
+  text="UNKNOWN - $(join "${unknown[@]}")"
+elif [ "${#waiting[@]}" -gt 0 ]; then
+  rc=1
+  text="WARNING - $(join "${waiting[@]}")"
+elif [ "${#quiet[@]}" -gt 0 ]; then
+  rc=0
+  text="OK - $(join "${quiet[@]}")"
+else
+  rc=3
+  text="UNKNOWN - no repos configured"
+fi
+
+line="ALMANAC-AWAITING $text"
+if [ "${#perf[@]}" -gt 0 ]; then
+  line="$line | ${perf[*]}"
+fi
+echo "$line"
+exit "$rc"
