@@ -9,6 +9,7 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 runner_env="${ALMANAC_RUNNER_ENV:-$HOME/.config/almanac-runner/env}"
 required_plugins=(pstack)
 target=""
+args=("$@")
 
 # The LaunchAgent appends every run to one log, so each line carries its time.
 say() { printf '%s almanac-work-run: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
@@ -26,14 +27,25 @@ load_runner_credentials() {
     || fail "op could not read op://almanac-runner/github-pat/credential"
   CLAUDE_CODE_OAUTH_TOKEN="$(op read op://almanac-runner/claude-setup-token/credential 2>/dev/null)" \
     || fail "op could not read op://almanac-runner/claude-setup-token/credential"
+  # A token copied out of a wrapped terminal picks up a line break, and claude auth status still
+  # reports it logged in; only the run's first API call would 401.
+  [[ $CLAUDE_CODE_OAUTH_TOKEN =~ ^[A-Za-z0-9_-]+$ ]] \
+    || fail "op://almanac-runner/claude-setup-token/credential has whitespace or stray characters; copy it again from claude setup-token"
   export GH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
   # claude -p must not inherit vault access, nor learn where the token file is.
   unset OP_SERVICE_ACCOUNT_TOKEN OP_TOKEN_FILE
 }
 
-# Runner mode only: never run against stale code.
+# Runner mode only: never run against stale code. Bash has already parsed this file by the time
+# the pull lands, so when it brings new commits the tick starts over, once, on the new copy.
 update_checkout() {
+  [[ -z ${ALMANAC_WORK_RUN_UPDATED:-} ]] || return 0
+  local before
+  before=$(git -C "$repo_root" rev-parse HEAD)
   git -C "$repo_root" pull --ff-only --quiet || fail "checkout at $repo_root could not fast-forward"
+  [[ $(git -C "$repo_root" rev-parse HEAD) != "$before" ]] || return 0
+  export ALMANAC_WORK_RUN_UPDATED=1
+  exec "$repo_root/scripts/almanac-work-run" "${args[@]}"
 }
 
 # The marker the Mac health check reads: epoch seconds of the last tick that ended cleanly, skips
@@ -107,7 +119,7 @@ has_unworked() {
 
 when_idle=0
 if [[ ${1:-} == --when-idle ]]; then when_idle=1; shift; fi
-[[ $# -ge 1 ]] || fail "usage: almanac-work-run [--when-idle] <repo | issue url | task uuid> [extra args...]"
+[[ $# -ge 1 && $1 != -* ]] || fail "usage: almanac-work-run [--when-idle] <repo | issue url | task uuid> [extra args...]"
 
 target=$1
 
@@ -122,9 +134,9 @@ fi
 log_dir="${ALMANAC_WORK_LOG_DIR:-$HOME/.local/state/brined-almanac/almanac-work}"
 transcripts="${ALMANAC_BUDGET_TRANSCRIPTS:-$HOME/.claude/projects}"
 
+((runner)) && update_checkout
 ((runner)) && load_runner_credentials
 preflight
-((runner)) && update_checkout
 if ((when_idle)); then
   budget_allows
   [[ $1 == */* ]] || has_unworked "$1"
@@ -151,9 +163,9 @@ jq -s --argjson secs "$(($(date +%s) - started))" '
      minutes: (($secs / 60) | floor), subtype, is_error, denials: (.permission_denials | length)}
 ' "$log.jsonl" >"$log.summary.json"
 
-say "$(jq -r '"\(.subtype) turns=\(.turns) cost=$\(.cost_usd) minutes=\(.minutes) denials=\(.denials)"' "$log.summary.json")"
+say "$(jq -r '"\(if .is_error == false then .subtype else "error (\(.subtype))" end) turns=\(.turns) cost=$\(.cost_usd) minutes=\(.minutes) denials=\(.denials)"' "$log.summary.json")"
 jq -r 'select(.type=="result") | .result' "$log.jsonl"
-# A run with no result line, or an error result (expired token), is not a clean tick.
-if jq -se 'map(select(.type == "result")) | last | .is_error == false' "$log.jsonl" >/dev/null; then
-  mark_ok
-fi
+# A run with no result line, or an error result (expired token), is not a clean tick: no marker,
+# and a failed exit so the unit shows as failed.
+jq -e '.is_error == false' "$log.summary.json" >/dev/null || exit 1
+mark_ok

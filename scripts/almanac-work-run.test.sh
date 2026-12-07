@@ -51,6 +51,7 @@ if [ -z "\${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
   echo "op stub: OP_SERVICE_ACCOUNT_TOKEN not in environment" >&2
   exit 1
 fi
+case "\$*" in *claude-setup-token*) if [ -n "\${OP_CLAUDE_VALUE:-}" ]; then printf '%s\n' "\$OP_CLAUDE_VALUE"; exit 0; fi ;; esac
 if [ "\${OP_RC:-0}" != 0 ]; then
   echo "$SECRET"
   echo "$SECRET" >&2
@@ -59,10 +60,25 @@ fi
 echo "$SECRET"
 STUB
 
+# git: HEAD is whatever $TMP/head holds. With GIT_MOVES set, a pull moves HEAD and atomically
+# replaces the wrapper copy in \$2 (the -C dir) with one that announces itself, the way a real pull
+# swaps in a new file under a running bash.
 cat >"$TMP/bin/git" <<STUB
 #!/usr/bin/env bash
 printf 'git %s\n' "\$*" >>"$TMP/calls"
-exit "\${GIT_RC:-0}"
+case "\$3" in
+  rev-parse) cat "$TMP/head" 2>/dev/null || echo old ;;
+  pull)
+    [ "\${GIT_RC:-0}" = 0 ] || exit "\$GIT_RC"
+    if [ -n "\${GIT_MOVES:-}" ]; then
+      echo new >"$TMP/head"
+      sed '2a\\
+echo "new wrapper running"' "\$2/scripts/almanac-work-run" >"\$2/scripts/.next"
+      chmod +x "\$2/scripts/.next"
+      mv "\$2/scripts/.next" "\$2/scripts/almanac-work-run"
+    fi
+    ;;
+esac
 STUB
 chmod +x "$TMP/bin"/*
 # scripts/budget-check runs on the real interpreter. Resolve it before HOME moves: a version
@@ -95,7 +111,8 @@ reset() {
   rm -rf "$TMP/log" "$TMP/transcripts" "$TMP/calls" "$TMP/claude-env" "$TMP/env" "$TMP/settings-arg" "$TMP/settings-seen"
   mkdir -p "$TMP/transcripts"
   touch "$TMP/calls"
-  unset GH_AUTH_RC GH_COUNT OP_RC GIT_RC CLAUDE_IS_ERROR CLAUDE_LOGGED_IN
+  rm -f "$TMP/head"
+  unset GH_AUTH_RC GH_COUNT OP_RC GIT_RC GIT_MOVES OP_CLAUDE_VALUE CLAUDE_IS_ERROR CLAUDE_LOGGED_IN
   if [ "${1:-0}" = 1 ]; then
     cat >"$TMP/env" <<ENV
 BRINED_ALMANAC_STATE=$TMP/state
@@ -113,6 +130,23 @@ run_wrapper() {
 
 marker() { if [ -e "$TMP/log/.last-ok-brineworks" ]; then echo marker; else echo none; fi; }
 called() { grep -c "^$1 " "$TMP/calls" || true; }
+pulls() { grep -c "^git .* pull " "$TMP/calls" || true; }
+
+# copy_repo puts a trusted copy of the wrapper and what it reads in $TMP/repo, for cases that change
+# files next to the wrapper; drop_repo removes it and the trust entry.
+copy_repo() {
+  mkdir -p "$TMP/repo/scripts" "$TMP/repo/.claude"
+  cp "$here/almanac-work-run" "$here/budget-check" "$TMP/repo/scripts/"
+  cp "$repo_root/budget.toml" "$TMP/repo/"
+  cp "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json" "$TMP/repo/.claude/"
+  cp "$HOME/.claude.json" "$TMP/claude.json.bak"
+  jq --arg d "$(cd "$TMP/repo" && pwd)" '.projects[$d] = {hasTrustDialogAccepted: true}' \
+    "$TMP/claude.json.bak" >"$HOME/.claude.json"
+}
+drop_repo() {
+  rm -rf "$TMP/repo"
+  mv "$TMP/claude.json.bak" "$HOME/.claude.json"
+}
 
 reset
 touch "$TMP/transcripts/live.jsonl"
@@ -126,19 +160,13 @@ check "skip-budget-logged" "1 brineworks skip true" \
 # A budget.toml that doesn't parse fails the tick, with no marker and no run. The wrapper reads the
 # config next to itself, so this case runs a copy of the scripts beside a broken one.
 reset
-mkdir -p "$TMP/repo/scripts" "$TMP/repo/.claude"
-cp "$here/almanac-work-run" "$here/budget-check" "$TMP/repo/scripts/"
-cp "$repo_root/.claude/settings.json" "$TMP/repo/.claude/"
+copy_repo
 printf 'timezone = "UTC"\n' >"$TMP/repo/budget.toml"
-cp "$HOME/.claude.json" "$TMP/claude.json.bak"
-jq --arg d "$(cd "$TMP/repo" && pwd)" '.projects[$d] = {hasTrustDialogAccepted: true}' \
-  "$TMP/claude.json.bak" >"$HOME/.claude.json"
 rc=0
 out=$("$TMP/repo/scripts/almanac-work-run" --when-idle brineworks 2>&1) || rc=$?
 check "budget-config-invalid" "1 none 0 1" \
   "$rc $(marker) $(grep -c '^claude -p' "$TMP/calls" || true) $(grep -c 'budget.toml is invalid' <<<"$out" || true)"
-rm -rf "$TMP/repo"
-mv "$TMP/claude.json.bak" "$HOME/.claude.json"
+drop_repo
 
 reset
 export GH_COUNT=0
@@ -154,7 +182,7 @@ check "run-ok" "0 marker summary" "$rc $(marker) $summary"
 reset
 export CLAUDE_IS_ERROR=true
 run_wrapper --when-idle brineworks
-check "run-error" "0 none" "$rc $(marker)"
+check "run-error" "1 none 1" "$rc $(marker) $(grep -c 'almanac-work-run: error (success) turns=' <<<"$out" || true)"
 
 reset
 export GH_AUTH_RC=1
@@ -202,7 +230,7 @@ optf_seen=$(sed -n 's/.* optf=\([^ ]*\) .*/\1/p' "$TMP/claude-env")
 opsa_seen=$(sed -n 's/.* opsa=//p' "$TMP/claude-env")
 leaked=$(grep -c "$SECRET" <<<"$out" || true)
 check "runner-ok" "0 marker 2 1 $TMP/state $SECRET unset unset 0" \
-  "$rc $(marker) $(called op) $(called git) $state_seen $gh_seen $optf_seen $opsa_seen $leaked"
+  "$rc $(marker) $(called op) $(pulls) $state_seen $gh_seen $optf_seen $opsa_seen $leaked"
 
 # Runner mode hands claude one settings file: the repo's rules plus .claude/runner-settings.json,
 # arrays concatenated, so every deny from both files is present.
@@ -213,5 +241,31 @@ got_allows=$(jq '.permissions.allow | sort' "$TMP/settings-seen")
 merged=no
 [ "$want_denies" = "$got_denies" ] && [ "$want_allows" = "$got_allows" ] && merged=yes
 check "runner-settings-merged" "yes no" "$merged $([ "$(cat "$TMP/settings-arg")" = .claude/settings.json ] && echo yes || echo no)"
+
+# A target that looks like a flag is a usage error, not a repo: no run, no marker.
+reset
+run_wrapper --help
+check "flag-as-target" "1 0 1" "$rc $(grep -c '^claude -p' "$TMP/calls" || true) $(grep -c 'usage:' <<<"$out" || true)"
+reset
+run_wrapper --when-idle --help
+check "flag-as-target-when-idle" "1 0" "$rc $(grep -c '^claude -p' "$TMP/calls" || true)"
+
+# A Claude token with a line break in it fails before claude runs, naming the item, not the value.
+reset 1
+export OP_CLAUDE_VALUE=$'sk-ant-oat01-abc\ndef'
+run_wrapper --when-idle brineworks
+check "claude-token-mangled" "1 none 0 1 0" \
+  "$rc $(marker) $(grep -c '^claude -p' "$TMP/calls" || true) $(grep -c 'claude-setup-token/credential has whitespace' <<<"$out" || true) $(grep -c 'abc' <<<"$out" || true)"
+
+# When the pull brings new commits, the tick starts over on the new copy, once: the new code runs,
+# the pull isn't repeated, and the case runs once.
+reset 1
+copy_repo
+export GIT_MOVES=1
+rc=0
+out=$("$TMP/repo/scripts/almanac-work-run" --when-idle brineworks 2>&1) || rc=$?
+check "pull-moves-reexecs" "0 marker 1 1 1" \
+  "$rc $(marker) $(grep -c 'new wrapper running' <<<"$out" || true) $(pulls) $(grep -c '^claude -p' "$TMP/calls" || true)"
+drop_repo
 
 [ "$fails" -eq 0 ] || exit 1
