@@ -15,6 +15,7 @@ credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowe
 | 1Password vault `almanac-runner` | 1Password | `github-pat` and `claude-setup-token`, field `credential`. Nothing else. |
 | Run logs and `.last-ok-<repo>` | the Mac's almanac-work log directory, written through the mount | Same place the LaunchAgents logged to. |
 | `checks/almanac-work-age` | the Mac's host-state collector | Turns a stale `.last-ok-<repo>` into a taskwarrior task. |
+| `.awaiting-<repo>` and `checks/almanac-awaiting` | log directory; the Mac's host-state collector | Lists worked reports still open, and turns a day of them waiting into a taskwarrior task. |
 
 `scripts/runner-vm-bootstrap` builds the VM and `scripts/runner-vm-bootstrap --verify` checks it.
 Both run on the Mac and are safe to re-run.
@@ -140,6 +141,12 @@ The wrapper's own lines (skips, failures, the summary line) go to the journal in
 orb -m almanac-runner -u runner journalctl --user -u almanac-work-brineworks.service -n 50
 ```
 
+Which worked reports are waiting on a decision, as of the last tick (see below):
+
+```bash
+jq -r '.reports[] | [.number, .latest_comment_at, .hold // "-", .url] | @tsv' ~/.local/state/brined-almanac/almanac-work/.awaiting-*
+```
+
 When the next ticks are due:
 
 ```bash
@@ -161,8 +168,54 @@ Look at the journal for that repo (above). The usual causes:
 | `gh is not authenticated` | The GitHub token expired or lost access | Rotate it (above) |
 | `claude CLI is not logged in`, or the summary line starts `error (` with `Not logged in` | The Claude token expired | Make a new one (one-time step 4) |
 | `claude-setup-token/credential has whitespace or stray characters` | The token picked up a line break when it was copied from a wrapped terminal | Edit the 1Password item and remove the whitespace |
-| `checkout at ... could not fast-forward` | The VM's clone has local changes, most likely from a run editing tracked files | `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch -q && git reset --hard origin/main'` |
+| `could not fetch ... from origin twice, a network or transport failure` | GitHub or the network was unreachable for both tries, 30 seconds apart. One of these is noise; the next tick tries again | Nothing, unless it repeats. Then check the VM's network: `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch'` |
+| `checkout at ... could not fast-forward` | The fetch worked but the VM's clone has diverged from `main`, most likely from a run editing tracked files | `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch -q && git reset --hard origin/main'` |
 | Nothing new in the journal | The VM is stopped, or the timers are disabled | `orb start almanac-runner`, then `scripts/runner-vm-bootstrap --verify` and `list-timers` |
 
 A Mac that slept pauses the VM too; the collector's wake grace covers that, so a short sleep
 doesn't page.
+
+## When almanac-awaiting warns
+
+A worker run ends with a comment on the report, posted with the runner's token. That's Josh's
+token, so GitHub doesn't notify him, and a worked report can sit open waiting on his decision with
+nothing pointing at it. `almanac-awaiting` is what points at it.
+
+Every `--when-idle` tick lists the repo's open almanac reports, budget skips included, and writes
+`.awaiting-<repo>` in the log directory: the worked ones (at least one comment), each with its
+number, URL, the time of its latest comment, and its hold, oldest first. The hold is the task in the
+report's `<n>: hold until <task uuid>` line under `close:` in the latest `# almanac-case` block a
+worker posted, or null. A failed write fails the tick, so `almanac-work-age` catches it.
+
+The check, which runs on the Mac where taskwarrior is, sorts each report:
+
+| Report | Counts as |
+|---|---|
+| No hold | waiting on Josh |
+| Hold task pending or waiting | held: the next move is the task's, so no alert |
+| Hold task completed or deleted | waiting on Josh, to close it now the fix landed |
+| Hold task not in taskwarrior | waiting on Josh, since the hold can't be checked |
+
+It goes WARNING whenever any report is waiting on Josh, and names the repo, the count, and each
+issue with the hours since its latest comment:
+
+```text
+ALMANAC-AWAITING WARNING - brineworks 1 waiting (#180 20h hold 9ede4a4b completed), 2 held; pickleclaw 2 waiting (#92 528h, #126 9h)
+```
+
+The host-state scan files a task once a WARNING has held for 24 hours, so the task shows up about a
+day after something started waiting. The task captures the line from when it was filed; read the
+file (above) for the current list. Nothing closes the task when the check goes back to OK, so close
+it once the reports are decided.
+
+A missing `.awaiting-<repo>` reads as "not reported yet", and an old one still counts its waits up
+to now. Neither is a new alert, because the wrapper writes the file on every clean tick, and ticks
+that stopped are `almanac-work-age`'s job. A file that doesn't parse, or a `task` call that fails,
+is UNKNOWN.
+
+To clear it, decide each waiting report: close it, or hold it on a task. Commenting `close:` with
+`<n>: hold until <task uuid>` inside a fenced block whose first line is `# almanac-case` holds it
+the same way a worker does. A plain comment changes nothing, because any open report with a comment
+counts as worked, and the wrapper can't tell a worker's comment from Josh's (both post with his
+token). While the check stays WARNING the scan files no new task, so a report worked in the
+meantime shows up in the line without filing anything until the check has been OK once.

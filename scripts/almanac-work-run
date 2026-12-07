@@ -40,9 +40,17 @@ load_runner_credentials() {
 # the pull lands, so when it brings new commits the tick starts over, once, on the new copy.
 update_checkout() {
   [[ -z ${ALMANAC_WORK_RUN_UPDATED:-} ]] || return 0
-  local before
+  local before err
   before=$(git -C "$repo_root" rev-parse HEAD)
-  git -C "$repo_root" pull --ff-only --quiet || fail "checkout at $repo_root could not fast-forward"
+  # Fetch and merge apart, so a network blip (seen 2026-12-07: gnutls_handshake() failed) gets one
+  # retry and its own message, and only a real divergence says the clone could not fast-forward.
+  if ! err=$(git -C "$repo_root" fetch --quiet 2>&1); then
+    say "fetch failed, retrying once: ${err##*$'\n'}"
+    sleep "${ALMANAC_FETCH_RETRY_SECS:-30}"
+    err=$(git -C "$repo_root" fetch --quiet 2>&1) \
+      || fail "could not fetch $repo_root from origin twice, a network or transport failure, not a diverged clone: ${err##*$'\n'}"
+  fi
+  git -C "$repo_root" merge --ff-only --quiet '@{u}' || fail "checkout at $repo_root could not fast-forward"
   [[ $(git -C "$repo_root" rev-parse HEAD) != "$before" ]] || return 0
   export ALMANAC_WORK_RUN_UPDATED=1
   exec "$repo_root/scripts/almanac-work-run" "${args[@]}"
@@ -107,13 +115,40 @@ budget_allows() {
 }
 
 # Almanac files the issue and only a worker or Josh comments on it, so an open report with no
-# comments is unworked. Held reports stay open; without this every scheduled run would re-work them.
-# A regression files a new issue, so it shows up here as unworked.
-has_unworked() {
-  local n
-  n=$(gh issue list -R "technicalpickles/$1" --label almanac --state open --limit 200 --json comments \
-    --jq '[.[] | select(.comments | length == 0)] | length') \
+# comments is unworked, and one with comments is worked and waiting on Josh's decision. Held reports
+# stay open; without the unworked filter every scheduled run would re-work them. A regression files
+# a new issue, so it shows up here as unworked. Listed before the budget check so the awaiting file
+# stays fresh on busy days too.
+list_reports() {
+  reports=$(gh issue list -R "technicalpickles/$1" --label almanac --state open --limit 200 --json number,url,comments) \
     || fail "gh could not list almanac reports in $1; the known cause on a locked Mac is Automic Vault waiting for an approval nobody can give"
+  write_awaiting "$1"
+}
+
+# .awaiting-<repo>, read by checks/almanac-awaiting on the Mac: the worked reports still open,
+# with when each was last commented on, and the task a worker held it on, if any: the
+# `<n>: hold until <task uuid>` line in the latest almanac-case block. The VM has no taskwarrior,
+# so the check decides whether that task is still open. A failed write fails the tick, so
+# almanac-work-age sees it.
+write_awaiting() {
+  local file="$log_dir/.awaiting-$1"
+  { mkdir -p "$log_dir" \
+      && jq -c --arg repo "$1" --argjson checked_at "$(date +%s)" '
+        [.[] | select(.comments | length > 0)
+         | .number as $n
+         | {number, url, latest_comment_at: (.comments | map(.createdAt) | max),
+            hold: ((try ([.comments | sort_by(.createdAt)[] | .body | select(test("# almanac-case"))] | last
+                         | capture("(?m)^[ \\t]*\($n):[ \\t]*hold until (?<task>[0-9a-f]{8}(?:-[0-9a-f-]{27})?)(?![0-9a-f-])").task)
+                    catch null) // null)}]
+        | sort_by(.latest_comment_at)
+        | {repo: $repo, checked_at: $checked_at, count: length, reports: .}
+      ' <<<"$reports" >"$file.tmp" \
+      && mv "$file.tmp" "$file"; } || fail "could not write $file"
+}
+
+skip_if_nothing_unworked() {
+  local n
+  n=$(jq '[.[] | select(.comments | length == 0)] | length' <<<"$reports")
   ((n > 0)) || skip "no unworked almanac reports in $1"
 }
 
@@ -138,8 +173,9 @@ transcripts="${ALMANAC_BUDGET_TRANSCRIPTS:-$HOME/.claude/projects}"
 ((runner)) && load_runner_credentials
 preflight
 if ((when_idle)); then
+  [[ $1 == */* ]] || list_reports "$1"
   budget_allows
-  [[ $1 == */* ]] || has_unworked "$1"
+  [[ $1 == */* ]] || skip_if_nothing_unworked "$1"
 fi
 
 mkdir -p "$log_dir"

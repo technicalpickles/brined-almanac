@@ -40,7 +40,8 @@ cat >"$TMP/bin/gh" <<STUB
 printf 'gh %s\n' "\$*" >>"$TMP/calls"
 case "\$1 \$2" in
   "auth status") exit "\${GH_AUTH_RC:-0}" ;;
-  "issue list") echo "\${GH_COUNT:-1}" ;;
+  # One unworked report unless the case sets GH_ISSUES.
+  "issue list") if [ -n "\${GH_ISSUES:-}" ]; then echo "\$GH_ISSUES"; else echo '[{"number":1,"url":"u1","comments":[]}]'; fi ;;
 esac
 STUB
 
@@ -60,15 +61,24 @@ fi
 echo "$SECRET"
 STUB
 
-# git: HEAD is whatever $TMP/head holds. With GIT_MOVES set, a pull moves HEAD and atomically
-# replaces the wrapper copy in \$2 (the -C dir) with one that announces itself, the way a real pull
-# swaps in a new file under a running bash.
+# git: HEAD is whatever $TMP/head holds. The first GIT_FETCH_FAILS fetches fail the way a TLS blip
+# does. GIT_RC fails the merge. With GIT_MOVES set, a merge moves HEAD and atomically replaces the
+# wrapper copy in \$2 (the -C dir) with one that announces itself, the way a real pull swaps in a
+# new file under a running bash.
 cat >"$TMP/bin/git" <<STUB
 #!/usr/bin/env bash
 printf 'git %s\n' "\$*" >>"$TMP/calls"
 case "\$3" in
   rev-parse) cat "$TMP/head" 2>/dev/null || echo old ;;
-  pull)
+  fetch)
+    n=\$(( \$(cat "$TMP/fetches" 2>/dev/null || echo 0) + 1 ))
+    echo "\$n" >"$TMP/fetches"
+    if [ "\$n" -le "\${GIT_FETCH_FAILS:-0}" ]; then
+      echo "fatal: unable to access 'https://github.com/x/y/': gnutls_handshake() failed: The TLS connection was non-properly terminated." >&2
+      exit 128
+    fi
+    ;;
+  merge)
     [ "\${GIT_RC:-0}" = 0 ] || exit "\$GIT_RC"
     if [ -n "\${GIT_MOVES:-}" ]; then
       echo new >"$TMP/head"
@@ -91,6 +101,7 @@ export ALMANAC_RUNNER_ENV="$TMP/env"
 export ALMANAC_WORK_LOG_DIR="$TMP/log"
 export ALMANAC_BUDGET_TRANSCRIPTS="$TMP/transcripts"
 export BRINED_ALMANAC_STATE="$TMP/state"
+export ALMANAC_FETCH_RETRY_SECS=0
 # The wrapper's trust check reads this; the repo path is computed here, not committed.
 jq -n --arg d "$repo_root" '{projects: {($d): {hasTrustDialogAccepted: true}}}' >"$HOME/.claude.json"
 printf 'op-token-stub' >"$TMP/op-token"
@@ -111,8 +122,8 @@ reset() {
   rm -rf "$TMP/log" "$TMP/transcripts" "$TMP/calls" "$TMP/claude-env" "$TMP/env" "$TMP/settings-arg" "$TMP/settings-seen"
   mkdir -p "$TMP/transcripts"
   touch "$TMP/calls"
-  rm -f "$TMP/head"
-  unset GH_AUTH_RC GH_COUNT OP_RC GIT_RC GIT_MOVES OP_CLAUDE_VALUE CLAUDE_IS_ERROR CLAUDE_LOGGED_IN
+  rm -f "$TMP/head" "$TMP/fetches"
+  unset GH_AUTH_RC GH_ISSUES OP_RC GIT_RC GIT_FETCH_FAILS GIT_MOVES OP_CLAUDE_VALUE CLAUDE_IS_ERROR CLAUDE_LOGGED_IN
   if [ "${1:-0}" = 1 ]; then
     cat >"$TMP/env" <<ENV
 BRINED_ALMANAC_STATE=$TMP/state
@@ -130,7 +141,8 @@ run_wrapper() {
 
 marker() { if [ -e "$TMP/log/.last-ok-brineworks" ]; then echo marker; else echo none; fi; }
 called() { grep -c "^$1 " "$TMP/calls" || true; }
-pulls() { grep -c "^git .* pull " "$TMP/calls" || true; }
+pulls() { grep -c "^git .* merge " "$TMP/calls" || true; }
+fetches() { grep -c "^git .* fetch " "$TMP/calls" || true; }
 
 # copy_repo puts a trusted copy of the wrapper and what it reads in $TMP/repo, for cases that change
 # files next to the wrapper; drop_repo removes it and the trust entry.
@@ -169,9 +181,47 @@ check "budget-config-invalid" "1 none 0 1" \
 drop_repo
 
 reset
-export GH_COUNT=0
+export GH_ISSUES='[]'
 run_wrapper --when-idle brineworks
 check "skip-nothing-unworked" "0 marker" "$rc $(marker)"
+
+# The awaiting file lists open reports with comments, oldest latest comment first, and is written
+# even when the budget rule skips the tick.
+reset
+export GH_ISSUES='[
+  {"number":1,"url":"u1","comments":[]},
+  {"number":2,"url":"u2","comments":[{"createdAt":"2026-12-05T10:00:00Z"},{"createdAt":"2026-12-06T09:00:00Z"}]},
+  {"number":3,"url":"u3","comments":[{"createdAt":"2026-12-04T08:00:00Z"}]}]'
+touch "$TMP/transcripts/live.jsonl"
+run_wrapper --when-idle brineworks
+check "awaiting-written-on-budget-skip" "0 brineworks 2 3,2 u3 2026-12-06T09:00:00Z true 0" \
+  "$rc $(jq -r '"\(.repo) \(.count) \([.reports[].number] | join(",")) \(.reports[0].url) \(.reports[1].latest_comment_at) \(.checked_at | type == "number")"' "$TMP/log/.awaiting-brineworks") $(grep -c '^claude -p' "$TMP/calls" || true)"
+
+# A hold comes from the report's own line in the latest almanac-case block. A later comment
+# without one leaves it, an older block's hold is replaced, and a report with no hold line gets null.
+reset
+U2=9ede4a4b-b96a-4d69-9ebd-5c2ad4be57bb
+export GH_ISSUES='[
+  {"number":2,"url":"u2","comments":[
+    {"createdAt":"2026-12-01T00:00:00Z","body":"# almanac-case\nclose:\n  2: hold until aaaaaaaa"},
+    {"createdAt":"2026-12-05T00:00:00Z","body":"# almanac-case\nclose:\n  12: hold until bbbbbbbb\n  2: hold until '"$U2"'"},
+    {"createdAt":"2026-12-06T00:00:00Z","body":"thanks, will look"}]},
+  {"number":3,"url":"u3","comments":[{"createdAt":"2026-12-04T00:00:00Z","body":"# almanac-case\nclose:\n  3: hold until cccccccc"}]},
+  {"number":4,"url":"u4","comments":[{"createdAt":"2026-12-04T00:00:00Z","body":"# almanac-case\nclose:\n  4: completed\n  14: hold until dddddddd"}]}]'
+run_wrapper --when-idle brineworks
+check "awaiting-holds" "0 3:cccccccc 4:null 2:$U2" \
+  "$rc $(jq -r '[.reports[] | "\(.number):\(.hold)"] | join(" ")' "$TMP/log/.awaiting-brineworks")"
+
+reset
+export GH_ISSUES='[]'
+run_wrapper --when-idle brineworks
+check "awaiting-empty" "0 0 []" "$rc $(jq -c '"\(.count) \(.reports)"' -r "$TMP/log/.awaiting-brineworks")"
+
+# A write that fails fails the tick, loudly, so almanac-work-age notices.
+reset
+mkdir -p "$TMP/log/.awaiting-brineworks.tmp"
+run_wrapper --when-idle brineworks
+check "awaiting-write-fails" "1 none 1" "$rc $(marker) $(grep -c 'could not write .*awaiting-brineworks' <<<"$out" || true)"
 
 reset
 run_wrapper --when-idle brineworks
@@ -199,7 +249,20 @@ check "op-read-fails" "1 none 1 0" "$rc $(marker) $named $leaked"
 reset 1
 export GIT_RC=1
 run_wrapper --when-idle brineworks
-check "pull-diverged" "1 none 0" "$rc $(marker) $(grep -c '^claude -p' "$TMP/calls" || true)"
+check "pull-diverged" "1 none 0 1 0" "$rc $(marker) $(grep -c '^claude -p' "$TMP/calls" || true) $(grep -c 'could not fast-forward' <<<"$out" || true) $(grep -c 'network' <<<"$out" || true)"
+
+# A fetch that fails once, as on 2026-12-07 10:17Z, is retried and the tick goes on.
+reset 1
+export GIT_FETCH_FAILS=1
+run_wrapper --when-idle brineworks
+check "fetch-retry-succeeds" "0 marker 2 1 1" "$rc $(marker) $(fetches) $(pulls) $(grep -c 'fetch failed, retrying once: fatal: .*gnutls_handshake' <<<"$out" || true)"
+
+# A fetch that fails twice is a network failure, worded as one, not as a diverged clone.
+reset 1
+export GIT_FETCH_FAILS=2
+run_wrapper --when-idle brineworks
+check "fetch-fails-twice" "1 none 2 0 1 0 0" \
+  "$rc $(marker) $(fetches) $(pulls) $(grep -c 'network or transport failure, not a diverged clone: fatal: .*gnutls_handshake' <<<"$out" || true) $(grep -c 'could not fast-forward' <<<"$out" || true) $(grep -c '^claude -p' "$TMP/calls" || true)"
 
 reset
 run_wrapper https://github.com/technicalpickles/brineworks/issues/1
