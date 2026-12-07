@@ -50,7 +50,9 @@ acts on every repository its App is installed on, and its guide says going live 
 installation narrowed to one". If M4 adopts the broker as-is, the broker's activity boundary is
 its installation, and it shouldn't inherit the almanac-work repos by accident. If that's the
 route, the broker gets its own App with its own key and vault. If M4's worker runner mints narrowed
-tokens the way this design does, it keeps using this App.
+tokens the way this design does, it keeps using this App. If upstream mints narrowed tokens
+itself ([steading-ai/almanac#44](https://github.com/steading-ai/almanac/issues/44)), the broker
+can share this App too, and the question goes away.
 
 ### Permissions, by phase
 
