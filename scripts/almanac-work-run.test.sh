@@ -197,6 +197,21 @@ run_wrapper --when-idle brineworks
 check "awaiting-written-on-budget-skip" "0 brineworks 2 3,2 u3 2026-12-06T09:00:00Z true 0" \
   "$rc $(jq -r '"\(.repo) \(.count) \([.reports[].number] | join(",")) \(.reports[0].url) \(.reports[1].latest_comment_at) \(.checked_at | type == "number")"' "$TMP/log/.awaiting-brineworks") $(grep -c '^claude -p' "$TMP/calls" || true)"
 
+# A hold comes from the report's own line in the latest almanac-case block. A later comment
+# without one leaves it, an older block's hold is replaced, and a report with no hold line gets null.
+reset
+U2=9ede4a4b-b96a-4d69-9ebd-5c2ad4be57bb
+export GH_ISSUES='[
+  {"number":2,"url":"u2","comments":[
+    {"createdAt":"2026-12-01T00:00:00Z","body":"# almanac-case\nclose:\n  2: hold until aaaaaaaa"},
+    {"createdAt":"2026-12-05T00:00:00Z","body":"# almanac-case\nclose:\n  12: hold until bbbbbbbb\n  2: hold until '"$U2"'"},
+    {"createdAt":"2026-12-06T00:00:00Z","body":"thanks, will look"}]},
+  {"number":3,"url":"u3","comments":[{"createdAt":"2026-12-04T00:00:00Z","body":"# almanac-case\nclose:\n  3: hold until cccccccc"}]},
+  {"number":4,"url":"u4","comments":[{"createdAt":"2026-12-04T00:00:00Z","body":"# almanac-case\nclose:\n  4: completed\n  14: hold until dddddddd"}]}]'
+run_wrapper --when-idle brineworks
+check "awaiting-holds" "0 3:cccccccc 4:null 2:$U2" \
+  "$rc $(jq -r '[.reports[] | "\(.number):\(.hold)"] | join(" ")' "$TMP/log/.awaiting-brineworks")"
+
 reset
 export GH_ISSUES='[]'
 run_wrapper --when-idle brineworks

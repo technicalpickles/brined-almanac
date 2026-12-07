@@ -144,7 +144,7 @@ orb -m almanac-runner -u runner journalctl --user -u almanac-work-brineworks.ser
 Which worked reports are waiting on a decision, as of the last tick (see below):
 
 ```bash
-jq -r '.reports[] | [.number, .latest_comment_at, .url] | @tsv' ~/.local/state/brined-almanac/almanac-work/.awaiting-*
+jq -r '.reports[] | [.number, .latest_comment_at, .hold // "-", .url] | @tsv' ~/.local/state/brined-almanac/almanac-work/.awaiting-*
 ```
 
 When the next ticks are due:
@@ -183,14 +183,24 @@ nothing pointing at it. `almanac-awaiting` is what points at it.
 
 Every `--when-idle` tick lists the repo's open almanac reports, budget skips included, and writes
 `.awaiting-<repo>` in the log directory: the worked ones (at least one comment), each with its
-number, URL and the time of its latest comment, oldest first. A failed write fails the tick, so
-`almanac-work-age` catches it.
+number, URL, the time of its latest comment, and its hold, oldest first. The hold is the task in the
+report's `<n>: hold until <task uuid>` line under `close:` in the latest `# almanac-case` block a
+worker posted, or null. A failed write fails the tick, so `almanac-work-age` catches it.
 
-The check goes WARNING whenever any report is waiting, and names the repo, the count, and each
+The check, which runs on the Mac where taskwarrior is, sorts each report:
+
+| Report | Counts as |
+|---|---|
+| No hold | waiting on Josh |
+| Hold task pending or waiting | held: the next move is the task's, so no alert |
+| Hold task completed or deleted | waiting on Josh, to close it now the fix landed |
+| Hold task not in taskwarrior | waiting on Josh, since the hold can't be checked |
+
+It goes WARNING whenever any report is waiting on Josh, and names the repo, the count, and each
 issue with the hours since its latest comment:
 
 ```text
-ALMANAC-AWAITING WARNING - brineworks 2 waiting (#12 27h, #15 2h); pickleclaw 1 waiting (#4 48h)
+ALMANAC-AWAITING WARNING - brineworks 1 waiting (#180 20h hold 9ede4a4b completed), 2 held; pickleclaw 2 waiting (#92 528h, #126 9h)
 ```
 
 The host-state scan files a task once a WARNING has held for 24 hours, so the task shows up about a
@@ -200,10 +210,12 @@ it once the reports are decided.
 
 A missing `.awaiting-<repo>` reads as "not reported yet", and an old one still counts its waits up
 to now. Neither is a new alert, because the wrapper writes the file on every clean tick, and ticks
-that stopped are `almanac-work-age`'s job. A file that doesn't parse is UNKNOWN.
+that stopped are `almanac-work-age`'s job. A file that doesn't parse, or a `task` call that fails,
+is UNKNOWN.
 
-To clear it, decide the reports and close them. Commenting doesn't clear one: any open report with
-a comment counts as waiting, and the wrapper can't tell a worker's comment from Josh's (both post
-with his token). A report held open on purpose (say, until a task lands) keeps the check at
-WARNING, and while it's WARNING the scan files no new task, so a newly worked report shows up in
-the line but doesn't file anything until the check has been OK once.
+To clear it, decide each waiting report: close it, or hold it on a task. Commenting `close:` with
+`<n>: hold until <task uuid>` inside a fenced block whose first line is `# almanac-case` holds it
+the same way a worker does. A plain comment changes nothing, because any open report with a comment
+counts as worked, and the wrapper can't tell a worker's comment from Josh's (both post with his
+token). While the check stays WARNING the scan files no new task, so a report worked in the
+meantime shows up in the line without filing anything until the check has been OK once.
