@@ -5,3 +5,4 @@ target/
 .claude/worktrees/
 .env.portool
 __pycache__/
+.scratch/

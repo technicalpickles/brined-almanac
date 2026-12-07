@@ -1,8 +1,35 @@
 {
   "permissions": {
     "allow": [
-      "Bash(gh issue comment * -R technicalpickles/pickleclaw --body-file *)",
-      "Bash(gh issue comment * -R technicalpickles/brineworks --body-file *)"
+      "Bash(gh auth status)",
+      "Bash(scripts/almanac-gh *)",
+      "Bash(python3 .claude/skills/almanac-work/scripts/tool-calls.py *)",
+      "Bash(mkdir -p .scratch/*)",
+      "Bash(command -v task)"
+    ],
+    "deny": [
+      "Bash(gh api *)",
+      "Bash(gh issue comment *)",
+      "Bash(gh issue create *)",
+      "Bash(gh issue close *)",
+      "Bash(gh issue edit *)",
+      "Bash(gh issue delete *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh auth status *-*)",
+      "Bash(gh auth token*)",
+      "Bash(gh * -R* -R*)",
+      "Bash(gh * --repo*)",
+      "Bash(gh * https://*)",
+      "Bash(gh * http://*)",
+      "Bash(mkdir *..*)",
+      "Edit(/.claude/**)",
+      "Write(/.claude/**)",
+      "Edit(/scripts/**)",
+      "Write(/scripts/**)",
+      "Edit(/CLAUDE.md)",
+      "Write(/CLAUDE.md)",
+      "Edit(/.mcp.json)",
+      "Write(/.mcp.json)"
     ]
   }
 }

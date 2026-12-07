@@ -1,6 +1,6 @@
 # brined-almanac
 
-Almanac workflows, built on [ivy/almanac](https://github.com/ivy/almanac), that watch my services and keep them maintained. They're written in Rust.
+Almanac workflows, built on [steading-ai/almanac](https://github.com/steading-ai/almanac), that watch my services and keep them maintained. They're written in Rust.
 
 ## What never goes in this repo
 
@@ -15,7 +15,7 @@ Hostnames and repo names are fine, since [picklehome](https://github.com/technic
 
 ## How the guardrails work
 
-Nobody has to remember the rules, because hooks check them. A pre-commit hook runs gitleaks over the staged diff and `scripts/check-forbidden` over the staged files, and pre-push runs both over the whole repo. The forbidden check reads regex patterns from `.forbidden-patterns`, which are safe to commit, and private literal strings from `local/forbidden-strings`, which is gitignored because a denylist of private strings would publish them. On a fresh clone that file doesn't exist, so the script says the literal check is off until you create it. GitHub push protection is on server-side as a last backstop.
+Nobody has to remember the rules, because hooks check them. A pre-commit hook runs gitleaks over the staged diff and `scripts/check-forbidden` over the staged files, and pre-push runs both over the whole repo. The forbidden check reads regex patterns from `.forbidden-patterns`, which are safe to commit, and private literal strings from `local/forbidden-strings`, which is gitignored because a denylist of private strings would publish them. A worktree has no `local/` of its own, so the script reads the main checkout's copy, which it finds through git. On a fresh clone that file doesn't exist anywhere, so the script says the literal check is off until you create it. GitHub push protection is on server-side as a last backstop.
 
 Run `mise install && hk install` to arm the hooks, and `mise run check` to run them by hand.
 
@@ -64,7 +64,7 @@ mise run db          # start this checkout's Postgres; data lives in a named vol
 mise run db:down     # drop this checkout's container, volume and ports
 ```
 
-Events the old binary admitted but hasn't run fail under a new payload shape, and their delivery ids stay seen, so they never run again ([ivy/almanac#10](https://github.com/ivy/almanac/issues/10)). `mise run deploy` refuses while prod has pending events, and `mise run db:pending` runs the same check against this checkout's store.
+Events the old binary admitted but hasn't run fail under a new payload shape, and their delivery ids stay seen, so they never run again ([steading-ai/almanac#10](https://github.com/steading-ai/almanac/issues/10)). `mise run deploy` refuses while prod has pending events, and `mise run db:pending` runs the same check against this checkout's store.
 
 `wt remove` runs `db:down` through the hook in `.config/wt.toml`, so removing a worktree also removes its Postgres.
 

@@ -100,7 +100,7 @@ Each host declares its transport. picklelab is the first pull host: the puller f
 - **Reports:** a task on `task:<repository name>` for each repository with an overdue alert, listing every overdue alert by severity. An alert is overdue when it is still open after its window: secret 0 days, critical 2, high 14, medium 30, unknown 30, low 90. Renovate and Dependabot get that long to fix it, and an alert fixed inside its window never files. The delivery ID carries a digest of the overdue set, so a rescan files nothing new, and a change to the set files a fresh task. A second task on `task:brined-almanac` lists the coverage gaps: scanned repositories with Dependabot alerts off, and public ones with secret scanning off. Nothing here files an issue. See the [design](superpowers/specs/2026-11-08-tiers-and-security-alerts-design.md).
 - **Model:** none.
 - **Inactive repositories:** the archive question is not built yet. No watched repository is inactive today.
-- **Later:** upstream's [roadmap](https://github.com/ivy/almanac/blob/main/docs/roadmap.md) M2, "Exposure", joins a CVE feed against an inventory of what each repository, image, and host contains. When it lands, use it for the images and hosts on picklelab and the WordPress droplet instead of writing that here. A Dependabot alert covers a lockfile. It says nothing about a host's base images, its CA package, or a release past end of life, which is what the eMudhra advisory turned on.
+- **Later:** upstream's [roadmap](https://github.com/steading-ai/almanac/blob/main/docs/roadmap.md) M2, "Exposure", joins a CVE feed against an inventory of what each repository, image, and host contains. When it lands, use it for the images and hosts on picklelab and the WordPress droplet instead of writing that here. A Dependabot alert covers a lockfile. It says nothing about a host's base images, its CA package, or a release past end of life, which is what the eMudhra advisory turned on.
 
 ### continue-work
 
@@ -168,10 +168,26 @@ Each host declares its transport. picklelab is the first pull host: the puller f
 - **Model:** none.
 - **Needs:** fetch access to origin for maintained-tier repositories, read-only. The container can fetch public repositories without credentials; private ones in that tier wait for the GitHub App. Plus the `~/github.com` mount and read access to `~/.claude/plugins/cache` and `~/.cargo/.crates.toml`.
 
+### github-notifications
+
+- **Status:** next. A source, not a workflow: it files nothing itself, and oss-maintained and oss-contributions read from it.
+- **Watches:** my GitHub notifications, through `GET /notifications`.
+- **Why:** notifications are the signal GitHub already pushes to me. Each thread says why it reached me (`mention`, `review_requested`, `comment`, `author`, `assign`, `ci_activity`, `state_change`, `security_alert`), across every repository, including other people's projects where no webhook reaches. Polling every issue and pull request I've opened reconstructs that signal from diffs, and misses what isn't mine to list, like a mention on someone else's thread. The web inbox doesn't work as the fallback either: it mixes in a work organization I can't sign in to from here, and those threads show up as blank pages I have to click past to reach the rest. Decided 2026-11-12.
+- **How it reads:**
+  - Each scan sends `If-Modified-Since` with the last `Last-Modified` it saw, so a quiet inbox costs a 304, and it waits at least the `X-Poll-Interval` GitHub returns.
+  - A thread's id and `updated_at` make the delivery id, so scanning the same thread twice changes nothing, and a new comment on it is a new event.
+  - It never marks a thread read or changes a subscription. The inbox is still mine to read.
+  - A notification only says where to look. The workflow that takes it reads the issue or pull request's current state before it reports anything, the same way upstream treats a webhook.
+  - A thread from an organization outside my own accounts is dropped. The token is never authorized for the work organization's SSO, so its threads shouldn't arrive at all, and the drop is the backstop.
+- **Model:** none.
+- **Needs:** two credentials, split the way [Octobox](https://github.com/octobox/octobox/blob/main/docs/INSTALLATION.md#running-octobox-as-a-github-app) splits them. Decided 2026-11-12.
+  - The inbox is read with a classic personal access token that has only the `notifications` scope. The notifications endpoints accept classic tokens and OAuth app tokens, which are the same kind, and nothing else: a GitHub App or fine-grained token has no inbox to read. It gets its own variable, the way security-alerts has `GITHUB_ALERTS_TOKEN`, and nothing else uses it.
+  - A thread's current state on a public repository is read with the same token, since any token reads public data. On a private repository it comes from the M4 GitHub App, which is installed on the maintained tier. So the token never needs `repo`, the scope that would let it write to every repository I own. A thread on a private repository the App isn't installed on, like someone else's, is dropped, because nothing can read its state and the OSS workflows are about public projects.
+
 ### oss-maintained
 
 - **Status:** next.
-- **Watches:** issues and pull requests from other people on maintained-tier repositories, through almanac's native GitHub source.
+- **Watches:** issues and pull requests from other people on maintained-tier repositories, through almanac's native GitHub source, and github-notifications for the threads on them that ask for me.
 - **Reports:** a pull request that needs my review, an issue that waits on my answer, or a thread that has gone quiet.
 - **Model:** none to start.
 - **Needs:** the GitHub App that continue-work sets up in M4, installed on maintained-tier repositories too.
@@ -187,7 +203,7 @@ Each host declares its transport. picklelab is the first pull host: the puller f
 
   To find workarounds, a workaround names its upstream issue in a comment, and the workflow searches for that link.
 - **Model:** none.
-- **Needs:** only a token. The repositories are not mine, so webhooks are not available. This workflow polls on a schedule.
+- **Needs:** github-notifications. The repositories are not mine, so webhooks are not available, and a thread's notification is the trigger instead: a reply, a review, a failing check, or a close on something I opened. A slower scan of the issues and pull requests I opened still runs, to catch an upstream close that sent no notification and threads I unsubscribed from.
 
 ### session-friction
 

@@ -70,7 +70,7 @@ Do this once, before the first deploy. The seven steps in 1Password come first.
    Check the permissions before saving it: `GH_TOKEN=<new token> gh api -i
    repos/technicalpickles/dotfiles/vulnerability-alerts` answers 204. If it
    answers 403, the Administration permission is missing. Then check
-   `repos/technicalpickles/bb-plugin-taskwarrior/secret-scanning/alerts`
+   `repos/technicalpickles/brined-almanac/secret-scanning/alerts`
    answers 200. Use a repository with secret scanning on: one with it off
    answers 404 before GitHub checks the token, so it passes without the
    permission. A 403 there means Secret scanning alerts is missing, which is
@@ -140,12 +140,12 @@ appears on a command line:
 av save BRINED_ALMANAC_OP_TOKEN
 ```
 
-`scripts/deploy`, `scripts/cutover` and `scripts/bugsink-dry-run` run
-themselves under `av inject +BRINED_ALMANAC_OP_TOKEN`, so each use is approved
-on the phone or the Mac and works from an agent session. For a hand-typed
-command, wrap it the way the commands below do. Only
-`scripts/live-interop` still reads `$STATE/op-token`; if you run it, write the
-file with `(umask 077; pbpaste > "$STATE/op-token")` and `chmod 600` it.
+`scripts/deploy`, `scripts/cutover`, `scripts/bugsink-dry-run` and
+`scripts/live-interop` run themselves under `av inject +BRINED_ALMANAC_OP_TOKEN`,
+so each use is approved on the phone or the Mac and works from an agent
+session. For a hand-typed command, wrap it the way the commands below do.
+Nothing reads `$STATE/op-token` any more; if an older setup left one there,
+delete it.
 
 Write `$STATE/prod.env`:
 
@@ -403,7 +403,7 @@ The task checks that `$STATE` has `prod.env`,
 `known_hosts`, and `transcripts/`, then fetches `tiers.toml` from the vault.
 It refuses while prod's `pending` table holds events: a binary with a different payload shape fails them, and their
 delivery ids stay seen, so they never run
-([ivy/almanac#10](https://github.com/ivy/almanac/issues/10)). Let them run on
+([ivy/almanac#10](https://github.com/steading-ai/almanac/issues/10)). Let them run on
 the current binary first, or pass `--allow-pending` when you know the payload
 shape did not change. It then builds both images with the short commit SHA and
 the `prod` tag, runs `docker compose up -d --wait` under one `op run`, and
@@ -500,8 +500,7 @@ and moves `prod` back.
   av save BRINED_ALMANAC_OP_TOKEN
   ```
 
-  Copy the new token from 1Password first. If you use `scripts/live-interop`,
-  rewrite `$STATE/op-token` too.
+  Copy the new token from 1Password first.
 
   The next `mise run deploy` uses it.
 - **Bugsink DSN.** Create a new DSN on the `brent-tool-failures` project in
