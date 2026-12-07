@@ -159,7 +159,8 @@ Look at the journal for that repo (above). The usual causes:
 |---|---|---|
 | `op could not read op://almanac-runner/...` | The service account token was revoked or the network is down | Replace `op-token` (one-time step 5) |
 | `gh is not authenticated` | The GitHub token expired or lost access | Rotate it (above) |
-| `claude CLI is not logged in`, or the summary line shows an error | The Claude token expired | Make a new one (one-time step 4) |
+| `claude CLI is not logged in`, or the summary line starts `error (` with `Not logged in` | The Claude token expired | Make a new one (one-time step 4) |
+| `claude-setup-token/credential has whitespace or stray characters` | The token picked up a line break when it was copied from a wrapped terminal | Edit the 1Password item and remove the whitespace |
 | `checkout at ... could not fast-forward` | The VM's clone has local changes, most likely from a run editing tracked files | `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch -q && git reset --hard origin/main'` |
 | Nothing new in the journal | The VM is stopped, or the timers are disabled | `orb start almanac-runner`, then `scripts/runner-vm-bootstrap --verify` and `list-timers` |
 
