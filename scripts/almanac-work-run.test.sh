@@ -65,6 +65,9 @@ printf 'git %s\n' "\$*" >>"$TMP/calls"
 exit "\${GIT_RC:-0}"
 STUB
 chmod +x "$TMP/bin"/*
+# scripts/budget-check runs on the real interpreter. Resolve it before HOME moves: a version
+# manager's python3 shim reads config from HOME and fails under the temp one.
+ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$TMP/bin/python3"
 
 export PATH="$TMP/bin:$PATH"
 export HOME="$TMP/home"
@@ -115,6 +118,27 @@ reset
 touch "$TMP/transcripts/live.jsonl"
 run_wrapper --when-idle brineworks
 check "skip-budget" "0 marker" "$rc $(marker)"
+
+# Which window applies depends on the hour the test runs, so only check it is one budget.toml names.
+check "skip-budget-logged" "1 brineworks skip true" \
+  "$(wc -l <"$TMP/log/ticks.jsonl" | tr -d ' ') $(jq -r '"\(.target) \(.decision) \(.window | IN("07-24", "00-07"))"' "$TMP/log/ticks.jsonl")"
+
+# A budget.toml that doesn't parse fails the tick, with no marker and no run. The wrapper reads the
+# config next to itself, so this case runs a copy of the scripts beside a broken one.
+reset
+mkdir -p "$TMP/repo/scripts" "$TMP/repo/.claude"
+cp "$here/almanac-work-run" "$here/budget-check" "$TMP/repo/scripts/"
+cp "$repo_root/.claude/settings.json" "$TMP/repo/.claude/"
+printf 'timezone = "UTC"\n' >"$TMP/repo/budget.toml"
+cp "$HOME/.claude.json" "$TMP/claude.json.bak"
+jq --arg d "$(cd "$TMP/repo" && pwd)" '.projects[$d] = {hasTrustDialogAccepted: true}' \
+  "$TMP/claude.json.bak" >"$HOME/.claude.json"
+rc=0
+out=$("$TMP/repo/scripts/almanac-work-run" --when-idle brineworks 2>&1) || rc=$?
+check "budget-config-invalid" "1 none 0 1" \
+  "$rc $(marker) $(grep -c '^claude -p' "$TMP/calls" || true) $(grep -c 'budget.toml is invalid' <<<"$out" || true)"
+rm -rf "$TMP/repo"
+mv "$TMP/claude.json.bak" "$HOME/.claude.json"
 
 reset
 export GH_COUNT=0
