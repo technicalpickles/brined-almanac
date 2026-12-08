@@ -16,6 +16,33 @@ say() { printf '%s almanac-work-run: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"
 fail() { say "$*" >&2; exit 1; }
 skip() { say "skip: $*"; mark_ok; exit 0; }
 
+# GitHub App mode is on while the almanac-runner vault holds an item titled github-app: the tick
+# gets a one-hour token narrowed to the repo it works (docs/superpowers/specs/
+# 2026-12-07-almanac-github-app-design.md). Without the item the long-lived PAT is read as before.
+# Once the App is on there is no PAT fallback, because one would hide a broken App until the PAT
+# lapsed too. Rolling back is renaming the item in 1Password.
+load_github_credential() {
+  local items repo
+  items=$(op item list --vault almanac-runner --format json 2>/dev/null) \
+    || fail "could not list the almanac-runner vault"
+  if jq -e 'any(.[]; .title == "github-app")' <<<"$items" >/dev/null; then
+    if [[ $target =~ ^https://github\.com/technicalpickles/([A-Za-z0-9._-]+)/(issues|pull)/[0-9]+/?$ ]]; then
+      repo=${BASH_REMATCH[1]}
+    elif [[ $target =~ ^[A-Za-z0-9._-]+$ && ! $target =~ ^[0-9a-f-]{36}$ ]]; then
+      repo=$target
+    else
+      fail "GitHub App mode needs a repo or issue URL target to narrow the token, not '$target'"
+    fi
+    GH_TOKEN=$("$repo_root/scripts/github-app-token" "$repo") \
+      || fail "could not mint a GitHub App token for $repo; not falling back to the PAT"
+    say "github: app token for $repo"
+  else
+    GH_TOKEN=$(op read op://almanac-runner/github-pat/credential 2>/dev/null) \
+      || fail "op could not read op://almanac-runner/github-pat/credential"
+    say "github: PAT (no github-app item)"
+  fi
+}
+
 # Runner mode (the Linux VM): credentials come from 1Password, not the login keychain. Values are
 # exported for child processes and never printed.
 load_runner_credentials() {
@@ -23,8 +50,7 @@ load_runner_credentials() {
   [[ -n $token_file && -r $token_file ]] || fail "OP_TOKEN_FILE is unset or unreadable; the runner cannot reach 1Password"
   OP_SERVICE_ACCOUNT_TOKEN="$(<"$token_file")"
   export OP_SERVICE_ACCOUNT_TOKEN
-  GH_TOKEN="$(op read op://almanac-runner/github-pat/credential 2>/dev/null)" \
-    || fail "op could not read op://almanac-runner/github-pat/credential"
+  load_github_credential
   CLAUDE_CODE_OAUTH_TOKEN="$(op read op://almanac-runner/claude-setup-token/credential 2>/dev/null)" \
     || fail "op could not read op://almanac-runner/claude-setup-token/credential"
   # A token copied out of a wrapped terminal picks up a line break, and claude auth status still
