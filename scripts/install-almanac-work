@@ -112,7 +112,8 @@ Type=oneshot
 WorkingDirectory=$checkout
 ExecStart=$checkout/scripts/almanac-work-run --when-idle $repo
 # A oneshot has no start timeout by default, so a hung claude -p would block every later tick.
-TimeoutStartSec=90min
+# GitHub App installation tokens last an hour, so a run must not outlive one.
+TimeoutStartSec=55min
 # --- almanac-work-$repo.timer
 [Unit]
 Description=Almanac work ticks for $repo, every two hours
