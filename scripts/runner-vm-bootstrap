@@ -100,7 +100,23 @@ if [ -f /etc/apt/sources.list.d/1password.list ]; then say "already: 1password a
   say "added: 1password apt repo"
 fi
 
-packages=(git gh jq python3 tzdata coreutils curl openssl 1password-cli)
+# gh comes from mise, pinned in runner/mise.toml: Ubuntu's gh lags far enough behind GitHub's API
+# that `gh issue view --comments` broke (2.45, the Projects classic sunset).
+mise_keyring=/etc/apt/keyrings/mise-archive-keyring.gpg
+if [ -f /etc/apt/sources.list.d/mise.list ]; then say "already: mise apt repo"; else
+  install -dm 755 /etc/apt/keyrings
+  curl -fsSL https://mise.jdx.dev/gpg-key.pub | gpg --dearmor --yes -o "$mise_keyring"
+  echo "deb [signed-by=$mise_keyring arch=$(dpkg --print-architecture)] https://mise.jdx.dev/deb stable main" \
+    >/etc/apt/sources.list.d/mise.list
+  say "added: mise apt repo"
+fi
+
+if dpkg-query -W -f '${Status}' gh 2>/dev/null | grep -q 'install ok installed'; then
+  DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq gh >/dev/null
+  say "removed: apt gh"
+fi
+
+packages=(git jq python3 tzdata coreutils curl openssl 1password-cli mise)
 missing=()
 for p in "${packages[@]}"; do
   dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
@@ -164,12 +180,25 @@ if [ -f "$dir/env" ] && [ "$(cat "$dir/env")" = "$env_body" ]; then say "already
   mv "$dir/env.new" "$dir/env"
   say "wrote: env"
 fi
+
+# The checkout's runner/mise.toml is the runner's global mise config, so a Renovate bump lands with
+# the tick's own pull.
+mkdir -p "$HOME/.config/mise"
+if [ "$(readlink "$HOME/.config/mise/config.toml")" = "$checkout/runner/mise.toml" ]; then
+  say "already: mise config"
+else
+  ln -sfn "$checkout/runner/mise.toml" "$HOME/.config/mise/config.toml"
+  say "linked: mise config"
+fi
+mise install --yes --quiet
+say "mise: $(mise which gh)"
 EOF
 
 cat >"$steps/verify.sh" <<'EOF'
 set -uo pipefail
 plugin=$1 pull_marker=$2 mac_mtime=$3 log_dir=$4 transcripts=$5 mac_recent=$6
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"
+export MISE_IGNORED_CONFIG_PATHS="$HOME/brined-almanac/mise.toml"
 cd "$HOME"
 line() { printf '%s: %s\n' "$1" "$2"; }
 
@@ -179,6 +208,13 @@ for b in git gh jq openssl python3 op claude date find; do
   if command -v "$b" >/dev/null 2>&1; then line "bin $b" ok; else line "bin $b" "FAIL not on PATH"; fi
 done
 if [ -f /usr/share/zoneinfo/America/New_York ]; then line tzdata ok; else line tzdata FAIL; fi
+want_gh=$(sed -n 's/^gh = "\(.*\)"$/\1/p' "$HOME/brined-almanac/runner/mise.toml" 2>/dev/null)
+have_gh=$(cd "$HOME/brined-almanac" 2>/dev/null && gh --version 2>/dev/null | sed -n '1s/^gh version \([^ ]*\).*/\1/p')
+if [ "$(command -v gh)" = "$HOME/.local/share/mise/shims/gh" ] && [ -n "$want_gh" ] && [ "$have_gh" = "$want_gh" ]; then
+  line "gh from mise" ok
+else
+  line "gh from mise" "FAIL $(command -v gh) is ${have_gh:-unknown}, want mise shim at ${want_gh:-unknown}"
+fi
 
 if claude plugin list --json 2>/dev/null | jq -e --arg p "$plugin" 'any(.[]; (.id | startswith($p + "@")) and .enabled)' >/dev/null; then
   line "plugin $plugin" ok
@@ -278,7 +314,11 @@ marketplace_source=$(jq -r --arg m "$marketplace" '.[$m].source | .repo // .url 
 # shellcheck disable=SC2016 # $HOME and $PATH expand in the VM, when the wrapper sources this file.
 env_body=$(
   printf '# Written by scripts/runner-vm-bootstrap. Paths are the Mac'"'"'s, seen through the OrbStack mount.\n'
-  printf 'PATH="$HOME/.local/bin:$PATH"\n'
+  printf 'PATH="$HOME/.local/share/mise/shims:$HOME/.local/bin:$PATH"\n'
+  # The checkout's own mise.toml is the dev toolchain, untrusted here; without this every shim run
+  # from the checkout fails on it. Only the env var works: ignored_config_paths in a config or
+  # settings file is read too late (mise 2026.12.5).
+  printf 'MISE_IGNORED_CONFIG_PATHS="$HOME/brined-almanac/mise.toml"\n'
   printf 'BRINED_ALMANAC_STATE=%q\n' "$state"
   printf 'ALMANAC_BUDGET_TRANSCRIPTS=%q\n' "$transcripts"
   printf 'ALMANAC_WORK_LOG_DIR=%q\n' "$log_dir"

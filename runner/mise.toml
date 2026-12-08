@@ -1,0 +1,6 @@
+# The almanac-runner VM's global mise config: scripts/runner-vm-bootstrap links
+# ~/.config/mise/config.toml here, so a bump lands with the tick's own pull. Only what the
+# unattended tick needs. The repository's mise.toml is the dev toolchain, and the runner's env file
+# tells mise to ignore it.
+[tools]
+gh = "2.106.1"
