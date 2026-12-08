@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Print one GitHub App installation token, narrowed to a single repo, on stdout and nothing else.
+#   scripts/github-app-token <repo>
+# Reads the App's client ID and private key from the almanac-runner vault (docs/superpowers/specs/
+# 2026-12-07-almanac-github-app-design.md). The key stays in an unexported shell variable and
+# reaches openssl through a file descriptor; the JWT reaches curl on stdin. Neither touches argv,
+# the environment, or disk. Needs bash, openssl, jq, curl and op.
+set -euo pipefail
+
+owner=technicalpickles
+api=https://api.github.com
+
+die() { echo "github-app-token: $*" >&2; exit 1; }
+
+[[ $# -eq 1 && $1 =~ ^[A-Za-z0-9._-]+$ ]] || die "usage: github-app-token <repo> (letters, digits, . _ - only)"
+repo=$1
+
+b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+client_id=$(op read op://almanac-runner/github-app/client-id 2>/dev/null) \
+  || die "op could not read op://almanac-runner/github-app/client-id"
+key=$(op read op://almanac-runner/github-app/private-key.pem 2>/dev/null) \
+  || die "op could not read op://almanac-runner/github-app/private-key.pem"
+
+now=$(date +%s)
+header=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)
+claims=$(jq -cn --argjson iat "$((now - 60))" --argjson exp "$((now + 540))" --arg iss "$client_id" \
+  '{iat: $iat, exp: $exp, iss: $iss}' | b64url)
+signature=$(printf '%s.%s' "$header" "$claims" \
+  | openssl dgst -sha256 -sign <(printf '%s\n' "$key") -binary | b64url) \
+  || die "openssl could not sign the JWT; is op://almanac-runner/github-app/private-key.pem a PEM private key?"
+jwt=$header.$claims.$signature
+
+# api_call <step> <curl args...>: prints the response body, or dies naming the step.
+api_call() {
+  local step=$1 resp code body hint=
+  shift
+  resp=$(printf 'Authorization: Bearer %s\n' "$jwt" \
+    | curl -sS -H @- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+      -w '\n%{http_code}' "$@") || die "$step: request failed (network or TLS)"
+  code=${resp##*$'\n'}
+  body=${resp%$'\n'*}
+  if [[ ! $code =~ ^2 ]]; then
+    [[ $code != 401 ]] || hint=" (a 401 can mean the VM clock is off; check it)"
+    die "$step: HTTP $code: $(jq -r '.message // empty' <<<"$body" 2>/dev/null)$hint"
+  fi
+  printf '%s' "$body"
+}
+
+installation=$(api_call "looking up the installation for $owner" "$api/users/$owner/installation")
+installation_id=$(jq -er '.id' <<<"$installation") || die "looking up the installation for $owner: no id in the response"
+
+payload=$(jq -cn --arg repo "$repo" '{
+  repositories: [$repo],
+  permissions: {issues: "write", contents: "read", pull_requests: "read", metadata: "read"}}')
+minted=$(api_call "minting a token for $repo" -X POST -d "$payload" "$api/app/installations/$installation_id/access_tokens")
+jq -er '.token' <<<"$minted" || die "minting a token for $repo: no token in the response"

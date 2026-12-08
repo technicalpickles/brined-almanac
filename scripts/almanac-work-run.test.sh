@@ -52,6 +52,12 @@ if [ -z "\${OP_SERVICE_ACCOUNT_TOKEN:-}" ]; then
   echo "op stub: OP_SERVICE_ACCOUNT_TOKEN not in environment" >&2
   exit 1
 fi
+# item list: the vault's items, [] unless the case sets OP_ITEMS; OP_LIST_RC fails it.
+case "\$*" in "item list "*)
+  [ "\${OP_LIST_RC:-0}" = 0 ] || exit "\$OP_LIST_RC"
+  echo "\${OP_ITEMS:-[]}"
+  exit 0 ;;
+esac
 case "\$*" in *claude-setup-token*) if [ -n "\${OP_CLAUDE_VALUE:-}" ]; then printf '%s\n' "\$OP_CLAUDE_VALUE"; exit 0; fi ;; esac
 if [ "\${OP_RC:-0}" != 0 ]; then
   echo "$SECRET"
@@ -123,7 +129,7 @@ reset() {
   mkdir -p "$TMP/transcripts"
   touch "$TMP/calls"
   rm -f "$TMP/head" "$TMP/fetches"
-  unset GH_AUTH_RC GH_ISSUES OP_RC GIT_RC GIT_FETCH_FAILS GIT_MOVES OP_CLAUDE_VALUE CLAUDE_IS_ERROR CLAUDE_LOGGED_IN
+  unset OP_ITEMS OP_LIST_RC MINTER_RC GH_AUTH_RC GH_ISSUES OP_RC GIT_RC GIT_FETCH_FAILS GIT_MOVES OP_CLAUDE_VALUE CLAUDE_IS_ERROR CLAUDE_LOGGED_IN
   if [ "${1:-0}" = 1 ]; then
     cat >"$TMP/env" <<ENV
 BRINED_ALMANAC_STATE=$TMP/state
@@ -292,7 +298,7 @@ gh_seen=$(sed -n 's/.* gh=\([^ ]*\) .*/\1/p' "$TMP/claude-env")
 optf_seen=$(sed -n 's/.* optf=\([^ ]*\) .*/\1/p' "$TMP/claude-env")
 opsa_seen=$(sed -n 's/.* opsa=//p' "$TMP/claude-env")
 leaked=$(grep -c "$SECRET" <<<"$out" || true)
-check "runner-ok" "0 marker 2 1 $TMP/state $SECRET unset unset 0" \
+check "runner-ok" "0 marker 3 1 $TMP/state $SECRET unset unset 0" \
   "$rc $(marker) $(called op) $(pulls) $state_seen $gh_seen $optf_seen $opsa_seen $leaked"
 
 # Runner mode hands claude one settings file: the repo's rules plus .claude/runner-settings.json,
@@ -330,5 +336,82 @@ out=$("$TMP/repo/scripts/almanac-work-run" --when-idle brineworks 2>&1) || rc=$?
 check "pull-moves-reexecs" "0 marker 1 1 1" \
   "$rc $(marker) $(grep -c 'new wrapper running' <<<"$out" || true) $(pulls) $(grep -c '^claude -p' "$TMP/calls" || true)"
 drop_repo
+
+# GitHub App mode. The minter is stubbed in the copied repo: it logs its argument and prints a
+# token. A github-app item in the vault switches the tick from the PAT to the minted token.
+install_minter() {
+  cat >"$TMP/repo/scripts/github-app-token" <<STUB
+#!/usr/bin/env bash
+printf 'minter %s\n' "\$*" >>"$TMP/calls"
+[ "\${MINTER_RC:-0}" = 0 ] || { echo "github-app-token: stub failure" >&2; exit "\$MINTER_RC"; }
+echo ghs_minted
+STUB
+  chmod +x "$TMP/repo/scripts/github-app-token"
+}
+app_tick() {
+  rc=0
+  out=$("$TMP/repo/scripts/almanac-work-run" "$@" 2>&1) || rc=$?
+}
+pat_reads() { grep -c 'github-pat' "$TMP/calls" || true; }
+claude_runs() { grep -c '^claude -p' "$TMP/calls" || true; }
+APP_ITEMS='[{"title":"claude-setup-token"},{"title":"github-app"}]'
+
+reset 1
+copy_repo
+install_minter
+export OP_ITEMS=$APP_ITEMS
+app_tick --when-idle brineworks
+gh_seen=$(sed -n 's/.* gh=\([^ ]*\) .*/\1/p' "$TMP/claude-env")
+opsa_seen=$(sed -n 's/.* opsa=//p' "$TMP/claude-env")
+check "app-mode-token" "0 ghs_minted unset 1 0 1 1" \
+  "$rc $gh_seen $opsa_seen $(grep -c '^minter brineworks$' "$TMP/calls" || true) $(pat_reads) $(claude_runs) $(grep -c 'github: app token for brineworks' <<<"$out" || true)"
+drop_repo
+
+reset 1
+copy_repo
+install_minter
+export OP_ITEMS=$APP_ITEMS
+app_tick https://github.com/technicalpickles/pickleclaw/issues/7
+check "app-mode-issue-url" "0 1 0 1" \
+  "$rc $(grep -c '^minter pickleclaw$' "$TMP/calls" || true) $(pat_reads) $(claude_runs)"
+drop_repo
+
+reset 1
+copy_repo
+install_minter
+app_tick --when-idle brineworks
+gh_seen=$(sed -n 's/.* gh=\([^ ]*\) .*/\1/p' "$TMP/claude-env")
+check "no-app-item-uses-pat" "0 $SECRET 0 1 1" \
+  "$rc $gh_seen $(called minter) $(pat_reads) $(grep -c 'github: PAT (no github-app item)' <<<"$out" || true)"
+drop_repo
+
+reset 1
+copy_repo
+install_minter
+export OP_LIST_RC=1
+app_tick --when-idle brineworks
+check "item-list-fails" "1 none 0 0 1" \
+  "$rc $(marker) $(claude_runs) $(pat_reads) $(grep -c 'could not list the almanac-runner vault' <<<"$out" || true)"
+drop_repo
+
+reset 1
+copy_repo
+install_minter
+export OP_ITEMS=$APP_ITEMS MINTER_RC=1
+app_tick --when-idle brineworks
+check "minter-fails-no-pat-fallback" "1 none 0 0 1" \
+  "$rc $(marker) $(claude_runs) $(pat_reads) $(grep -c 'could not mint a GitHub App token for brineworks' <<<"$out" || true)"
+drop_repo
+
+for t in 11111111-2222-3333-4444-555555555555 https://github.com/someone-else/repo/issues/1 owner/repo; do
+  reset 1
+  copy_repo
+  install_minter
+  export OP_ITEMS=$APP_ITEMS
+  app_tick "$t"
+  check "app-mode-bad-target [$t]" "1 0 0 0 1" \
+    "$rc $(claude_runs) $(called minter) $(pat_reads) $(grep -c 'GitHub App mode needs a repo or issue URL target' <<<"$out" || true)"
+  drop_repo
+done
 
 [ "$fails" -eq 0 ] || exit 1

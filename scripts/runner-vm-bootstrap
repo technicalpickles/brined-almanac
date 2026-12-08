@@ -100,7 +100,7 @@ if [ -f /etc/apt/sources.list.d/1password.list ]; then say "already: 1password a
   say "added: 1password apt repo"
 fi
 
-packages=(git gh jq python3 tzdata coreutils curl 1password-cli)
+packages=(git gh jq python3 tzdata coreutils curl openssl 1password-cli)
 missing=()
 for p in "${packages[@]}"; do
   dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
@@ -175,7 +175,7 @@ line() { printf '%s: %s\n' "$1" "$2"; }
 
 if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ]; then line linger ok; else line linger FAIL; fi
 
-for b in git gh jq python3 op claude date find; do
+for b in git gh jq openssl python3 op claude date find; do
   if command -v "$b" >/dev/null 2>&1; then line "bin $b" ok; else line "bin $b" "FAIL not on PATH"; fi
 done
 if [ -f /usr/share/zoneinfo/America/New_York ]; then line tzdata ok; else line tzdata FAIL; fi

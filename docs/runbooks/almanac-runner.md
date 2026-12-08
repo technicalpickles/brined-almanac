@@ -86,6 +86,90 @@ From a phone:
 
 The next tick reads it. Nothing in the VM changes.
 
+## GitHub App
+
+A GitHub App replaces the PAT. Each tick mints an installation token that expires within the hour
+and reaches only the one repo that tick works, and the bot authors what the runner posts, so
+GitHub notifies you about it. While the `almanac-runner` vault has an item named `github-app`, the
+tick uses the App; without it, the tick reads `github-pat` as before. If minting fails the tick
+fails, with no fallback to the PAT, so a broken App shows up at once instead of when the PAT
+lapses too. The tick log says which one it used: `github: app token for <repo>` or
+`github: PAT (no github-app item)`.
+
+The App's settings are only on the web. Everything here works from a phone; request the desktop
+site if the mobile layout hides a setting.
+
+### One-time steps
+
+1. **Create the App.** github.com, Settings, Developer settings, GitHub Apps, New GitHub App.
+   - Name: something globally unique, like `technicalpickles-almanac`. Homepage URL: this repository.
+   - Webhook: uncheck Active.
+   - Repository permissions: Issues read and write, Contents read-only, Pull requests read-only.
+     Metadata read-only is set for you. Nothing else, and never Workflows.
+   - Where can it be installed: Only on this account.
+   - Create it.
+2. **Generate a private key.** On the App's page, Private keys, Generate a private key. The browser
+   downloads a `.pem` file.
+3. **Store it.** In 1Password, in the `almanac-runner` vault, create an item named `github-app`.
+   Add a text field `client-id` with the Client ID from the App's page. Attach the `.pem` file,
+   named `private-key.pem`. Then delete the downloaded file from the phone. If attaching a file
+   is fiddly in the phone app, do this step at the Mac.
+4. **Install it.** On the App's page, Install App, technicalpickles, Only select repositories:
+   `brineworks` and `pickleclaw`.
+5. **Watch issues.** On each of `brineworks` and `pickleclaw`, Watch, Custom, Issues. Issues the
+   runner creates are authored by the bot, so you aren't subscribed to them as their author.
+6. Tell the agent session "app done".
+
+The `github-app` item is live as soon as it exists, so the next tick uses it. Do the cutover check
+below before leaving the PAT behind.
+
+### Cutover and rollback
+
+Cutover:
+
+1. Land the minter and the wrapper change (`scripts/github-app-token`, `load_runner_credentials`),
+   and update the VM's checkout. The 55-minute tick timeout lands with them: installation tokens
+   last an hour, so a run must not outlive one. Re-run `scripts/install-almanac-work` for the
+   timeout, and `scripts/runner-vm-bootstrap` for `openssl`.
+2. Do the one-time steps.
+3. Run one tick by hand on the VM and read its log:
+
+   ```bash
+   systemctl --user start almanac-work-brineworks.service
+   ```
+
+   Confirm the tick log says `github: app token for brineworks`, and that a comment the run
+   posted shows the bot as its author.
+4. Two things to confirm in that tick, because the docs don't say: that the preflight's
+   `gh auth status` passes with an installation token (if not, the preflight needs a different
+   check, such as `scripts/almanac-gh get <repo> ''`), and that `scripts/almanac-gh search-code`
+   works with one (if not, the skill falls back to `get` on known paths).
+5. Leave the PAT in place for a week of clean ticks.
+6. Revoke the PAT on GitHub, delete `github-pat` from the vault, and remove the PAT branch from
+   `load_github_credential` in `scripts/almanac-work-run`.
+
+Rollback, before step 6: rename or delete the `github-app` item in 1Password. The next tick
+doesn't find it and reads `github-pat`. From a phone, no deploy. After step 6 there's no PAT to
+fall back to, so rollback means making a new one from one-time step 2.
+
+### Rotating the App key
+
+1. On the App's page, generate a new private key. GitHub keeps the old one working until it's
+   deleted.
+2. In 1Password, replace the attachment on `github-app` with the new `.pem`.
+3. After the next tick succeeds, delete the old key on the App's page.
+
+Rotate yearly, with the Claude token, and right away if the vault or the VM is ever in doubt.
+Deleting a key on GitHub cuts off every token minted from it within the hour.
+
+### When minting fails
+
+The tick log names the step: the vault read, the installation lookup, or the token request. A 401
+can mean the VM's clock is off (the JWT is backdated a minute, which covers normal drift, not a VM
+that slept). Check `date` on the VM. A 403 or 404 on the token request usually means the App isn't
+installed on that repo or a permission change is waiting for you to accept it in the installation
+settings.
+
 ## The yearly Claude token
 
 `claude setup-token` tokens last a year. Before the date noted in the `claude-setup-token` item,
