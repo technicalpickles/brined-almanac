@@ -11,8 +11,9 @@ credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowe
 | `almanac-work-<repo>.timer` | systemd user units for `runner` | brineworks at minute 17 of even hours, pickleclaw at minute 17 of odd hours. Each starts `scripts/almanac-work-run --when-idle <repo>`. |
 | `~runner/brined-almanac` | VM | A public HTTPS clone of `main`. Every tick fast-forwards it before running. |
 | `~runner/.config/almanac-runner/env` | VM | Written by the bootstrap. Points the wrapper at the Mac's transcripts, state and log directory through the OrbStack mount. |
+| `runner/mise.toml` | this repository; `~runner/.config/mise/config.toml` links to it | Pins `gh`, installed by mise rather than apt, whose `gh` lags GitHub's API. The tick's pull brings a bump, and the next `gh` call installs it. The env file sets `MISE_IGNORED_CONFIG_PATHS` so the checkout's dev `mise.toml` doesn't load. |
 | `~runner/.config/almanac-runner/op-token` | VM, mode 600 | The 1Password service account token. Placed once, by hand. |
-| 1Password vault `almanac-runner` | 1Password | `github-pat` and `claude-setup-token`, field `credential`. Nothing else. |
+| 1Password vault `almanac-runner` | 1Password | `github-app` (fields `client-id` and `private-key.pem`, see "GitHub App"), and `github-pat` and `claude-setup-token`, field `credential`. Nothing else. |
 | Run logs and `.last-ok-<repo>` | the Mac's almanac-work log directory, written through the mount | Same place the LaunchAgents logged to. |
 | `checks/almanac-work-age` | the Mac's host-state collector | Turns a stale `.last-ok-<repo>` into a taskwarrior task. |
 | `.awaiting-<repo>` and `checks/almanac-awaiting` | log directory; the Mac's host-state collector | Lists worked reports still open, and turns a day of them waiting into a taskwarrior task. |
