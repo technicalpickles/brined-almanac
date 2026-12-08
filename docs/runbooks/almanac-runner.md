@@ -132,18 +132,20 @@ Cutover:
    last an hour, so a run must not outlive one. Re-run `scripts/install-almanac-work` for the
    timeout, and `scripts/runner-vm-bootstrap` for `openssl`.
 2. Do the one-time steps.
-3. Run one tick by hand on the VM and read its log:
+3. Run one tick by hand on the VM and read its log. The timer's unit runs with `--when-idle`, so
+   starting it can skip on the budget rule; run the wrapper without that flag instead:
 
    ```bash
-   systemctl --user start almanac-work-brineworks.service
+   systemd-run --user --unit=almanac-cutover-check --collect ~/brined-almanac/scripts/almanac-work-run brineworks
+   journalctl --user --since -5min
    ```
 
-   Confirm the tick log says `github: app token for brineworks`, and that a comment the run
-   posted shows the bot as its author.
-4. Two things to confirm in that tick, because the docs don't say: that the preflight's
-   `gh auth status` passes with an installation token (if not, the preflight needs a different
-   check, such as `scripts/almanac-gh get <repo> ''`), and that `scripts/almanac-gh search-code`
-   works with one (if not, the skill falls back to `get` on known paths).
+   Read the journal without `-u`: the minter exits fast enough that journald can miss tagging its
+   error with the unit. Confirm the log says `github: app token for brineworks`. To check the bot
+   identity without waiting for a posted comment, mint a token and ask GraphQL for
+   `{viewer{login}}`; it should be `<app-slug>[bot]`.
+4. Done 2026-12-07: the preflight's `gh auth status` passes with an installation token, and
+   `scripts/almanac-gh search-code` works with one.
 5. Leave the PAT in place for a week of clean ticks.
 6. Revoke the PAT on GitHub, delete `github-pat` from the vault, and remove the PAT branch from
    `load_github_credential` in `scripts/almanac-work-run`.
@@ -168,7 +170,9 @@ The tick log names the step: the vault read, the installation lookup, or the tok
 can mean the VM's clock is off (the JWT is backdated a minute, which covers normal drift, not a VM
 that slept). Check `date` on the VM. A 403 or 404 on the token request usually means the App isn't
 installed on that repo or a permission change is waiting for you to accept it in the installation
-settings.
+settings. A 422 saying "The permissions requested are not granted to this installation" means the
+App lacks one of the permissions the minter asks for (Issues write, Contents read, Pull requests
+read, Metadata read): add it on the App's page, then accept the change on the installation.
 
 ## The yearly Claude token
 
