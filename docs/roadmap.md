@@ -54,6 +54,7 @@ Almanac files work, and workers claim it, both through one backlog ([ADR 0003](a
 - Move the almanac pin in `Cargo.toml` from `b8bdefa` to upstream `main` at or after `6eb0c10`, which carries `Resolve` ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33)) and the skift tracker ([#42](https://github.com/steading-ai/almanac/pull/42), [#43](https://github.com/steading-ai/almanac/pull/43)). Close draft [#38](https://github.com/technicalpickles/brined-almanac/pull/38), which carried `Resolve` on a fork pin, and redo its host-state close on upstream's effect
 - skift running on picklelab, where the importer and almanac can both reach it
 - The router sends `task:` targets to the skift tracker instead of taskwarrior
+- The skift tracker labels a node `untrusted-input` when its body quotes `Untrusted` text, so a worker can refuse it at claim time (a change in steading-ai/almanac's skift tracker)
 - The taskwarrior import, [dotfiles#152](https://github.com/technicalpickles/dotfiles/pull/152), applied once. Tasks almanac filed keep their keys as `almanac-key:` labels, so the first scan after the import files nothing new
 - almanac-work claims from skift's ready set with a lease, and its hold lines, `.awaiting-<repo>` markers and `checks/almanac-awaiting` go away
 - The almanac-work skill reads nodes instead of `gh issue list` and `task export`
