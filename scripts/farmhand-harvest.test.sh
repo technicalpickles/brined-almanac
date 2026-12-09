@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Exercises scripts/almanac-harvest --dry-run against the synthetic comments and summaries in
-# tests/fixtures/almanac-harvest. A fake gh on PATH fails the test if the script reaches for it.
+# Exercises scripts/farmhand-harvest --dry-run against the synthetic comments and summaries in
+# tests/fixtures/farmhand-harvest. A fake gh on PATH fails the test if the script reaches for it.
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-fx=$here/../tests/fixtures/almanac-harvest
-harvest=$here/almanac-harvest
+fx=$here/../tests/fixtures/farmhand-harvest
+harvest=$here/farmhand-harvest
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
@@ -179,7 +179,7 @@ log=$(publish \
   --case "$fx/brineworks-comment.json" "$fx/summary-subagent.json") || rc=$?
 check "a failed repo exits 1" 1 "$rc"
 check "a failed repo is reported, not a traceback" "0 1" \
-  "$(grep -c Traceback <<<"$log") $(grep -c '^almanac-harvest: pickleclaw: gh repo clone failed' <<<"$log")"
+  "$(grep -c Traceback <<<"$log") $(grep -c '^farmhand-harvest: pickleclaw: gh repo clone failed' <<<"$log")"
 check "the next repo still runs" 1 "$(grep -c '^brineworks: nothing new to write' <<<"$log")"
 
 if [ "$fails" -gt 0 ]; then

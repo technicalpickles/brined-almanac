@@ -42,17 +42,34 @@ This came out of M1 and isn't one of its bullets. tool-failures kept filing a du
 - Brent's failed tool calls ship to Bugsink as one event each ([#16](https://github.com/technicalpickles/brined-almanac/pull/16)), and a `cutover` verb resolved in Bugsink what GitHub had already closed ([#17](https://github.com/technicalpickles/brined-almanac/pull/17))
 - bugsink-issues, which files a GitHub issue for each unaddressed Bugsink issue ([#18](https://github.com/technicalpickles/brined-almanac/pull/18)) and dates it by event time, falling back to ingest time when retention has evicted the events ([#24](https://github.com/technicalpickles/brined-almanac/pull/24)). It replaced tool-failures
 - Closing an almanac issue resolves or mutes its Bugsink issue ([#19](https://github.com/technicalpickles/brined-almanac/pull/19), [#20](https://github.com/technicalpickles/brined-almanac/pull/20)). Muted counts as addressed
-- The almanac-work worker ranks reports by the last real tool error ([#22](https://github.com/technicalpickles/brined-almanac/pull/22)) and may comment with proof but not close ([#21](https://github.com/technicalpickles/brined-almanac/pull/21))
+- The farmhand worker ranks reports by the last real tool error ([#22](https://github.com/technicalpickles/brined-almanac/pull/22)) and may comment with proof but not close ([#21](https://github.com/technicalpickles/brined-almanac/pull/21))
 - Deploy and cutover take the 1Password token from Automic Vault, so a deploy works with the Mac locked ([#23](https://github.com/technicalpickles/brined-almanac/pull/23), [#25](https://github.com/technicalpickles/brined-almanac/pull/25))
 
 Still open: the worker closes an issue as completed only after a few reviewed comment-only runs, and brineworks-server's own exceptions are in Bugsink but don't file issues yet.
+
+## Next: skift is the backlog
+
+Almanac files work, and workers claim it, both through one backlog ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md), decided 2026-12-08). Everything from M2 on reads or writes that backlog, so this comes before M2.
+
+- Move the almanac pin in `Cargo.toml` from `b8bdefa` to upstream `main` at or after `6eb0c10`, which carries `Resolve` ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33)) and the skift tracker ([#42](https://github.com/steading-ai/almanac/pull/42), [#43](https://github.com/steading-ai/almanac/pull/43)). Close draft [#38](https://github.com/technicalpickles/brined-almanac/pull/38), which carried `Resolve` on a fork pin, and redo its host-state close on upstream's effect
+- skift running on picklelab, where the importer and almanac can both reach it
+- The router sends `task:` targets to the skift tracker instead of taskwarrior
+- The skift tracker labels a node `untrusted-input` when its body quotes `Untrusted` text, so a worker can refuse it at claim time (a change in steading-ai/almanac's skift tracker)
+- The taskwarrior import, [dotfiles#152](https://github.com/technicalpickles/dotfiles/pull/152), applied once. Tasks almanac filed keep their keys as `almanac-key:` labels, so the first scan after the import files nothing new
+- farmhand claims from skift's ready set with a lease, and its hold lines, `.awaiting-<repo>` markers and `checks/almanac-awaiting` go away
+- The farmhand skill reads nodes instead of `gh issue list` and `task export`
+- Decide whether bugsink-issues keeps filing GitHub issues ([open questions](open-questions.md))
+- The skift tracker lands on whichever implementation is in service. The Go port mirrors the Rust trackers in `wiring/trackers.go`, and wiring skift into both is double work, so the Go cutover decision ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md)) comes first or the Go side records skift as a gap
+
+**Done when** a scan files to skift, a rerun files nothing new, a worker tick claims a ready node and releases it with its result written on the node, and no workflow or worker reads taskwarrior.
 
 ## M2: An honest backlog
 
 The backlog and the parking lot stop going stale on their own.
 
 - task-reconciler, closing a task when a merged pull request or commit names its UUID or when a pull request or issue it cites has closed, and flagging the ones a later burst probably finished
-- A `Resolve { item, evidence }` effect and a `Tracker::resolve(key, item, evidence)` method, so closing is its own effect that guards and the run record can see. Upstream's effect module says nothing in it closes, so propose it to steading-ai/almanac first ([steading-ai/almanac#6](https://github.com/steading-ai/almanac/issues/6)), arguing that a task is my planning record and closing it on checked evidence is closer to `Attest` than to a merge. If upstream declines or is slow, pin a fork branch, which is a one-line change to `Cargo.toml`. Flagging and the daily list ship without it, and closing turns on when it exists
+- Closing through upstream's `Resolve` effect, which landed on 2026-12-06 ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33)) after the proposal in [steading-ai/almanac#6](https://github.com/steading-ai/almanac/issues/6). The skift tracker completes a node with the evidence as its result
+- task-reconciler reading skift directly, not through an interface over the backlog, since there is one backlog
 - A daily task that lists what the reconciler closed
 - parked-handoffs, sorting each handoff older than a week into captured, resumable, or orphaned, reading the vault's parked-sessions folder, the legacy `.parkinglot/` files, and project-type memory files
 - left-behind, reporting unpushed commits, orphan branches, dirty trees and idle worktrees per repository, loud at first and tuned from the counts it keeps
@@ -75,27 +92,42 @@ A session starts with what is open in its repository.
 
 ## M4: Work continues between bursts
 
-Work a burst left unfinished keeps going on capacity I'm not using.
+Work a burst left unfinished keeps going on capacity I'm not using. Almanac's part is to file that work as nodes. Everything that runs a model is a worker's job ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)).
 
-- The budget rule in code, with its starting numbers next to it, and the likely-free and likely-mine hours from the 2026-11-08 histogram as a prior
-- A probe that reads `unifiedWindows.five_hour` from a headless `claude -p` run
-- Burst and working detection from transcript writes under `~/.claude/projects/`, with the repository taken from each message's `cwd`, then tool-call paths, rather than the transcript's project field, and eval-harness sessions excluded by their `/private/tmp` project path
-- A GitHub App, installed on fair-game repositories with contents and pull request write access, and later on maintained-tier repositories for M5, following upstream's [deploying guide](https://github.com/steading-ai/almanac/blob/main/docs/deploying.md)
-- A worker runner: a headless Claude Code session in a container under upstream's rootless Podman sandbox, with no credentials, started by almanac and stopped when the budget rule says so. It returns a patch that almanac checks and pushes
-- An effect that opens a pull request. Upstream's `Push` only commits to an existing pull request's branch, so propose it upstream ([steading-ai/almanac#9](https://github.com/steading-ai/almanac/issues/9))
+Already in place:
+
+- The runner: farmhand on the isolated almanac-runner VM, one systemd timer per fair-game repository ([the design](superpowers/specs/2026-12-06-almanac-runner-vm-design.md), [#69](https://github.com/technicalpickles/brined-almanac/pull/69))
+- The budget rule's idle windows in `budget.toml`, applied by `scripts/budget-check` with each decision logged to `ticks.jsonl` ([#70](https://github.com/technicalpickles/brined-almanac/pull/70))
+- A GitHub App, minting a one-hour token narrowed to the repository each tick works ([#72](https://github.com/technicalpickles/brined-almanac/pull/72), [#75](https://github.com/technicalpickles/brined-almanac/pull/75)). It is installed on fair-game repositories, and later on maintained-tier repositories for M5
+
+Still to build, in the worker contract and farmhand:
+
+- The rest of the budget rule: the about-to-expire exception, from a probe that reads `unifiedWindows.five_hour` from a headless `claude -p` run, and the likely-free and likely-mine prior from the 2026-11-08 histogram
+- Burst detection by repository, with the repository taken from each message's `cwd`, then tool-call paths, rather than the transcript's project field, and eval-harness sessions excluded by their `/private/tmp` project path, so a burst in one repository stops only that repository's worker
+- The worker opening and updating pull requests, with the App token, on top of today's comment-only runs
 - `park` writing portable handoffs: branch pushed, work in progress committed, repository-relative paths
-- continue-work, picking up resumable handoffs, tasks in fair-game repositories (brineworks first), and follow-ups on its own pull requests, and parking a handoff whenever it stops
-- task-reconciler's evidence hunt, where an agent returns a proof of read-only checks and code runs them before closing
-- session-friction's summary, with a model ranking the week's items
+
+If mill fills the slot too, which isn't scheduled:
+
+- The budget rule in mill, the one clause of the contract it misses. It already backs off when the provider refuses a request and plans per-run and per-day cost caps, but has nothing that holds off while I'm in a burst
+- mill running somewhere I control, picklelab or the runner VM, with the host roles its sandbox needs
+- The farmhand skill as a mill workflow: the skill as a skill step, its "cannot tell" and "needs a decision" endings as gates, its case record as the run's result. The same skill keeps running as farmhand, so either worker can take a case
+
+Still to build, in almanac:
+
+- parked-handoffs filing a node for each resumable handoff in a fair-game repository, so a worker claims it like any other node
+- Nodes for follow-ups on workers' own pull requests: review comments and failing checks
+- task-reconciler's evidence hunt: a node asking for a proof, and the reconciler running the proof's checks when the worker writes one
+- session-friction's summary and lesson-spread's judgment, filed as nodes for a worker
 - lesson-spread, finding repositories where a recorded lesson applies and has not been applied
 
-**Done when** a handoff I park at the end of a burst has a pull request opened from it before my next burst, that burst starts from the handoff the worker left, an agent proof closes a task code alone couldn't, a session-friction summary runs in a window that would otherwise expire, and four weeks pass with no directed session stopping on a usage limit because of almanac.
+**Done when** a handoff I park at the end of a burst has a pull request opened from it before my next burst, that burst starts from the node the worker left, a worker's proof closes a task code alone couldn't, a session-friction summary runs in a window that would otherwise expire, and four weeks pass with no directed session stopping on a usage limit because of a worker.
 
 ## M5: Open source doesn't wait
 
-Threads on public repositories get answered between bursts. The GitHub App from M4 already exists.
+Threads on public repositories get answered between bursts. The GitHub App workers use already exists.
 
-- github-notifications, a source that reads my GitHub notifications for both workflows below. It needs only a classic token scoped to `notifications`, so it can ship ahead of M4 for public repositories, and private ones follow once the M4 App can read them
+- github-notifications, a source that reads my GitHub notifications for both workflows below. It needs only a classic token scoped to `notifications`, so it can ship ahead of M4 for public repositories, and private ones follow once the App is installed on the maintained tier and can read them
 - oss-maintained, for outside issues and pull requests on maintained-tier repositories
 - oss-contributions, triggered by notifications on the issues and pull requests I opened on other people's projects, with a slower scan of them as the backstop
 - A convention that a workaround names its upstream issue in a comment
@@ -109,7 +141,7 @@ Almanac reports problems in running services and deployed repositories.
 - More checks: container images, CA packages, releases past end of life, and site checksums
 - picklehome's watchdogs rewritten as checks one at a time, each retiring its timer and Telegram alert
 - merged-on-red, with CI queue time and runner count, deploy-drift, skill-drift, and credential-expiry as a scan of agent transcripts for authentication errors. Its host check was tried in M1 on 2026-11-10 and dropped: the broker approves by launcher, so a check launchd runs can't see what an agent session sees ([the host-state design](superpowers/specs/2026-11-10-host-state-design.md) has the measurement)
-- deployed-upkeep: Renovate on deployed-tier repositories, then upstream's `almanacs/renovate` repairing what breaks, under the budget rule
+- deployed-upkeep: Renovate on deployed-tier repositories, then repairing what breaks under the budget rule, either by upstream's `almanacs/renovate` or by the worker loop taking a node per broken pull request ([open questions](open-questions.md))
 - container-logs, once brineworks logs each call
 - eval-queue, running queued plugin evals in likely-free hours under the budget rule
 
@@ -118,7 +150,7 @@ Almanac reports problems in running services and deployed repositories.
 ## Not yet placed
 
 - **Moving the host to picklelab.** Not scheduled. Almanac lives on the Mac because its most valuable inputs are Mac-local: parked handoffs in my checkouts, my Claude Code transcripts, which the budget rule and session-friction read, and my memory files. If the Mac turns out to be the wrong host, the move is the Mac pushing reports of those inputs, the way a push host sends its host-state report, and picklelab running almanac.
-- **The budget rule upstream.** Proposed upstream ([steading-ai/almanac#8](https://github.com/steading-ai/almanac/issues/8)), since anyone running agents on a personal subscription shares the window with their own sessions.
+- **The budget rule upstream, and a pull-request effect.** Proposed upstream as almanac features ([steading-ai/almanac#8](https://github.com/steading-ai/almanac/issues/8), [steading-ai/almanac#9](https://github.com/steading-ai/almanac/issues/9)) while the plan had almanac running workers. Under [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md) both belong to the worker loop, so revisit them: the budget rule may still help anyone running agents on a personal subscription, but as part of a worker loop, not of almanac.
 - **A rerun-CI effect.** Proposed upstream ([steading-ai/almanac#7](https://github.com/steading-ai/almanac/issues/7)) so other builders can weigh in. Building it waits until deployed-upkeep in M6 runs into flaky CI.
 - **Usage signals for tiers.** Dormant was the second of the three top picks on 2026-11-08, but computing it from commits and tasks would misread a deployed thing in daily use. It waits on knowing what says "in use" per repository: Brent receiving messages, cq being invoked, a site serving requests. See [open questions](open-questions.md).
 
