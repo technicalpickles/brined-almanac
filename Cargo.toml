@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 almanac = { git = "https://github.com/ivy/almanac", rev = "786756f" }
 github = { git = "https://github.com/ivy/almanac", rev = "786756f" }
+skift = { git = "https://github.com/ivy/almanac", rev = "786756f" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }

@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use almanac::prelude::*;
 use github::client::{Auth, GithubClient};
 use github::tracker::GithubIssues;
+use skift::SkiftTracker;
 use taskchampion::{ServerConfig, Uuid};
 
 use crate::bugsink::{Bugsink, BugsinkClient, Cursor, Dsn};
 use crate::cutover;
 use crate::host_state::Hosts;
-use crate::routing::{AnyTracker, Router};
+use crate::routing::{AnyTracker, ProjectTargets, Router};
 use crate::taskwarrior::{Taskwarrior, TaskwarriorConfig};
 use crate::tiers::Tiers;
 use crate::transcript::Transcripts;
@@ -229,8 +230,10 @@ impl fmt::Debug for IssuesSide {
     }
 }
 
-/// The tasks side of the router: a synced taskwarrior replica when a sync URL is set, otherwise printing.
+/// The tasks side of the router: skift when an address is set, a synced taskwarrior replica when a
+/// sync URL is set, otherwise printing.
 pub enum TasksSide {
+    Skift { address: String },
     Taskwarrior(TaskwarriorConfig),
     Log,
 }
@@ -238,6 +241,7 @@ pub enum TasksSide {
 impl fmt::Debug for TasksSide {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            TasksSide::Skift { address } => f.debug_tuple("Skift").field(address).finish(),
             TasksSide::Taskwarrior(config) => f
                 .debug_tuple("Taskwarrior")
                 .field(&config.replica_dir)
@@ -268,7 +272,15 @@ pub fn choose(lookup: impl Fn(&str) -> Option<String>) -> Result<Choice, String>
         Some(token) => IssuesSide::Github { token },
         None => IssuesSide::Log,
     };
+    let skift = lookup("SKIFT_ADDRESS");
+    if skift.is_some() && lookup("TASKCHAMPION_SYNC_URL").is_some() {
+        // Two backlogs at once would file each task twice or half the time, so pick one.
+        return Err("SKIFT_ADDRESS and TASKCHAMPION_SYNC_URL are both set".to_string());
+    }
     let tasks = match lookup("TASKCHAMPION_SYNC_URL") {
+        None if skift.is_some() => TasksSide::Skift {
+            address: skift.expect("checked above"),
+        },
         None => {
             // Without this, a lost URL line would fall back to printing, and a live run would
             // mark every task finding applied without filing it.
@@ -327,7 +339,8 @@ pub fn sync_check_config(
     }
 }
 
-/// Builds the tracker a `Choice` names. Sync: nothing here opens a connection.
+/// Builds the tracker a `Choice` names. Sync: nothing here opens a connection. Panics when the
+/// skift address can't make a client, as `all` does for any other bad configuration.
 pub fn tracker_from(choice: Choice) -> Arc<dyn Tracker> {
     let (issues, tasks) = match choice {
         Choice::StoreRequired => return Arc::new(StoreRequired),
@@ -341,6 +354,9 @@ pub fn tracker_from(choice: Choice) -> Arc<dyn Tracker> {
         IssuesSide::Log => Box::new(LogTracker),
     };
     let tasks: Box<dyn Tracker> = match tasks {
+        TasksSide::Skift { address } => Box::new(ProjectTargets(
+            SkiftTracker::new(&address).unwrap_or_else(|err| panic!("{}", err.0)),
+        )),
         TasksSide::Taskwarrior(config) => Box::new(Taskwarrior::new(config)),
         TasksSide::Log => Box::new(LogTracker),
     };

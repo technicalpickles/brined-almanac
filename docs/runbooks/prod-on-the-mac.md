@@ -169,6 +169,13 @@ TASKCHAMPION_SYNC_URL=https://taskchampion.<tailnet>.ts.net
   in place of `<tailnet>`. It is not a secret, so it lives here and not in
   1Password. With it set, the almanac files tasks through its replica in the
   `taskchampion` volume.
+- `SKIFT_ADDRESS` sends `task:` targets to skift instead: its `https://` URL,
+  `http://` URL, or a unix socket path. A `task:<project>` finding becomes a
+  node in the skift project `<project>`. Set it in place of
+  `TASKCHAMPION_SYNC_URL`, not beside it: the almanac refuses to start with
+  both. Switch only after the taskwarrior import has run, so the first scan
+  finds the imported `almanac-key:` labels and files nothing new, and after
+  checking the container reaches skift as the Mac's tailnet node.
 - `ALMANAC_SCAN_INTERVAL_MINUTES` is optional. The default is 15.
 - `PULL_INTERVAL_MINUTES` is optional. The default is 10.
 
