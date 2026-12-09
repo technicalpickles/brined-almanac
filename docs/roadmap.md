@@ -51,7 +51,7 @@ Still open: the worker closes an issue as completed only after a few reviewed co
 
 Almanac files work, and workers claim it, both through one backlog ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md), decided 2026-12-08). Everything from M2 on reads or writes that backlog, so this comes before M2.
 
-- Move the almanac pin in `Cargo.toml` from `b8bdefa` to upstream `main` at or after `6eb0c10`, which carries `Resolve` ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33)) and the skift tracker ([#42](https://github.com/steading-ai/almanac/pull/42), [#43](https://github.com/steading-ai/almanac/pull/43)). Close draft [#38](https://github.com/technicalpickles/brined-almanac/pull/38), which carried `Resolve` on a fork pin, and redo its host-state close on upstream's effect
+- Done 2026-12-08: the almanac pin moved to upstream `main` at `786756f`, which carries `Resolve` ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33)) and the skift tracker ([#42](https://github.com/steading-ai/almanac/pull/42), [#43](https://github.com/steading-ai/almanac/pull/43)), in [#38](https://github.com/technicalpickles/brined-almanac/pull/38), which also has host-state close its own tasks on recovery. Deployed the same day
 - skift running on picklelab, where the importer and almanac can both reach it
 - The router sends `task:` targets to the skift tracker instead of taskwarrior
 - The skift tracker labels a node `untrusted-input` when its body quotes `Untrusted` text, so a worker can refuse it at claim time (a change in steading-ai/almanac's skift tracker)
