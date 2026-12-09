@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-# Renamed to scripts/farmhand-run on 2026-12-08. The runner VM's almanac-work-<repo> timers still
-# start this path until `scripts/install-farmhand --systemd` replaces them with farmhand-<repo>
-# units. Delete this file once the runner's timers are the farmhand ones.
-exec "$(dirname "$0")/farmhand-run" "$@"
