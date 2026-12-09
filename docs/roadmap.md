@@ -68,7 +68,7 @@ Almanac files work, and workers claim it, both through one backlog ([ADR 0003](a
 The backlog and the parking lot stop going stale on their own.
 
 - task-reconciler, closing a task when a merged pull request or commit names its UUID or when a pull request or issue it cites has closed, and flagging the ones a later burst probably finished
-- Closing through upstream's `Resolve` effect, which landed on 2026-12-06 ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33)) after the proposal in [ivy/almanac#6](https://github.com/steading-ai/almanac/issues/6). The skift tracker completes a node with the evidence as its result
+- Closing through upstream's `Resolve` effect, which landed on 2026-12-06 ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33)) after the proposal in [steading-ai/almanac#6](https://github.com/steading-ai/almanac/issues/6). The skift tracker completes a node with the evidence as its result
 - task-reconciler reading skift directly, not through an interface over the backlog, since there is one backlog
 - A daily task that lists what the reconciler closed
 - parked-handoffs, sorting each handoff older than a week into captured, resumable, or orphaned, reading the vault's parked-sessions folder, the legacy `.parkinglot/` files, and project-type memory files
@@ -150,8 +150,8 @@ Almanac reports problems in running services and deployed repositories.
 ## Not yet placed
 
 - **Moving the host to picklelab.** Not scheduled. Almanac lives on the Mac because its most valuable inputs are Mac-local: parked handoffs in my checkouts, my Claude Code transcripts, which the budget rule and session-friction read, and my memory files. If the Mac turns out to be the wrong host, the move is the Mac pushing reports of those inputs, the way a push host sends its host-state report, and picklelab running almanac.
-- **The budget rule upstream, and a pull-request effect.** Proposed upstream as almanac features ([ivy/almanac#8](https://github.com/steading-ai/almanac/issues/8), [ivy/almanac#9](https://github.com/steading-ai/almanac/issues/9)) while the plan had almanac running workers. Under [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md) both belong to the worker loop, so revisit them: the budget rule may still help anyone running agents on a personal subscription, but as part of a worker loop, not of almanac.
-- **A rerun-CI effect.** Proposed upstream ([ivy/almanac#7](https://github.com/steading-ai/almanac/issues/7)) so other builders can weigh in. Building it waits until deployed-upkeep in M6 runs into flaky CI.
+- **The budget rule upstream, and a pull-request effect.** Proposed upstream as almanac features ([steading-ai/almanac#8](https://github.com/steading-ai/almanac/issues/8), [steading-ai/almanac#9](https://github.com/steading-ai/almanac/issues/9)) while the plan had almanac running workers. Under [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md) both belong to the worker loop, so revisit them: the budget rule may still help anyone running agents on a personal subscription, but as part of a worker loop, not of almanac.
+- **A rerun-CI effect.** Proposed upstream ([steading-ai/almanac#7](https://github.com/steading-ai/almanac/issues/7)) so other builders can weigh in. Building it waits until deployed-upkeep in M6 runs into flaky CI.
 - **Usage signals for tiers.** Dormant was the second of the three top picks on 2026-11-08, but computing it from commits and tasks would misread a deployed thing in daily use. It waits on knowing what says "in use" per repository: Brent receiving messages, cq being invoked, a site serving requests. See [open questions](open-questions.md).
 
 ## Deliberately unscheduled

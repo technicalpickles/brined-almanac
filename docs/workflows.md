@@ -232,7 +232,7 @@ Parked handoffs are work like any other. When parked-handoffs sorts one as resum
 ### oss-contributions
 
 - **Status:** next, after oss-maintained.
-- **Watches:** issues and pull requests I opened on other people's projects, such as ivy/almanac, openclaw, and get-bb/bb.
+- **Watches:** issues and pull requests I opened on projects I don't own alone: shared ones like steading-ai/almanac, and other people's like openclaw and get-bb/bb.
 - **Reports:**
   - a maintainer who replied or asked me a question
   - a pull request with failing checks or merge conflicts

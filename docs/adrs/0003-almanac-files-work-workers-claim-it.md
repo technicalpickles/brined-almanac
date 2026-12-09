@@ -32,7 +32,7 @@ Upstream already has the pieces. [steading-ai/almanac#42](https://github.com/ste
 - Model calls that the docs had inside almanac move to workers: task-reconciler's model veto and evidence hunt, session-friction's summary, and lesson-spread's judgment.
 - Almanac's `Cargo.toml` pin (`b8bdefa`) predates both `Resolve` and the skift tracker, so the pin has to move before any of this ships. Draft [#38](https://github.com/technicalpickles/brined-almanac/pull/38) carried `Resolve` on a fork pin and is superseded by upstream's.
 - The Go port mirrors the Rust trackers in `wiring/trackers.go`. Wiring skift into both doubles the work, so the skift tracker lands on whichever implementation is in service.
-- Two upstream proposals were framed for almanac doing worker orchestration: the budget rule ([ivy/almanac#8](https://github.com/steading-ai/almanac/issues/8)) and an effect that opens a pull request ([ivy/almanac#9](https://github.com/steading-ai/almanac/issues/9)). Both need revisiting.
+- Two upstream proposals were framed for almanac doing worker orchestration: the budget rule ([steading-ai/almanac#8](https://github.com/steading-ai/almanac/issues/8)) and an effect that opens a pull request ([steading-ai/almanac#9](https://github.com/steading-ai/almanac/issues/9)). Both need revisiting.
 
 ## Options rejected
 

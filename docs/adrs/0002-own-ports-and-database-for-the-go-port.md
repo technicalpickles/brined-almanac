@@ -8,7 +8,7 @@ Proposed for the `go-port` branch. Covers local runs only. Nothing here changes 
 
 [ADR 0001](0001-port-to-go-alongside-rust.md) says the Go binary shares nothing with prod, so both can run at once, and leaves the ports and the database name until the first listener lands. This ADR records what each side listens on and stores, and picks Go's.
 
-Rust is read at `origin/main` `4d3b90a`, which pins ivy/almanac `b8bdefa`. Go is read at `go-port` `605f886`, which pins ivy/almanac `go-rewrite` `86122f2`.
+Rust is read at `origin/main` `4d3b90a`, which pins steading-ai/almanac `b8bdefa`. Go is read at `go-port` `605f886`, which pins steading-ai/almanac `go-rewrite` `86122f2`.
 
 ### What Rust listens on
 
@@ -49,7 +49,7 @@ So a shared database is not an option even in principle. Go's first migration me
 
 ## Decision
 
-- **Health on `127.0.0.1:8790`.** That is Ivy's own default, so a Go almanac anywhere else uses the same port, and it is free of both Rust ports and the Go broker's. It is set in a Go-only config file, `almanac.go.toml`, which the Go tasks pass as `ALMANAC_CONFIG`, so the shared `almanac.toml` never decides Go's port. ADR 0001's porting plan says `almanac.toml` is shared by both implementations. For `listen` that stops being true.
+- **Health on `127.0.0.1:8790`.** That is almanac's own default, so a Go almanac anywhere else uses the same port, and it is free of both Rust ports and the Go broker's. It is set in a Go-only config file, `almanac.go.toml`, which the Go tasks pass as `ALMANAC_CONFIG`, so the shared `almanac.toml` never decides Go's port. ADR 0001's porting plan says `almanac.toml` is shared by both implementations. For `listen` that stops being true.
 - **Database `brined_almanac_go`, user `brined_almanac_go`, on its own server.** `compose.go.yaml` runs a Postgres of its own, on its own portool port (`GO_DB_PORT`, from `go_db` in `.portool.toml`), in its own compose project (`$COMPOSE_PROJECT_NAME-go`) with its own volume. The name differs from Rust's `almanac` on purpose. A `DATABASE_URL` aimed at the wrong server fails and creates nothing, instead of migrating into Rust's store. Measured against a checkout's Rust dev store: `role "brined_almanac_go" does not exist`, retried with backoff, and the Rust store still had no tables afterwards.
 - **Tasks.** `mise run go:db` starts it, `mise run go:db:down` removes it and its volume, and `mise run go:run -- <verb>` runs a Go verb against it with `almanac.go.toml`. `go:db:down` leaves the portool block alone, because `DB_PORT` in the same block belongs to the Rust store.
 
@@ -66,6 +66,6 @@ Not decided here: the prod shape for Go. When it comes, the loopback rule means 
 ## Options rejected
 
 - **Change `almanac.toml`'s `listen`.** Rust's dev runs read it, so that moves Rust, which is the spec.
-- **Have `main` default `ALMANAC_CONFIG` or `ALMANAC_LISTEN`, as it does `ALMANAC_READ_ONLY`.** Closes the root-directory trap above. It is a code change in `cmd/brined-almanac`, which this decision does not need, and Ivy's library may grow a way to declare it (see the read-only default ask in `docs/go-touch-points.md`).
+- **Have `main` default `ALMANAC_CONFIG` or `ALMANAC_LISTEN`, as it does `ALMANAC_READ_ONLY`.** Closes the root-directory trap above. It is a code change in `cmd/brined-almanac`, which this decision does not need, and almanac's library may grow a way to declare it (see the read-only default ask in `docs/go-touch-points.md`).
 - **One Postgres server, two databases.** Saves a container, but `compose.yaml` creates `almanac` and nothing else, and a second database there is one `DATABASE_URL` typo from the Rust store.
 - **Same database, a separate schema through `search_path`.** Go's store has no schema setting, so this needs a URL option the library never promises to honour.
