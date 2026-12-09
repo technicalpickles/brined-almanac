@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Reads the .awaiting-<repo> files the almanac-work wrapper writes each --when-idle tick: open
+# Reads the .awaiting-<repo> files the farmhand wrapper writes each --when-idle tick: open
 # almanac reports a worker has commented on. A report the worker held on a taskwarrior task waits
 # on that task, not on Josh, until the task is completed or deleted; then it's his to close. Any
 # report waiting on Josh is a WARNING; the host-state scan files a task once a WARNING has held for
 # 24 hours, so a task means something has waited about a day. A missing or old file is not this
-# check's problem: the wrapper writes it on every clean tick, so almanac-work-age already flags
+# check's problem: the wrapper writes it on every clean tick, so farmhand-age already flags
 # ticks that stopped.
 log_dir=${ALMANAC_WORK_LOG_DIR:-$HOME/.local/state/brined-almanac/almanac-work}
 repos=${ALMANAC_WORK_REPOS:-brineworks pickleclaw}

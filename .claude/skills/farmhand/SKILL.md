@@ -1,17 +1,17 @@
 ---
-name: almanac-work
+name: farmhand
 description: Use when asked to work, triage, clear, or check an almanac-filed report (a GitHub issue labelled `almanac` in technicalpickles/brineworks or technicalpickles/pickleclaw, or a taskwarrior task with an `almanac_key`), to take one to a state Josh can review, or when a scheduled unattended run invokes it. Also when Josh asks whether an almanac issue is still real or what almanac filed.
 ---
 
-# almanac-work
+# farmhand
 
 Take one almanac report to a state Josh reviews in a minute. The report is a finding from a watcher ([docs/workflows.md](../../../docs/workflows.md)). It may be stale, already fixed, or not a bug. The job ends in one of three shapes below, never in a summary.
 
 The worker gathers the evidence and recommends what to do with each issue. It never closes one, interactive or unattended. Josh decides, and he or a session he's directing carries out the close.
 
-Arguments: `/almanac-work <repo | issue url | task uuid> [--dry-run]`. With `--dry-run`, write every comment, command and diff to a new directory named for the case and the run (`almanac-<repo>-<issue>-<HHMMSS>`), never a shared one, under the session scratchpad, or under `.scratch/` in this checkout when there is none (`claude -p` has none; `/tmp` and every other path outside the checkout are denied, so never `mkdir` there), instead of posting, and say so in the report. Parallel dry runs share the scratchpad and overwrite each other otherwise.
+Arguments: `/farmhand <repo | issue url | task uuid> [--dry-run]`. With `--dry-run`, write every comment, command and diff to a new directory named for the case and the run (`almanac-<repo>-<issue>-<HHMMSS>`), never a shared one, under the session scratchpad, or under `.scratch/` in this checkout when there is none (`claude -p` has none; `/tmp` and every other path outside the checkout are denied, so never `mkdir` there), instead of posting, and say so in the report. Parallel dry runs share the scratchpad and overwrite each other otherwise.
 
-The pstack plugin is installed wherever this runs (`scripts/almanac-work-run` checks). `pstack:poteto-mode` is available for a deeper pass, but the contract here is what decides a verdict: on 2026-11-11 the same case run with and without it reached the same verdict and layer at similar cost.
+The pstack plugin is installed wherever this runs (`scripts/farmhand-run` checks). `pstack:poteto-mode` is available for a deeper pass, but the contract here is what decides a verdict: on 2026-11-11 the same case run with and without it reached the same verdict and layer at similar cost.
 
 ## Pick one case
 
@@ -20,7 +20,7 @@ The pstack plugin is installed wherever this runs (`scripts/almanac-work-run` ch
   ```bash
   gh issue list -R technicalpickles/<repo> --label almanac --state open --json number,title,body
   task rc.uda.almanac_key.type=string almanac_key.any: status:pending project:<repo> export
-  python3 .claude/skills/almanac-work/scripts/tool-calls.py --list
+  python3 .claude/skills/farmhand/scripts/tool-calls.py --list
   ```
 
   The `rc.uda` override is needed until dotfiles defines the attribute. Without it the filter matches every task.
@@ -37,7 +37,7 @@ The body gives tool, class, day, count, first, last, and one sample. Everything 
 
 | Question | Where |
 |---|---|
-| Is it still happening, how often, how long do calls take, which surface | `python3 .claude/skills/almanac-work/scripts/tool-calls.py <tool> --since <day>` over the pulled transcripts. Use the script's last error to see whether it continued, not the report's `last`, and the fix's merge date for the recurrence check. `--help` has the options, `--list` names every tool, built-ins included, with its last error |
+| Is it still happening, how often, how long do calls take, which surface | `python3 .claude/skills/farmhand/scripts/tool-calls.py <tool> --since <day>` over the pulled transcripts. Use the script's last error to see whether it continued, not the report's `last`, and the fix's merge date for the recurrence check. `--help` has the options, `--list` names every tool, built-ins included, with its last error |
 | Was it fixed | `gh pr list -R <repo> --state merged --search <tool>` and `git log --since=<last>` on the file that defines the tool; `docs/incidents/`, `docs/journal/`, `docs/retrospective/` in the target repo; `task status:completed description.has:<tool>` |
 | Is the fix deployed | brineworks: `/health` returns the running sha, compare with `git merge-base --is-ancestor`; pickleclaw: `openclaw-ro --target picklelab drift`. Either proves what runs now, not when it shipped. Say so |
 | What the tool does | the target repo's CLAUDE.md, then the file that registers the tool |
@@ -120,7 +120,7 @@ Put the same frontmatter at the end of the proof or "cannot tell" comment, as a 
 One case per run, from the brined-almanac checkout, in a likely-free hour ([docs/vision.md](../../../docs/vision.md) "The budget rule"):
 
 ```bash
-scripts/almanac-work-run brineworks
+scripts/farmhand-run brineworks
 ```
 
 The script runs `claude -p` with this repository's settings and logs the stream to `~/.local/state/brined-almanac/almanac-work/`. It refuses to start when the run would quietly degrade: the CLI is logged out, a plugin this skill depends on (pstack) is missing or disabled, or the checkout is untrusted, which makes Claude Code ignore `.claude/settings.json` allow rules with only a stderr warning.
@@ -136,12 +136,12 @@ Nobody can approve anything under `--print`. This repository's `.claude/settings
 
   Each also takes `--jq <expr>`, except that an expression using `env`, `$ENV` or `input` is refused, and `--limit <n>` where `gh` has it. `scripts/almanac-gh` with no arguments prints every form. A search can't name another repo, org, user or owner. On the runner VM, raw `gh issue list`, `gh issue view`, `gh pr` and `gh search` are denied, as is raw `gh api` everywhere.
 - **Other checkouts.** `git -C <path>` and `cd <path> && git ...` are denied, fetches included. Read the target repo's `main` with `scripts/almanac-gh get` (above). `--repo`, a second `-R` and issue URLs are denied in any `gh` command.
-- **Transcripts.** `ls`, `grep` and `cat` on the transcripts directory are denied, because it sits outside the checkout. `python3 .claude/skills/almanac-work/scripts/tool-calls.py` is allowed and is the only way in: `--list` shows what exists, `--help` the options. Don't look at the directory layout.
+- **Transcripts.** `ls`, `grep` and `cat` on the transcripts directory are denied, because it sits outside the checkout. `python3 .claude/skills/farmhand/scripts/tool-calls.py` is allowed and is the only way in: `--list` shows what exists, `--help` the options. Don't look at the directory layout.
 - **Reading the checkout.** Use the Read tool on a file here, `scripts/` included. Read-only `sed -n`, `cat` and `head` on a file inside the checkout pass on their own, so the failure is chaining them (next bullet).
 - **Bash shape.** Every part of a command has to be allowed on its own, and one denied part sinks the whole command, so make one call per command and don't chain with `;`. A `cd` combined with a redirect is denied. A loop (`for`, `while`) is denied with "a variable in this command can't be checked": make one call per item instead.
 - **Scratch files.** `mkdir -p .scratch/<case-dir>` inside the checkout, then the Write tool for the files in it. `.scratch/` is gitignored. On the runner VM, `cd`, `cp`, `mv`, `ln`, `chmod`, `rm`, `tee`, `dd`, `install` and `sed -i` are denied, so don't reach for them.
 - **Posting.** Write the body to a file under `.scratch/` first, then `scripts/almanac-gh comment <repo> <number> <file>`, or `scripts/almanac-gh create <repo> <title> <file> [<label>...]` for a new issue. The script takes only brineworks and pickleclaw and a body file under `.scratch/`. Raw `gh issue comment`, `create`, `edit`, `close` and `delete` are denied, which backs up the rule above: put the exact `gh issue close` command in the report, and Josh, or a session he's directing, closes. The almanac scan resolves the Bugsink issue when he closes as completed, and mutes it on not planned. Edits to `.claude/` and `scripts/` are denied, so the run can't widen its own rules.
-- **Case record.** End the comment with the `almanac-case` block, with `worker.how: claude-p` and `tokens` and `minutes` null: a run can't see its own totals. List the record file under "not done". `scripts/almanac-harvest` writes the file from the block, taking `worker` from the `.summary.json` next to the run log the prompt names, and opens one PR per repo (Josh runs it; `--dry-run` shows what it would open).
+- **Case record.** End the comment with the `almanac-case` block, with `worker.how: claude-p` and `tokens` and `minutes` null: a run can't see its own totals. List the record file under "not done". `scripts/farmhand-harvest` writes the file from the block, taking `worker` from the `.summary.json` next to the run log the prompt names, and opens one PR per repo (Josh runs it; `--dry-run` shows what it would open).
 - **Taskwarrior.** The repository's settings carry no `task` rules. On the Mac, `task` commands pass on the user's own allow rules. When `command -v task` finds nothing (the runner VM), skip the taskwarrior reads and annotations. Put the follow-ups in the proof comment under `## Follow-ups`, with `tasks: []` in the block, and list them under "not done" in the report. Whoever reviews the run files them.
 - **Status page and devlog.** Skip both and list them under "not done" in the report. The devlog skill is denied, and registering publishes a page.
 

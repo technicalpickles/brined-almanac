@@ -1,6 +1,6 @@
 # Failure classes, in match order: the first row whose pattern matches the unwrapped error text
 # wins, so a specific row must sit above a general one. Read by src/classes.rs and by
-# .claude/skills/almanac-work/scripts/tool-calls.py.
+# .claude/skills/farmhand/scripts/tool-calls.py.
 #
 # A class is the third part of the Bugsink fingerprint [service, tool, class]. Renaming or
 # reordering a row re-keys history into new Bugsink issues.

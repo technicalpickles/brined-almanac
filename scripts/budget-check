@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decide whether an almanac-work tick may run now, from budget.toml and transcript ages.
+"""Decide whether an farmhand tick may run now, from budget.toml and transcript ages.
 
   scripts/budget-check [--config FILE] [--transcripts DIR] [--now ISO8601]
   scripts/budget-check --check [--config FILE]

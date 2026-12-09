@@ -6,9 +6,9 @@ Open as of 2026-11-08, from the [work pattern review](reviews/2026-11-08-work-pa
 
 ## Do bugsink-issues' GitHub issues stay after the move to skift?
 
-Open as of 2026-12-08, from [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md). bugsink-issues files a GitHub issue on pickleclaw or brineworks for each unaddressed Bugsink issue, and closing that GitHub issue resolves or mutes the Bugsink issue. Those issues were both the alert and almanac-work's queue. Once skift is the backlog, a node does both jobs.
+Open as of 2026-12-08, from [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md). bugsink-issues files a GitHub issue on pickleclaw or brineworks for each unaddressed Bugsink issue, and closing that GitHub issue resolves or mutes the Bugsink issue. Those issues were both the alert and farmhand's queue. Once skift is the backlog, a node does both jobs.
 
-- **Move them to skift.** One queue for workers, and almanac-work stops reading two systems. Resolve-on-close then watches node completion instead of issue close.
+- **Move them to skift.** One queue for workers, and farmhand stops reading two systems. Resolve-on-close then watches node completion instead of issue close.
 - **Keep them on GitHub.** An issue sits next to the code, a pull request closes it with `Fixes #n`, and someone else could see it. Nobody else reads them today.
 
 Leaning towards skift, because the worker is the only reader and two queues is the plumbing ADR 0003 exists to remove. Decide before the router change in the roadmap's "Next: skift is the backlog".
@@ -23,7 +23,7 @@ Open as of 2026-12-08, and only if mill fills the worker slot ([ADR 0003](adrs/0
 
 ## Where would mill run for this work?
 
-Open as of 2026-12-08, and only if mill fills the worker slot. mill runs today on Steading's `core` host, with a sandbox that needs host roles homestead provides (a storage volume, a machine service, egress rules). almanac-work runs on the almanac-runner VM on the Mac. The choices are picklelab, which already runs skift for this backlog, or the runner VM. Either needs the roles mill's sandbox expects, or a lighter sandbox mode for a personal host.
+Open as of 2026-12-08, and only if mill fills the worker slot. mill runs today on Steading's `core` host, with a sandbox that needs host roles homestead provides (a storage volume, a machine service, egress rules). farmhand runs on the almanac-runner VM on the Mac. The choices are picklelab, which already runs skift for this backlog, or the runner VM. Either needs the roles mill's sandbox expects, or a lighter sandbox mode for a personal host.
 
 ## What signals say a repository is in use, not just in development?
 
