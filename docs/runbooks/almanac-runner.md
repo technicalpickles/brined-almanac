@@ -77,20 +77,18 @@ gets a terminal, and make sure the OrbStack app is running, since `orb` talks to
 7. Tell the agent session "credentials done". It runs a dry run, enables the timers, and retires
    the LaunchAgents (the plan's `cutover` step).
 
-## Moving to the farmhand units
+## Names from before farmhand
 
-The worker was called almanac-work until 2026-12-08. A runner built before then has
-`almanac-work-<repo>` timers, which start `scripts/almanac-work-run`. That path is now a shim that
-hands off to `scripts/farmhand-run`, so the old timers keep working until this runs once, from a
-shell in the VM as `runner`:
+The worker was called almanac-work until 2026-12-08, and the runner moved to `farmhand-<repo>` timers
+that day. A runner that still has `almanac-work-<repo>` timers fails every tick, because
+`scripts/almanac-work-run` is gone. Fix it from a shell in the VM as `runner`:
 
 ```bash
 cd ~/brined-almanac && scripts/install-farmhand --systemd
 ```
 
-It installs the `farmhand-<repo>` timers and disables and removes the `almanac-work-<repo>` ones,
-so the two never both tick. Running it again changes nothing. Then delete the shim in a pull
-request.
+It installs the `farmhand-<repo>` timers and removes any `almanac-work-<repo>` ones. Running it again
+changes nothing.
 
 Some names stayed on purpose. The `ALMANAC_WORK_*` environment variables and the log directory
 `~/.local/state/brined-almanac/almanac-work/` are set when the VM is built, and the log directory
