@@ -170,3 +170,24 @@ async fn a_target_without_the_task_prefix_is_refused_before_skift_sees_it() {
     assert!(err.0.contains("not a task target"), "{}", err.0);
     assert!(inner.filed.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn the_skift_check_reads_one_page_of_nodes() {
+    let (address, calls) = fake_skift(false).await;
+    brined_almanac::providers::skift_check(&address)
+        .await
+        .unwrap();
+    assert_eq!(methods(&calls), ["ListNodes"]);
+    assert_eq!(request(&calls, "ListNodes")["pageSize"], 1);
+}
+
+#[tokio::test]
+async fn the_skift_check_fails_when_nothing_answers() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let err = brined_almanac::providers::skift_check(&address)
+        .await
+        .unwrap_err();
+    assert!(err.contains("could not be reached"), "{err}");
+}

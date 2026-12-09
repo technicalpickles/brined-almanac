@@ -1,6 +1,7 @@
 use std::process::ExitCode;
 use std::{env, fs};
 
+use brined_almanac::providers::SyncCheck;
 use brined_almanac::{cutover, providers, taskwarrior, workflows};
 
 fn main() -> ExitCode {
@@ -12,21 +13,30 @@ fn main() -> ExitCode {
     almanac::main("brined-almanac", workflows::all, providers::all)
 }
 
-/// Pulls the real server's history into a throwaway replica, so a wrong URL, client id or
-/// encryption secret fails here instead of at the first filing.
+/// Checks the tasks side before the first filing needs it: for taskwarrior, pulls the real
+/// server's history into a throwaway replica, so a wrong URL, client id or encryption secret
+/// fails here; for skift, reads one page of nodes, so a wrong address or identity fails here.
 fn sync_check() -> ExitCode {
     let dir = env::temp_dir().join(format!("brined-almanac-sync-check-{}", std::process::id()));
     let outcome =
-        providers::sync_check_config(|key| env::var(key).ok(), dir.clone()).and_then(|config| {
+        providers::sync_check_config(|key| env::var(key).ok(), dir.clone()).and_then(|check| {
             let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
                 .build()
                 .map_err(|err| err.to_string())?;
-            runtime.block_on(taskwarrior::sync_check(config))
+            match check {
+                SyncCheck::Taskwarrior(config) => runtime
+                    .block_on(taskwarrior::sync_check(config))
+                    .map(|pulled| format!("sync ok, pulled {pulled} task(s) from the server")),
+                SyncCheck::Skift { address } => runtime
+                    .block_on(providers::skift_check(&address))
+                    .map(|()| "skift ok, listed nodes".to_string()),
+            }
         });
     let _ = fs::remove_dir_all(&dir);
     match outcome {
-        Ok(pulled) => {
-            println!("brined-almanac: sync ok, pulled {pulled} task(s) from the server");
+        Ok(said) => {
+            println!("brined-almanac: {said}");
             ExitCode::SUCCESS
         }
         Err(err) => {
