@@ -106,6 +106,13 @@ Still to build, in the worker loop:
 - The worker opening and updating pull requests, with the App token, on top of today's comment-only runs
 - `park` writing portable handoffs: branch pushed, work in progress committed, repository-relative paths
 
+Moving the worker to mill:
+
+- The budget rule in mill, so a mill worker holds off while I'm in a burst. mill already backs off when the provider refuses a request and plans per-run and per-day cost caps, but has nothing like this
+- mill running somewhere I control, picklelab or the runner VM, with the host roles its sandbox needs
+- almanac-work as a mill workflow: its skill as a skill step, its "cannot tell" and "needs a decision" endings as gates, its case record as the run's result
+- Retiring `scripts/almanac-work-run`, the runner timers, and `scripts/almanac-harvest` once mill delivers the same cases
+
 Still to build, in almanac:
 
 - parked-handoffs filing a node for each resumable handoff in a fair-game repository, so the loop claims it like any other node

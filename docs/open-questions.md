@@ -15,7 +15,15 @@ Leaning towards skift, because the worker is the only reader and two queues is t
 
 ## Does upstream's Renovate repair fit "almanac files, workers claim"?
 
-Open as of 2026-12-08, a design question for Josh and Ivy to settle in steading-ai/almanac. Upstream's `almanacs/renovate` repairs broken Renovate pull requests by starting agents in a sandbox from inside almanac. That is the per-component agent harness the 2026-12-08 conversation warned against. deployed-upkeep can run it unchanged, or a workflow here can file one node per broken Renovate pull request for the worker loop to repair. The case for keeping it inside: almanac tracks attacker-writable text by type all the way to the agent, and skift only quotes it, so a worker gets plain text. Moving repair out means carrying that protection across the tracker boundary. Settle it there, ideally before the Go rewrite fixes how agents are declared, and before deployed-upkeep picks one.
+Open as of 2026-12-08, a design question for Josh and Ivy to settle in steading-ai/almanac. Upstream's `almanacs/renovate` repairs broken Renovate pull requests by starting agents in a sandbox from inside almanac. That is the per-component agent harness the 2026-12-08 conversation warned against. deployed-upkeep can run it unchanged, or a workflow here can file one node per broken Renovate pull request for a mill workflow to repair. The case for keeping it inside: almanac tracks attacker-writable text by type all the way to the agent, and skift only quotes it, so a worker gets plain text. Moving repair out means carrying that protection across the tracker boundary. Settle it there, ideally before the Go rewrite fixes how agents are declared, and before deployed-upkeep picks one.
+
+## Where does the budget rule live in mill?
+
+Open as of 2026-12-08. mill is the target worker ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)), and it has no rule for holding off while I'm using my own usage window. It backs off when the model provider refuses a request, and its roadmap plans per-run and per-day cost caps that park a run with a gate. The budget rule is a different check: before claiming, is anyone working, and am I in a burst. Options are a check mill runs before each claim, configured per worker, or a gate the worker can't pass while the rule says no. The first keeps the claim loop simple and matches how `scripts/budget-check` works today. Settle it in mill, with Ivy, before mill replaces almanac-work.
+
+## Where does mill run for this work?
+
+Open as of 2026-12-08. mill runs today on Steading's `core` host, with a sandbox that needs host roles homestead provides (a storage volume, a machine service, egress rules). almanac-work runs on the almanac-runner VM on the Mac. The choices are picklelab, which already runs skift for this backlog, or the runner VM. Either needs the roles mill's sandbox expects, or a lighter sandbox mode for a personal host.
 
 ## What signals say a repository is in use, not just in development?
 

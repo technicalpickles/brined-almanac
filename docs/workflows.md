@@ -74,9 +74,11 @@ Each host declares its transport. picklelab is the first pull host: the puller f
 
 The worker loop is not an almanac workflow. Almanac never starts it and never calls it. It takes what almanac files, and it reaches almanac only through the backlog ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)).
 
+The target worker is [mill](https://github.com/steading-ai/mill). mill claims a ready skift node with a lease, picks a workflow for it, runs the workflow's steps (skills, checks, and gates a person answers), records each run in its ledger, and completes the node with its result. It has two layers: mill itself is the runtime, and its workflows are the work. almanac-work is the stand-in until mill runs this work.
+
 ### almanac-work
 
-- **Status:** shipped on GitHub issues and taskwarrior tasks. Next: claim from skift.
+- **Status:** shipped on GitHub issues and taskwarrior tasks. Next: claim from skift. Then: become a mill workflow.
 - **Runs:** a systemd timer per fair-game repository on the almanac-runner VM, brineworks at minute 17 of even hours and pickleclaw at minute 17 of odd hours. Each tick pulls `main`, applies the budget rule from `budget.toml` (`scripts/budget-check`), and starts `claude -p /almanac-work <repo>` with a GitHub App token narrowed to that repository. The [runbook](runbooks/almanac-runner.md) has the details.
 - **Does:** takes one report to a state I can review in a minute, following [the almanac-work skill](../.claude/skills/almanac-work/SKILL.md). It gathers evidence and recommends a disposition, and it never closes a report. I decide, and I or a session I'm directing closes it. `scripts/almanac-harvest` turns its case records into files in the repository the report is about.
 - **Today's queue:** open GitHub issues labelled `almanac` and taskwarrior tasks with an `almanac_key`. Neither can be claimed, so the loop keeps its own claim state: a commented report counts as worked, a `<n>: hold until <task uuid>` line holds one, `.awaiting-<repo>` lists the worked reports still open, and `checks/almanac-awaiting` files a task when one waits a day.
@@ -87,6 +89,7 @@ The worker loop is not an almanac workflow. Almanac never starts it and never ca
 - **Local CI first:** when a repository has a local CI command, such as brineworks' `mise run ci`, the worker runs it before it pushes, so a pull request reaches the forge's CI only after local CI has passed.
 - **How many:** at most one worker per repository, so two workers never edit the same files. One in total to start. When the budget rule's about-to-expire exception applies, up to three, each in a different repository.
 - **Stops:** when the budget rule says stop, when a burst starts in the same repository, or when a step needs me. It writes its state onto the node before it releases the claim, and the next window resumes from there. A stop that needs me records its reason from a fixed set: deploy, host, sign-in, decision, or stale. session-friction counts those reasons each week, and a common one becomes a node to give workers a safe way through that step.
+- **As a mill workflow:** the almanac-work skill becomes a skill step, its "cannot tell" and "needs a decision" endings become gates, and its case record becomes the run's result. mill's claim loop replaces the timers and `scripts/almanac-work-run`, its run states replace the claim state above, and its ledger replaces `scripts/almanac-harvest`. What mill doesn't have yet: the budget rule, and a way to run on a host I control, since today it runs on Steading's `core` host, with host roles that homestead provides. Both are open questions ([open-questions.md](open-questions.md)).
 - **Nothing merges.** The repository's rules merge.
 
 ## Catalog
