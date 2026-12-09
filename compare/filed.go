@@ -37,6 +37,11 @@ func (b Body) MarshalJSON() ([]byte, error) {
 // the body on the lines after, up to the next filing.
 const filingLine = "FILE key="
 
+// resolveLine starts each resolve the Rust LogTracker prints, with the evidence on the next line.
+// Go has no Resolve effect yet. A resolve is compared as an effect, its evidence as the title, so
+// its printing is read past and is not a filing.
+const resolveLine = "RESOLVE key="
+
 // filing is one filing as printed, its key not yet tied to a run.
 type filing struct {
 	key  string
@@ -52,10 +57,19 @@ func parseFilings(text string) ([]filing, error) {
 		return nil, nil
 	}
 	var out []filing
+	resolving := false
 	for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 		if rest, ok := strings.CutPrefix(line, filingLine); ok {
 			key, _, _ := strings.Cut(rest, " ")
 			out = append(out, filing{key: key, body: Body{}})
+			resolving = false
+			continue
+		}
+		if strings.HasPrefix(line, resolveLine) {
+			resolving = true
+			continue
+		}
+		if resolving {
 			continue
 		}
 		if len(out) == 0 {

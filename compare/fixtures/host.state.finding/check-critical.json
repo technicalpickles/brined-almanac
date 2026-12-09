@@ -2,6 +2,7 @@
   "kind": "check",
   "project": "brined-almanac",
   "subject": "mac.gh-auth.2026-11-10T14:50Z",
+  "outage": "mac.gh-auth",
   "host": "mac",
   "check": "gh-auth",
   "status": "critical",

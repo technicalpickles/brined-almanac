@@ -1,6 +1,6 @@
 # Porting plan: Rust to Go
 
-The port follows Rust `main` and nothing else. Behaviour that is not on `main` yet, such as the tracker `Resolve` effect in [steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33) and brined's PR [#38](https://github.com/technicalpickles/brined-almanac/pull/38), comes over only after it lands in Rust.
+The port follows Rust `main` and nothing else. Behaviour that is not on `main` yet, such as the tracker `Resolve` effect ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33), merged upstream) as brined's PR [#38](https://github.com/technicalpickles/brined-almanac/pull/38) uses it, comes over only after it lands in Rust.
 
 The order below comes from `use crate::` edges in `src/`, leaves first. Each step ends in a check against the Rust: the same table cases as the Rust test file, run on the Go side, with the Rust test run beside it. Status lives in the table, not in prose.
 
@@ -29,7 +29,7 @@ Out of scope: `puller/`, `checks/` and `scripts/` are shell and stay shell. `tie
 
 Upstream almanac's Go library (`steading-ai/almanac`, branch `go-rewrite`) has no tagged release. brined's `go.mod` pins almanac's `go-rewrite` commit `86122f2` as a pseudo-version, with no `replace` and nothing carried on top today. That is the default, not a rule: a change can be carried on a fork or through a `replace` to try it and prove it by running it (ADR 0001), and is then listed under "Carried changes" in `go-touch-points.md`.
 
-- **`Resolve` effect.** `effect.Tracker` has `File` and `Ask` only. Rust `main` does not use a tracker `Resolve` either (it pins `b8bdefa`), so nothing here waits on it. A Go version exists on a local, unpushed `brined-go` branch of `steading-ai/almanac`, shelved until `Resolve` lands in Rust.
+- **`Resolve` effect.** `effect.Tracker` has `File` and `Ask` only. Rust uses it since PR #38, which pins almanac `786756f`. That PR adds the `recovered` and `resumed` kinds of `host.state.finding`, which Rust closes with `Resolve`. When `Resolve` ports, add `compare` fixtures for both kinds; until then Go rejects them, and `compare` would report it. A Go version exists on a local, unpushed `brined-go` branch of `steading-ai/almanac`, shelved until `Resolve` lands in Rust.
 - **Open:** whether the engine package is meant to be imported from outside the module.
 
 - **Hyphenated workflow names.** [steading-ai/almanac#36](https://github.com/steading-ai/almanac/pull/36) is open and not carried. Go keeps underscores, and `compare` maps the three Rust names to them ([#60](https://github.com/technicalpickles/brined-almanac/pull/60), see go-touch-points.md).
