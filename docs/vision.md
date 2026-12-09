@@ -27,7 +27,7 @@ brined-almanac is a steady lane under the bursts. It is two systems that meet at
 
 **Almanac files the work.** Its workflows read transcripts, the forge, the backlog, and the services, decide in code what deserves a response, and file it as a node in the backlog. They make no model calls, so they cost nothing against my usage limits and run all the time. When something needs judgment or repair, almanac files that as a node too, and says what it needs.
 
-**Workers do the work.** A worker loop claims ready nodes from the backlog and moves them forward on capacity I am not using, under the budget rule below. Mostly that means continuing what a burst left unfinished, from a parked handoff or an open node through to a pull request. It also judges what code can't decide and makes small repairs. The loop writes what it found back onto the node, and that change is an event almanac can act on. The worker is [mill](https://github.com/steading-ai/mill), Steading's runner for skift nodes, once it runs this work. Until then it is almanac-work. In these docs a worker always means the thing that claims nodes, never almanac's `Worker` agent profile.
+**Workers do the work.** A worker claims ready nodes from the backlog and moves them forward on capacity I am not using, under the budget rule below. Mostly that means continuing what a burst left unfinished, from a parked handoff or an open node through to a pull request. It also judges what code can't decide and makes small repairs. The worker writes what it found back onto the node, and that change is an event almanac can act on. A worker is a slot with a [contract](workflows.md#the-worker-contract), not one program: today it is almanac-work, my own Claude process run on a timer, and later it could be [mill](https://github.com/steading-ai/mill), Steading's runner for skift nodes, or both. In these docs a worker always means the thing that claims nodes, never almanac's `Worker` agent profile.
 
 Neither side calls the other. Almanac never starts an agent, and a worker never files a finding of its own; it only works the nodes it claims. [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md) records why, decided 2026-12-08: if every part of the platform carries its own agent harness and sandbox, agent work becomes the agent version of callback hell. One loop over one backlog is simple and still capable.
 
@@ -47,7 +47,7 @@ A workflow that only writes goes through almanac's `Tracker` trait and never kno
 
 ## The budget rule
 
-Workers draw on the same five-hour window I do. The worker loop applies this rule before it claims anything. Almanac never needs it, because it makes no model calls. mill has no such rule yet, so it moves there before mill takes over from almanac-work.
+Workers draw on the same five-hour window I do. Every worker applies this rule before it claims anything. Almanac never needs it, because it makes no model calls. It is part of the worker contract, so any worker that runs unattended has to ask it.
 
 A worker run spends nothing when either of these is true:
 
@@ -79,7 +79,7 @@ When a burst ends, its work usually isn't finished. It's parked in a handoff, le
 - **How far it goes.** As far as the work goes. It writes code, runs the tests, and opens or updates a pull request. The limits are the budget rule, the runner's isolation, and the repository's rules, which still decide what merges.
 - **When it stops.** When the window runs out, a burst starts, or it reaches a decision only I can make. It writes its state onto the node and releases the claim, the same way my own sessions park, and the next window picks up from there. A burst that starts in the same repository finds that node first.
 - **Less stays mine.** Every stop that needs me records why: a deploy, a host, a sign-in, a decision, or a stale handoff. Those reasons get counted each week, and the common ones become nodes to give workers a safe way through that step. The set of things only I can do should shrink over time.
-- **Who does the work.** mill, once it runs this work: it claims a node, picks a workflow for it, runs the workflow's steps with gates where I have to answer, and completes the node with its result. Until then, almanac-work, a headless Claude Code session started by a timer on the almanac-runner VM, an isolated OrbStack VM with its own credentials ([the design](superpowers/specs/2026-12-06-almanac-runner-vm-design.md)). Each tick takes a GitHub App token narrowed to the one repository it works, so its name on a pull request tells me a worker wrote it. The App is installed only on fair-game repositories ([the design](superpowers/specs/2026-12-07-almanac-github-app-design.md)).
+- **Who does the work.** Any worker that keeps the contract. Today that is almanac-work, a headless Claude Code session started by a timer on the almanac-runner VM, an isolated OrbStack VM with its own credentials ([the design](superpowers/specs/2026-12-06-almanac-runner-vm-design.md)). Each tick takes a GitHub App token narrowed to the one repository it works, so its name on a pull request tells me a worker wrote it. The App is installed only on fair-game repositories ([the design](superpowers/specs/2026-12-07-almanac-github-app-design.md)).
 
 ## Small steps
 
@@ -101,7 +101,7 @@ Both destinations sit behind almanac's `Tracker` trait, the interface that carri
 
 - **Not a merge bot.** It reports. Branch protection and the repository's own rules merge.
 - **Not the backlog.** skift is, and taskwarrior until the import. Almanac files into the backlog and reads it.
-- **Not a worker runner.** It never starts an agent. The worker loop claims work from the backlog.
+- **Not a worker runner.** It never starts an agent. Workers claim work from the backlog.
 - **Not a closer on a model's word.** It closes a node when code confirms the evidence, and a worker may go looking for that evidence. A model's opinion that a task is done never closes it, which is upstream's principle 4, ["a model can veto, never approve"](https://github.com/steading-ai/almanac/blob/main/docs/core-principles.md). Every close carries its evidence, so I can review it and reopen a mistake.
 - **Not a chat surface.** No Telegram alerts. Someone else's front end can read the backlog.
 - **Not a reason to hit the limit.** If directed work ever stops because a worker spent the window, the budget rule is wrong.

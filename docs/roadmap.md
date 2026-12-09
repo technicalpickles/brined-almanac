@@ -49,7 +49,7 @@ Still open: the worker closes an issue as completed only after a few reviewed co
 
 ## Next: skift is the backlog
 
-Almanac files work, and the worker loop claims it, both through one backlog ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md), decided 2026-12-08). Everything from M2 on reads or writes that backlog, so this comes before M2.
+Almanac files work, and workers claim it, both through one backlog ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md), decided 2026-12-08). Everything from M2 on reads or writes that backlog, so this comes before M2.
 
 - Move the almanac pin in `Cargo.toml` from `b8bdefa` to upstream `main` at or after `6eb0c10`, which carries `Resolve` ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33)) and the skift tracker ([#42](https://github.com/steading-ai/almanac/pull/42), [#43](https://github.com/steading-ai/almanac/pull/43)). Close draft [#38](https://github.com/technicalpickles/brined-almanac/pull/38), which carried `Resolve` on a fork pin, and redo its host-state close on upstream's effect
 - skift running on picklelab, where the importer and almanac can both reach it
@@ -91,7 +91,7 @@ A session starts with what is open in its repository.
 
 ## M4: Work continues between bursts
 
-Work a burst left unfinished keeps going on capacity I'm not using. Almanac's part is to file that work as nodes. Everything that runs a model is the worker loop's ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)).
+Work a burst left unfinished keeps going on capacity I'm not using. Almanac's part is to file that work as nodes. Everything that runs a model is a worker's job ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)).
 
 Already in place:
 
@@ -99,33 +99,32 @@ Already in place:
 - The budget rule's idle windows in `budget.toml`, applied by `scripts/budget-check` with each decision logged to `ticks.jsonl` ([#70](https://github.com/technicalpickles/brined-almanac/pull/70))
 - A GitHub App, minting a one-hour token narrowed to the repository each tick works ([#72](https://github.com/technicalpickles/brined-almanac/pull/72), [#75](https://github.com/technicalpickles/brined-almanac/pull/75)). It is installed on fair-game repositories, and later on maintained-tier repositories for M5
 
-Still to build, in the worker loop:
+Still to build, in the worker contract and almanac-work:
 
 - The rest of the budget rule: the about-to-expire exception, from a probe that reads `unifiedWindows.five_hour` from a headless `claude -p` run, and the likely-free and likely-mine prior from the 2026-11-08 histogram
 - Burst detection by repository, with the repository taken from each message's `cwd`, then tool-call paths, rather than the transcript's project field, and eval-harness sessions excluded by their `/private/tmp` project path, so a burst in one repository stops only that repository's worker
 - The worker opening and updating pull requests, with the App token, on top of today's comment-only runs
 - `park` writing portable handoffs: branch pushed, work in progress committed, repository-relative paths
 
-Moving the worker to mill:
+If mill fills the slot too, which isn't scheduled:
 
-- The budget rule in mill, so a mill worker holds off while I'm in a burst. mill already backs off when the provider refuses a request and plans per-run and per-day cost caps, but has nothing like this
+- The budget rule in mill, the one clause of the contract it misses. It already backs off when the provider refuses a request and plans per-run and per-day cost caps, but has nothing that holds off while I'm in a burst
 - mill running somewhere I control, picklelab or the runner VM, with the host roles its sandbox needs
-- almanac-work as a mill workflow: its skill as a skill step, its "cannot tell" and "needs a decision" endings as gates, its case record as the run's result
-- Retiring `scripts/almanac-work-run`, the runner timers, and `scripts/almanac-harvest` once mill delivers the same cases
+- The almanac-work skill as a mill workflow: the skill as a skill step, its "cannot tell" and "needs a decision" endings as gates, its case record as the run's result. The same skill keeps running as almanac-work, so either worker can take a case
 
 Still to build, in almanac:
 
-- parked-handoffs filing a node for each resumable handoff in a fair-game repository, so the loop claims it like any other node
-- Nodes for follow-ups on the loop's own pull requests: review comments and failing checks
+- parked-handoffs filing a node for each resumable handoff in a fair-game repository, so a worker claims it like any other node
+- Nodes for follow-ups on workers' own pull requests: review comments and failing checks
 - task-reconciler's evidence hunt: a node asking for a proof, and the reconciler running the proof's checks when the worker writes one
-- session-friction's summary and lesson-spread's judgment, filed as nodes for the loop
+- session-friction's summary and lesson-spread's judgment, filed as nodes for a worker
 - lesson-spread, finding repositories where a recorded lesson applies and has not been applied
 
 **Done when** a handoff I park at the end of a burst has a pull request opened from it before my next burst, that burst starts from the node the worker left, a worker's proof closes a task code alone couldn't, a session-friction summary runs in a window that would otherwise expire, and four weeks pass with no directed session stopping on a usage limit because of a worker.
 
 ## M5: Open source doesn't wait
 
-Threads on public repositories get answered between bursts. The GitHub App the worker loop uses already exists.
+Threads on public repositories get answered between bursts. The GitHub App workers use already exists.
 
 - github-notifications, a source that reads my GitHub notifications for both workflows below. It needs only a classic token scoped to `notifications`, so it can ship ahead of M4 for public repositories, and private ones follow once the App is installed on the maintained tier and can read them
 - oss-maintained, for outside issues and pull requests on maintained-tier repositories

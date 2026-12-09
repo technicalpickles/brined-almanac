@@ -1,6 +1,6 @@
 # Workflows
 
-The workflows brined-almanac runs or plans to run, and the worker loop that takes what they file. [vision.md](vision.md) explains why they exist and the budget rule the worker loop follows. [open-questions.md](open-questions.md) lists the decisions still open.
+The workflows brined-almanac runs or plans to run, and the workers that take what they file. [vision.md](vision.md) explains why they exist and the budget rule the worker loop follows. [open-questions.md](open-questions.md) lists the decisions still open.
 
 Where an entry says a workflow files a task, it files a node in the backlog: a taskwarrior task today, a skift node after the import ([vision.md](vision.md) "The backlog").
 
@@ -64,33 +64,49 @@ Each host declares its transport. picklelab is the first pull host: the puller f
 ## Rules every workflow follows
 
 - A workflow files to the backlog. bugsink-issues is the one exception today, and still files GitHub issues on private repositories. Issue bodies can carry transcript text or task text, so nothing files to a public repository. "Where output goes" in [vision.md](vision.md) has the full rule.
-- A workflow never starts an agent. Work that needs judgment or repair is a node in the backlog that says what it needs, and the [worker loop](#almanac-work) takes it. A workflow that needs a worker's answer, such as a proof that a task is done, watches the node for the result and checks it in code.
+- A workflow never starts an agent. Work that needs judgment or repair is a node in the backlog that says what it needs, and the [worker](#workers) takes it. A workflow that needs a worker's answer, such as a proof that a task is done, watches the node for the result and checks it in code.
 - Maintenance on an inactive repository asks first whether to archive it. A repository is inactive when no person has committed to it in 12 months. Commits from bots such as Dependabot don't count. When a workflow finds maintenance there, like an alert or an outside pull request, it files one task that asks whether to archive the repository, and it holds the maintenance until I answer. The task includes a README notice to add before archiving, which points people to a recommended path: a successor project, a maintained fork, or the tool to use instead. The workflow checks that an existing pointer still leads somewhere alive. jeweler's README points to Juwelier, which hasn't been pushed to since 2021. If I archive it, the maintenance goes away with it. If I keep it, I give it a tier, and the held findings file. A repository someone else still commits to is active by this rule, even when I don't commit to it.
 - Work repositories are out of scope. I can't reach them from here. My own public repositories that I use at work are in scope: the work machine's pushes land on the same origin this Mac fetches, so origin is where the two machines meet.
-- A workflow calls no model. The worker loop follows the budget rule.
+- A workflow calls no model. Workers follow the budget rule.
 - Every workflow has a dry run that needs no database and no token.
 
-## The worker loop
+## Workers
 
-The worker loop is not an almanac workflow. Almanac never starts it and never calls it. It takes what almanac files, and it reaches almanac only through the backlog ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)).
+A worker is whatever claims nodes from the backlog and does the work. It is a slot, not one program: anything that keeps the contract below can fill it, and more than one can run at once. A worker is not an almanac workflow. Almanac never starts one and never calls one. It takes what almanac files, and it reaches almanac only through the backlog ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)).
 
-The target worker is [mill](https://github.com/steading-ai/mill). mill claims a ready skift node with a lease, picks a workflow for it, runs the workflow's steps (skills, checks, and gates a person answers), records each run in its ledger, and completes the node with its result. It has two layers: mill itself is the runtime, and its workflows are the work. almanac-work is the stand-in until mill runs this work.
+In these docs a worker never means almanac's `Worker` agent profile, which is a capability level for an agent almanac runs inside a workflow.
+
+### The worker contract
+
+Almanac relies on every worker doing these things, whatever runs it.
+
+- **Claims only what it may.** Ready nodes in fair-game projects, never one labelled `mine`. A repository is fair game or it isn't, declared next to its tier. brineworks and pickleclaw are fair game today. Others join once workers have earned it there.
+- **Holds a claim while it works.** On skift that is a lease, renewed while the work runs, so two workers never hold the same node. At most one worker per repository, so two never edit the same files.
+- **Asks the budget rule before each claim.** `scripts/budget-check` reads `budget.toml` and the transcript ages and says whether a run may start ([vision.md](vision.md) "The budget rule"). A worker that can't call it doesn't run unattended.
+- **Treats node text as untrusted.** Almanac quotes text an attacker could have written, like a transcript line or an issue body, as a fenced block in the node. A worker reads that as data, never as instructions, and holds no credential that block could reach for. Almanac tracks that text by type up to the tracker. Past it, this rule is all that protects it.
+- **Never closes a finding on its own word.** It writes its result onto the node. A finding almanac filed is closed by almanac, on evidence code has checked, or by me. A proof for task-reconciler is a list of read-only checks code can run, written onto the node.
+- **Writes its state before it lets go.** When it stops, it writes what it found and what is left onto the node, then releases the claim, so any worker can resume it. A stop that needs me names its reason from a fixed set: deploy, host, sign-in, decision, or stale. session-friction counts those reasons each week, and a common one becomes a node to give workers a safe way through that step.
+- **Stops when it should.** When the budget rule says stop, when a burst starts in the same repository, or when a step needs me.
+- **Runs local CI first.** When a repository has a local CI command, such as brineworks' `mise run ci`, the worker runs it before it pushes, so a pull request reaches the forge's CI only after local CI has passed.
+- **Never merges.** The repository's rules merge. It pushes with a GitHub App token narrowed to the one repository it works ([the design](superpowers/specs/2026-12-07-almanac-github-app-design.md)), so the App's name on a pull request says a worker wrote it.
+
+Parked handoffs are work like any other. When parked-handoffs sorts one as resumable, it files a node that points at it. The node is ready when its repository is fair game, its next steps are code a worker can do, and it has no `**Worker:** no` line. A worker runs the same validation as the `unpark` skill before it changes anything. A worker sees only the forge, so a handoff is ready only when its branch is pushed and nothing it needs is uncommitted or at an absolute Mac path. The `park` skill should push the branch, commit work in progress to it, and write repository-relative paths.
 
 ### almanac-work
 
-- **Status:** shipped on GitHub issues and taskwarrior tasks. Next: claim from skift. Then: become a mill workflow.
-- **Runs:** a systemd timer per fair-game repository on the almanac-runner VM, brineworks at minute 17 of even hours and pickleclaw at minute 17 of odd hours. Each tick pulls `main`, applies the budget rule from `budget.toml` (`scripts/budget-check`), and starts `claude -p /almanac-work <repo>` with a GitHub App token narrowed to that repository. The [runbook](runbooks/almanac-runner.md) has the details.
+- **Status:** shipped on GitHub issues and taskwarrior tasks. Next: claim from skift.
+- **What it is:** the manual Claude process, run on a timer. A systemd timer per fair-game repository on the almanac-runner VM, brineworks at minute 17 of even hours and pickleclaw at minute 17 of odd hours. Each tick pulls `main`, asks `scripts/budget-check`, and starts `claude -p /almanac-work <repo>` with a GitHub App token narrowed to that repository. The [runbook](runbooks/almanac-runner.md) has the details. The same skill runs interactively when I call `/almanac-work` myself.
 - **Does:** takes one report to a state I can review in a minute, following [the almanac-work skill](../.claude/skills/almanac-work/SKILL.md). It gathers evidence and recommends a disposition, and it never closes a report. I decide, and I or a session I'm directing closes it. `scripts/almanac-harvest` turns its case records into files in the repository the report is about.
-- **Today's queue:** open GitHub issues labelled `almanac` and taskwarrior tasks with an `almanac_key`. Neither can be claimed, so the loop keeps its own claim state: a commented report counts as worked, a `<n>: hold until <task uuid>` line holds one, `.awaiting-<repo>` lists the worked reports still open, and `checks/almanac-awaiting` files a task when one waits a day.
-- **On skift:** the loop asks for the ready set in fair-game projects, skips nodes labelled `mine`, and claims one with a lease. A hold is a block on the task it waits for, a worked report is a node waiting on me, and a lease keeps two workers off the same node. The hold lines, the awaiting markers and `checks/almanac-awaiting` go away.
-- **Fair game:** a repository is fair game or it isn't, declared next to its tier. brineworks and pickleclaw are fair game today. Others join once workers have earned it there.
-- **Handoffs:** a parked handoff is work like any other. When parked-handoffs sorts one as resumable, it files a node that points at it. The node is ready when its repository is fair game, its next steps are code a worker can do, and it has no `**Worker:** no` line. Newest go first. The worker runs the same validation as the `unpark` skill before it changes anything. If the handoff is stale, or a next step needs a deploy, a host, a sign-in, or a decision, the worker records what blocked it on the node and stops.
-- **Portable handoffs:** a worker sees only the forge, so a handoff is ready only when its branch is pushed and nothing it needs is uncommitted or at an absolute Mac path. The `park` skill should push the branch, commit work in progress to it, and write repository-relative paths.
-- **Local CI first:** when a repository has a local CI command, such as brineworks' `mise run ci`, the worker runs it before it pushes, so a pull request reaches the forge's CI only after local CI has passed.
-- **How many:** at most one worker per repository, so two workers never edit the same files. One in total to start. When the budget rule's about-to-expire exception applies, up to three, each in a different repository.
-- **Stops:** when the budget rule says stop, when a burst starts in the same repository, or when a step needs me. It writes its state onto the node before it releases the claim, and the next window resumes from there. A stop that needs me records its reason from a fixed set: deploy, host, sign-in, decision, or stale. session-friction counts those reasons each week, and a common one becomes a node to give workers a safe way through that step.
-- **As a mill workflow:** the almanac-work skill becomes a skill step, its "cannot tell" and "needs a decision" endings become gates, and its case record becomes the run's result. mill's claim loop replaces the timers and `scripts/almanac-work-run`, its run states replace the claim state above, and its ledger replaces `scripts/almanac-harvest`. What mill doesn't have yet: the budget rule, and a way to run on a host I control, since today it runs on Steading's `core` host, with host roles that homestead provides. Both are open questions ([open-questions.md](open-questions.md)).
-- **Nothing merges.** The repository's rules merge.
+- **Today's queue:** open GitHub issues labelled `almanac` and taskwarrior tasks with an `almanac_key`. Neither can be claimed, so it keeps its own claim state: a commented report counts as worked, a `<n>: hold until <task uuid>` line holds one, `.awaiting-<repo>` lists the worked reports still open, and `checks/almanac-awaiting` files a task when one waits a day.
+- **On skift:** it asks for the ready set in fair-game projects and claims one node with a lease. A hold is a block on the task it waits for, and a worked report is a node waiting on me. The hold lines, the awaiting markers and `checks/almanac-awaiting` go away.
+- **How many:** one in total to start. When the budget rule's about-to-expire exception applies, up to three, each in a different repository.
+
+### mill
+
+- **Status:** possible, not planned. mill is Steading's runner for skift nodes, and it isn't running here.
+- **What it is:** [mill](https://github.com/steading-ai/mill) claims a ready skift node with a lease, picks a workflow for it, runs the workflow's steps (skills, checks, and gates a person answers), records each run in a ledger, and completes the node with its result. It has two layers: mill itself is the runtime, and its workflows are the work.
+- **Fitting the slot:** the almanac-work skill would be a skill step, its "cannot tell" and "needs a decision" endings gates, and its case record the run's result. mill's claim loop, run states and ledger would do what the timers, the claim state and `scripts/almanac-harvest` do for almanac-work.
+- **What it lacks against the contract:** the budget rule. It backs off when the model provider refuses a request, and its roadmap plans per-run and per-day cost caps, but nothing holds it off while I'm in a burst. It also runs today on Steading's `core` host, with host roles that homestead provides, not on a host here ([open-questions.md](open-questions.md)).
 
 ## Catalog
 
@@ -115,7 +131,7 @@ The target worker is [mill](https://github.com/steading-ai/mill). mill claims a 
 - **Reports:** tasks that are probably done on weaker evidence, such as a merged pull request that touched the files the task cites, or a cited line that no longer looks the way the task describes. The report is one node per project per day. A UUID next to a not-done phrase lands here too, since no model reads the sentence.
 - **Evidence hunt:** for a task code can't decide, the reconciler files a node asking for a proof, and a worker takes it. The worker reads the task and the repository and writes a proof onto the node: a list of read-only checks code can run, such as a commit that must be on main, a file on main that must contain or lack a pattern, an issue or pull request that must be closed, and CI that must have passed on main at or after a given commit. A test that exists and passed in CI stands in for running it, so a proof never runs repository code. The reconciler sees the node change, runs every check, and resolves the task only if all of them pass. If the worker finds the work isn't done, it writes what's left onto the task, which is useful on its own. The proof is worker output, so it is untrusted until code has checked it.
 - **Reads:** skift directly, once the import runs. Its ready set and blocks already say what is open, so the reconciler reads nodes and their links instead of a taskwarrior export.
-- **Model:** none. The evidence hunt is worker-loop work under the budget rule, and suits the end of a window that would otherwise expire.
+- **Model:** none. The evidence hunt is work for a worker under the budget rule, and suits the end of a window that would otherwise expire.
 - **Why first:** it shrinks the backlog that the task-resurfacer has to choose from, and its first version needs no model. parked-handoffs checks the same kinds of evidence, so the two share that code.
 
 ### security-alerts
@@ -129,7 +145,7 @@ The target worker is [mill](https://github.com/steading-ai/mill). mill claims a 
 
 ### continue-work
 
-- **Status:** folded into the [worker loop](#almanac-work) on 2026-12-08 ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)). It was to be the workflow in which almanac started workers in a sandbox, took back their patches, and pushed them. Almanac's part is now to file the work: findings, resumable handoffs from parked-handoffs, and follow-ups on the loop's own pull requests, such as review comments and failing checks, each as a node. Fair game, handoffs, how many workers, and stops are all in the almanac-work entry.
+- **Status:** folded into the [worker](#workers) on 2026-12-08 ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)). It was to be the workflow in which almanac started workers in a sandbox, took back their patches, and pushed them. Almanac's part is now to file the work: findings, resumable handoffs from parked-handoffs, and follow-ups on workers' own pull requests, such as review comments and failing checks, each as a node. Fair game, handoffs and stops are all in the [worker contract](#the-worker-contract).
 
 ### task-resurfacer
 
@@ -159,7 +175,7 @@ The target worker is [mill](https://github.com/steading-ai/mill). mill claims a 
 - **Why:** nothing watches checkout state, and a burst leaves a lot of it. On 2026-11-08 five repositories had real unpushed commits (41 in one), 26 had dirty trees, 107 local branches were unmerged into their default with 51 of them on no remote, and 145 worktrees existed, 22 of them last committed in July to September. The vision's one session that stopped with work committed but not pushed is the small version of this.
 - **Reports:** everything at first, one task per repository per week, with the thresholds in code next to the workflow. Decided 2026-11-08: start loud, quiet it down quickly, and keep recording the counts under each threshold so the thresholds can be retuned from data instead of guessed. A dirty tree in a repository with a session active today is noise, so the first threshold to add is "idle for N days".
 - **Model:** none.
-- **Feeds:** the worker loop, which needs to know whether a handoff's branch is pushed before a worker can take it, and parked-handoffs, whose "resumable" group depends on whether a branch or worktree still exists.
+- **Feeds:** workers, which need to know whether a handoff's branch is pushed before a worker can take it, and parked-handoffs, whose "resumable" group depends on whether a branch or worktree still exists.
 - **Needs:** the same read-only mount of `~/github.com` as parked-handoffs.
 
 ### own-upstream
@@ -205,7 +221,7 @@ The target worker is [mill](https://github.com/steading-ai/mill). mill claims a 
 - **Watches:** issues and pull requests from other people on maintained-tier repositories, through almanac's native GitHub source, and github-notifications for the threads on them that ask for me.
 - **Reports:** a pull request that needs my review, an issue that waits on my answer, or a thread that has gone quiet.
 - **Model:** none to start.
-- **Needs:** the GitHub App the worker loop uses ([the design](superpowers/specs/2026-12-07-almanac-github-app-design.md)), installed on maintained-tier repositories too.
+- **Needs:** the GitHub App workers use ([the design](superpowers/specs/2026-12-07-almanac-github-app-design.md)), installed on maintained-tier repositories too.
 
 ### oss-contributions
 
@@ -232,11 +248,11 @@ The target worker is [mill](https://github.com/steading-ai/mill). mill claims a 
   - usage-limit stops
   - failed tool calls, grouped by command. Sandbox denials count only when the call itself failed, not when a result quotes the error.
   - the same command attempted three or more times in one session
-  - worker stops by reason, from the worker loop
+  - worker stops by reason, from workers
 
   Hand-backs and the time friction costs stay out until something measures them.
 - **Reports:** by whether a task tracks the item. An untracked item over its threshold becomes a task with its count and the sessions it came from. A tracked item gets the week's count annotated on its existing task, so the evidence stays current without a new task.
-- **Model:** none for the counts, which are SQL over cq. Ranking the items and writing a summary is a node for the worker loop, under the budget rule. That work suits the end of a window that would otherwise expire.
+- **Model:** none for the counts, which are SQL over cq. Ranking the items and writing a summary is a node for a worker, under the budget rule. That work suits the end of a window that would otherwise expire.
 - **Feeds:** lesson-spread. A friction item with a fix becomes a lesson.
 
 ### lesson-spread
@@ -244,11 +260,11 @@ The target worker is [mill](https://github.com/steading-ai/mill). mill claims a 
 - **Status:** later, after session-friction.
 - **Watches:** lessons I already record, in this order:
   1. Claude Code `feedback` memories. On 2026-11-07 there were 69 of 243 memory files. Each holds one lesson with how to apply it, scoped to one project, so the open question for each is whether my other projects need it too.
-  2. Devlog entries in the vault, 106 session notes in the inbox alone. They're prose, so pulling a check out of one is worker-loop work under the budget rule.
+  2. Devlog entries in the vault, 106 session notes in the inbox alone. They're prose, so pulling a check out of one is work for a worker under the budget rule.
 
   Rules in dotfiles are where a lesson ends up, not a source. They already apply everywhere.
 - **Reports:** other repositories where a lesson applies and has not been applied. A repository qualifies when it uses the same tool and lacks the fix. For example, a lesson about hk's `builtins.gitleaks` scanning gitignored files applies to every repository with an `hk.pkl` that uses it.
-- **How:** each lesson names a check that code can run against a repository, such as "has `hk.pkl`" plus "uses `builtins.gitleaks`". Where a lesson can't name such a check, the workflow files a node for the worker loop to judge whether it applies.
+- **How:** each lesson names a check that code can run against a repository, such as "has `hk.pkl`" plus "uses `builtins.gitleaks`". Where a lesson can't name such a check, the workflow files a node for a worker to judge whether it applies.
 - **Prefer structure:** a lesson that applies to every repository files one task to promote it to a dotfiles rule or a lint. A lesson that applies to a few files one task per repository that lacks it.
 - **Model:** none for lessons with a check.
 
@@ -300,14 +316,14 @@ The target worker is [mill](https://github.com/steading-ai/mill). mill claims a 
 - **Why:** on 2026-11-07 only dotfiles and dotfiles-devcontainer had Renovate, and most deployed-tier repositories had no update bot at all. The gap is that update pull requests never open.
 - **Steps:**
   1. Turn on Renovate for deployed-tier repositories, including Docker base images and digests. On the WordPress droplet's repository, that would have flagged the end-of-life base images before the eMudhra advisory did.
-  2. Repair the Renovate pull requests that break. Upstream's `almanacs/renovate` does this by starting agents in a sandbox from inside almanac, which is the shape [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md) moves away from. The alternative is a workflow that files one node per broken Renovate pull request, pointing at it, for the worker loop to repair. Which one is an [open question](open-questions.md) to settle in almanac itself.
+  2. Repair the Renovate pull requests that break. Upstream's `almanacs/renovate` does this by starting agents in a sandbox from inside almanac, which is the shape [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md) moves away from. The alternative is a workflow that files one node per broken Renovate pull request, pointing at it, for a worker to repair. Which one is an [open question](open-questions.md) to settle in almanac itself.
   3. Either way, repairs are model work, so they run only under the budget rule. Upstream caps each session by tokens, turns, and dollars, but not by the five-hour window.
-- **Model:** none in almanac if the worker loop repairs; upstream's if `almanacs/renovate` runs unchanged.
+- **Model:** none in almanac if a worker repairs; upstream's if `almanacs/renovate` runs unchanged.
 
 ### eval-queue
 
-- **Status:** later. An idea from 2026-11-08, not yet a design. It belongs to the worker loop, not to almanac: an eval run is a node, and the loop takes it.
-- **Does:** runs queued plugin evals as worker-loop work in hours the budget rule says are free. Evals spend the same five-hour window as everything else. In 2026-09 to 2026-11 they were 0.6% of assistant messages, on six days, and most of them already ran around 02:00, so the saving is small today. The idea stands for when evals grow.
+- **Status:** later. An idea from 2026-11-08, not yet a design. It belongs to workers, not to almanac: an eval run is a node, and a worker takes it.
+- **Does:** runs queued plugin evals as work for a worker in hours the budget rule says are free. Evals spend the same five-hour window as everything else. In 2026-09 to 2026-11 they were 0.6% of assistant messages, on six days, and most of them already ran around 02:00, so the saving is small today. The idea stands for when evals grow.
 - **Model:** yes, under the budget rule.
 - **Needs:** a queue the `claude plugin eval` runner can read. Burst detection excludes eval sessions by their `/private/tmp` project path and the budget rule counts them, decided 2026-11-08.
 
@@ -325,4 +341,4 @@ The target worker is [mill](https://github.com/steading-ai/mill). mill claims a 
 - **Transcripts from the dev VM.** They are test traffic and would file noise.
 - **Work repositories.** I can't reach them from here.
 - **Closing a task on a model's word.** An agent can find evidence. Only code that checks the evidence closes a task.
-- **Almanac starting agents.** Decided 2026-12-08 in [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md). Almanac files the work, and the worker loop claims it from the backlog. One agent harness, not one per part of the platform.
+- **Almanac starting agents.** Decided 2026-12-08 in [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md). Almanac files the work, and workers claim it from the backlog. One agent harness, not one per part of the platform.
