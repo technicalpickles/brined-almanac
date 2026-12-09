@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Reads the .awaiting-<repo> files the farmhand wrapper writes each --when-idle tick: open
+# almanac reports a worker has commented on. A report the worker held on a taskwarrior task waits
+# on that task, not on Josh, until the task is completed or deleted; then it's his to close. Any
+# report waiting on Josh is a WARNING; the host-state scan files a task once a WARNING has held for
+# 24 hours, so a task means something has waited about a day. A missing or old file is not this
+# check's problem: the wrapper writes it on every clean tick, so farmhand-age already flags
+# ticks that stopped.
+log_dir=${ALMANAC_WORK_LOG_DIR:-$HOME/.local/state/brined-almanac/almanac-work}
+repos=${ALMANAC_WORK_REPOS:-brineworks pickleclaw}
+now=${CHECK_NOW:-$(date +%s)}
+
+waiting=()
+unknown=()
+quiet=()
+perf=()
+
+# join <separator> <item>...
+join() {
+  local sep=$1 out=$2
+  shift 2
+  for item in "$@"; do out+="$sep$item"; done
+  printf '%s' "$out"
+}
+
+for repo in $repos; do
+  file="$log_dir/.awaiting-$repo"
+  if [ ! -f "$file" ]; then
+    quiet+=("$repo not reported yet")
+    continue
+  fi
+  if ! rows=$(jq -r --argjson now "$now" '
+      if (.count | type) == "number" and .count == (.reports | length) then
+        .reports[] | [.number, (([($now - (.latest_comment_at | fromdateiso8601)) / 3600, 0] | max) | floor), (.hold // "")] | @tsv
+      else error("count does not match reports") end
+    ' "$file" 2>/dev/null); then
+    unknown+=("$repo awaiting file unreadable")
+    continue
+  fi
+  items=()
+  held=0
+  task_failed=0
+  while IFS=$'\t' read -r number hours hold; do
+    [ -n "$number" ] || continue
+    if [ -z "$hold" ]; then
+      items+=("#$number ${hours}h")
+      continue
+    fi
+    if ! status=$(task rc.hooks=off rc.verbose=nothing _get "$hold.status" 2>/dev/null); then
+      task_failed=1
+      break
+    fi
+    case $status in
+      pending | waiting | recurring) held=$((held + 1)) ;;
+      completed | deleted) items+=("#$number ${hours}h hold ${hold:0:8} $status") ;;
+      *) items+=("#$number ${hours}h hold ${hold:0:8} not found") ;;
+    esac
+  done <<<"$rows"
+  if [ "$task_failed" -eq 1 ]; then
+    unknown+=("$repo task lookup failed")
+    continue
+  fi
+  count=${#items[@]}
+  perf+=("$repo=$count")
+  held_text=""
+  [ "$held" -eq 0 ] || held_text=", $held held"
+  if [ "$count" -eq 0 ]; then
+    quiet+=("$repo 0 waiting$held_text")
+  else
+    waiting+=("$repo $count waiting ($(join ', ' "${items[@]}"))$held_text")
+  fi
+done
+
+if [ "${#unknown[@]}" -gt 0 ]; then
+  rc=3
+  text="UNKNOWN - $(join '; ' "${unknown[@]}")"
+elif [ "${#waiting[@]}" -gt 0 ]; then
+  rc=1
+  text="WARNING - $(join '; ' "${waiting[@]}")"
+elif [ "${#quiet[@]}" -gt 0 ]; then
+  rc=0
+  text="OK - $(join '; ' "${quiet[@]}")"
+else
+  rc=3
+  text="UNKNOWN - no repos configured"
+fi
+
+line="ALMANAC-AWAITING $text"
+if [ "${#perf[@]}" -gt 0 ]; then
+  line="$line | ${perf[*]}"
+fi
+echo "$line"
+exit "$rc"

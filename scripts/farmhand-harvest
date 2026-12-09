@@ -1,0 +1,402 @@
+#!/usr/bin/env python3
+"""Turn farmhand comments into case record files and open one PR per repo.
+
+  scripts/farmhand-harvest [--dry-run] [--out DIR] --case COMMENT SUMMARY [--case ...]
+
+COMMENT is an issue-comment URL or a path to its `gh api` JSON ({"html_url", "body"}). SUMMARY is the
+.summary.json that scripts/farmhand-run writes next to the run log. The comment ends with a fenced
+`yaml` block whose first line is `# almanac-case` (.claude/skills/farmhand/SKILL.md, "Case
+record"), one block per record. Each file is a block with its `# ...` comments dropped, `worker` taken
+from SUMMARY and the comment's URL added to `comments`, and the comment's text outside the blocks as
+its body.
+
+A record is named <date>-<tool>.md, then <date>-<tool>-<cause>.md, then -2, -3 when the name is taken
+in the repo or the batch. A record whose comment URL and cause already sit in a file in the repo is
+skipped, so a rerun writes only what is new.
+
+--dry-run writes the files under DIR (default: a new temp directory) as they would sit in each repo,
+and prints the PR it would open for each one. It does not look at what the repos already hold.
+Without it, each repo is cloned to a temp directory and the files are committed on the branch
+almanac-cases-<today>. When that branch has an open PR, the commit goes on top of it; when it exists
+without one, the branch is almanac-cases-<today>-2 (or -3, ...) and a PR is opened. A repo that fails
+is reported and the rest still run.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+OWNER = "technicalpickles"
+REPOS = ("brineworks", "pickleclaw")
+CASES_DIR = "docs/almanac/cases"
+
+REQUIRED_KEYS = (
+    "date issues repo fingerprint true_class verdict cause fix_layer fix_note model events "
+    "real_window recurrence close prs tasks comments evidence skill_gaps worker"
+).split()
+VERDICTS = {"fixed", "by-design", "wrong-repo", "real-open", "cannot-tell"}
+
+FENCE = re.compile(r"^```ya?ml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
+TOP_KEY = re.compile(r"^([A-Za-z_][\w-]*):(.*)$")
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class HarvestError(Exception):
+    pass
+
+
+@dataclass
+class Record:
+    repo: str
+    date: str
+    tool: str
+    cause: str
+    url: str
+    text: str
+    path: str = ""
+
+
+def fetch_comment(spec: str) -> dict:
+    path = Path(spec)
+    if path.is_file():
+        return json.loads(path.read_text())
+    m = re.fullmatch(
+        rf"https://github\.com/{OWNER}/([\w.-]+)/(?:issues|pull)/\d+#issuecomment-(\d+)", spec
+    )
+    if not m:
+        raise HarvestError(f"{spec}: not a file or a {OWNER} issue-comment URL")
+    out = subprocess.run(
+        ["gh", "api", f"repos/{OWNER}/{m[1]}/issues/comments/{m[2]}"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    return json.loads(out)
+
+
+def strip_comment(line: str) -> str:
+    """Drop a YAML comment: a '#' at the start or after whitespace, outside a quoted scalar.
+
+    A quote opens a scalar only where a value starts (after whitespace or a flow '[', '{', ','),
+    so the apostrophe in `don't` doesn't.
+    """
+    quote, prev = "", " "
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'" and prev in " \t[{,":
+            quote = ch
+        elif ch == "#" and prev in " \t":
+            return line[:i].rstrip()
+        prev = ch
+    return line.rstrip()
+
+
+def split_comment(body: str) -> tuple[str, list[list[str]]]:
+    """The comment's prose and the lines of each almanac-case block, comments and '---' dropped."""
+    blocks = [
+        m for m in FENCE.finditer(body)
+        if m[1].lstrip().startswith("# almanac-case")
+    ]
+    if not blocks:
+        raise HarvestError("no fenced yaml block starting with '# almanac-case'")
+    prose = body
+    for b in reversed(blocks):
+        prose = prose[: b.start()] + prose[b.end():]
+    prose = re.sub(r"\n{3,}", "\n\n", prose).strip()
+    records = []
+    for b in blocks:
+        lines = [strip_comment(line) for line in b[1].splitlines()]
+        records.append([line for line in lines if line.strip() and line.strip() != "---"])
+    return prose, records
+
+
+def chunk_frontmatter(lines: list[str]) -> list[tuple[str, list[str]]]:
+    chunks: list[tuple[str, list[str]]] = []
+    for line in lines:
+        m = TOP_KEY.match(line)
+        if m:
+            chunks.append((m[1], [line]))
+        elif chunks:
+            chunks[-1][1].append(line)
+        elif line.startswith("- "):
+            raise HarvestError("the block is a yaml list; post one almanac-case block per record")
+        else:
+            raise HarvestError(f"line before the first key: {line!r}")
+    return chunks
+
+
+def scalar(chunk: list[str], key: str | None = None) -> str:
+    if key is None:
+        value = TOP_KEY.match(chunk[0])[2]
+    else:
+        pat = re.compile(rf"^\s+{re.escape(key)}:(.*)$")
+        value = next((m[1] for line in chunk if (m := pat.match(line))), "")
+    return value.strip().strip("\"'")
+
+
+def yaml_scalar(value) -> str:
+    if value is None:
+        return "null"
+    return str(value)
+
+
+def worker_chunk(summary: dict, previous: list[str]) -> list[str]:
+    how = summary.get("how") or scalar(previous, "how") or "claude-p"
+    return [
+        "worker:",
+        f"  how: {how}",
+        f"  model: {yaml_scalar(summary.get('model'))}",
+        f"  tokens: {yaml_scalar(summary.get('tokens'))}",
+        f"  minutes: {yaml_scalar(summary.get('minutes'))}",
+    ]
+
+
+def comments_chunk(previous: list[str], url: str) -> list[str]:
+    inline = scalar(previous)
+    if inline.startswith("["):
+        existing = [u.strip().strip("\"'") for u in inline.strip("[]").split(",") if u.strip()]
+    else:
+        existing = [line.strip()[2:].strip() for line in previous[1:] if line.strip().startswith("- ")]
+    if url not in existing:
+        existing.append(url)
+    return ["comments:"] + [f"- {u}" for u in existing]
+
+
+def build_records(comment: dict, summary: dict) -> list[Record]:
+    url = comment.get("html_url") or ""
+    if not url:
+        raise HarvestError("comment has no html_url")
+    prose, blocks = split_comment(comment.get("body") or "")
+    if not prose:
+        raise HarvestError("no text outside the almanac-case blocks to use as the record body")
+    return [build_record(lines, prose, url, summary) for lines in blocks]
+
+
+def build_record(lines: list[str], prose: str, url: str, summary: dict) -> Record:
+    chunks = chunk_frontmatter(lines)
+    keys = [k for k, _ in chunks]
+    missing = [k for k in REQUIRED_KEYS if k not in keys]
+    if missing:
+        raise HarvestError(f"block is missing keys: {', '.join(missing)}")
+
+    by_key = dict(chunks)
+    repo = scalar(by_key["repo"])
+    date = scalar(by_key["date"])
+    tool = scalar(by_key["fingerprint"], "tool")
+    verdict = scalar(by_key["verdict"])
+    if repo not in REPOS:
+        raise HarvestError(f"repo {repo!r} is not one of {', '.join(REPOS)}")
+    if not DATE.match(date):
+        raise HarvestError(f"date {date!r} is not YYYY-MM-DD")
+    if not tool:
+        raise HarvestError("fingerprint.tool is empty")
+    if verdict not in VERDICTS:
+        raise HarvestError(f"verdict {verdict!r} is not one of {', '.join(sorted(VERDICTS))}")
+
+    out: list[str] = ["---"]
+    for key, chunk in chunks:
+        if key == "worker":
+            chunk = worker_chunk(summary, chunk)
+        elif key == "comments":
+            chunk = comments_chunk(chunk, url)
+        out.extend(chunk)
+    out.append("---")
+    text = "\n".join(out) + "\n\n" + prose + "\n"
+    return Record(repo, date, tool, scalar(by_key["cause"]), url, text)
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+
+
+def names(r: Record):
+    base = f"{r.date}-{slug(r.tool)}"
+    yield base
+    yield f"{base}-{slug(r.cause)}"
+    n = 2
+    while True:
+        yield f"{base}-{slug(r.cause)}-{n}"
+        n += 1
+
+
+def same_case(text: str, r: Record) -> bool:
+    m = re.search(r"^cause:(.*)$", text, re.M)
+    url = re.search(rf"(?<![\w/-]){re.escape(r.url)}(?![\w-])", text)
+    return bool(m and url) and m[1].strip().strip("\"'") == r.cause
+
+
+def place(repo: str, records: list[Record], root: Path | None) -> list[Record]:
+    """Give each record a free path in the repo checked out at root (None: assume an empty repo).
+
+    Returns the records still to write, dropping any whose comment URL and cause already sit in a
+    file there or earlier in this batch.
+    """
+    existing = {}
+    if root is not None and (root / CASES_DIR).is_dir():
+        existing = {f"{CASES_DIR}/{p.name}": p.read_text() for p in (root / CASES_DIR).glob("*.md")}
+    fresh: list[Record] = []
+    for r in records:
+        done = next((p for p, text in existing.items() if same_case(text, r)), None)
+        if done:
+            print(f"{repo}: {r.url} ({r.cause}) is already in {done}, skipping")
+            continue
+        r.path = next(p for name in names(r) if (p := f"{CASES_DIR}/{name}.md") not in existing)
+        existing[r.path] = r.text
+        fresh.append(r)
+    return fresh
+
+
+def pr_text(repo: str, records: list[Record]) -> tuple[str, str]:
+    n = len(records)
+    title = f"Add {n} almanac case record{'s' if n != 1 else ''}"
+    rows = "\n".join(f"- `{r.path}` from {r.url}" for r in records)
+    body = (
+        "Case records for farmhand runs, harvested from the comments they posted. "
+        "An unattended run can't commit to this checkout, so the record lives in the comment "
+        "until someone writes it down.\n\n"
+        f"{rows}\n\n"
+        "Each file is one of the comment's `almanac-case` blocks with `worker` filled from the "
+        "run's `.summary.json` and the comment's URL added to `comments`. The comment's text "
+        "outside the blocks is the body. Opened by `scripts/farmhand-harvest` in brined-almanac.\n"
+    )
+    return title, body
+
+
+def group(records: list[Record]) -> dict[str, list[Record]]:
+    by_repo: dict[str, list[Record]] = {}
+    for r in records:
+        by_repo.setdefault(r.repo, []).append(r)
+    return by_repo
+
+
+def dry_run(by_repo: dict[str, list[Record]], out: Path) -> None:
+    for repo, records in by_repo.items():
+        records = place(repo, records, None)
+        for r in records:
+            target = out / repo / r.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(r.text)
+        title, body = pr_text(repo, records)
+        print(f"would open a PR in {OWNER}/{repo}")
+        print(f"  title: {title}")
+        print(f"  branch: {branch_name()} (or a suffixed one, if it exists without an open PR)")
+        for r in records:
+            print(f"  file: {out / repo / r.path}")
+        print("  body:")
+        print("\n".join(f"    {line}" for line in body.splitlines()))
+        print()
+    print(f"dry run: wrote files under {out}; nothing pushed, no PR opened")
+    print("dry run: files already in the repos were not checked, so a record may still be skipped or renamed")
+
+
+def branch_name() -> str:
+    return "almanac-cases-" + datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def run(cmd: list[str], cwd: Path | None = None) -> str:
+    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def pick_branch(repo: str, clone: Path) -> tuple[str, str]:
+    """The branch to commit on and the URL of its open PR ("" when a PR is still to open).
+
+    Today's branch is reused while its PR is open; one that exists without an open PR (merged,
+    closed, or a push whose PR never opened) is passed over for the next suffix.
+    """
+    base = branch_name()
+    for n in range(1, 100):
+        branch = base if n == 1 else f"{base}-{n}"
+        rc = subprocess.run(["git", "ls-remote", "--exit-code", "--heads", "origin", branch],
+                            cwd=clone, capture_output=True).returncode
+        if rc == 2:
+            return branch, ""
+        if rc != 0:
+            raise HarvestError(f"git ls-remote exited {rc}")
+        url = run(["gh", "pr", "list", "-R", f"{OWNER}/{repo}", "--head", branch, "--state", "open",
+                   "--json", "url", "--jq", ".[0].url // empty"])
+        if url:
+            return branch, url
+    raise HarvestError(f"no free branch name after {base}-99")
+
+
+def publish(repo: str, records: list[Record]) -> None:
+    with tempfile.TemporaryDirectory(prefix=f"farmhand-harvest-{repo}-") as tmp:
+        clone = Path(tmp) / repo
+        run(["gh", "repo", "clone", f"{OWNER}/{repo}", str(clone), "--", "--depth", "1"])
+        branch, pr_url = pick_branch(repo, clone)
+        if pr_url:
+            run(["git", "fetch", "--depth", "1", "origin", f"refs/heads/{branch}"], clone)
+            run(["git", "checkout", "-b", branch, "FETCH_HEAD"], clone)
+        else:
+            run(["git", "checkout", "-b", branch], clone)
+        fresh = place(repo, records, clone)
+        if not fresh:
+            print(f"{repo}: nothing new to write")
+            return
+        for r in fresh:
+            (clone / r.path).parent.mkdir(parents=True, exist_ok=True)
+            (clone / r.path).write_text(r.text)
+            run(["git", "add", r.path], clone)
+        title, body = pr_text(repo, fresh)
+        run(["git", "commit", "-m", title], clone)
+        run(["git", "push", "origin", branch], clone)
+        if pr_url:
+            print(f"{repo}: pushed to {pr_url} ({branch})")
+        else:
+            pr_url = run(["gh", "pr", "create", "-R", f"{OWNER}/{repo}", "--head", branch,
+                          "--title", title, "--body", body])
+            print(f"{repo}: opened {pr_url}")
+        for r in fresh:
+            print(f"  {r.path} from {r.url}")
+
+
+def open_prs(by_repo: dict[str, list[Record]]) -> int:
+    failed = False
+    for repo, records in by_repo.items():
+        try:
+            publish(repo, records)
+        except subprocess.CalledProcessError as e:
+            detail = " ".join((e.stderr or "").split())
+            print(f"farmhand-harvest: {repo}: {' '.join(e.cmd[:3])} failed (exit {e.returncode})"
+                  + (f": {detail}" if detail else ""), file=sys.stderr)
+            failed = True
+        except HarvestError as e:
+            print(f"farmhand-harvest: {repo}: {e}", file=sys.stderr)
+            failed = True
+    return 1 if failed else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--case", nargs=2, action="append", metavar=("COMMENT", "SUMMARY"), required=True)
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--out", type=Path, help="dry-run output directory (default: new temp directory)")
+    args = ap.parse_args()
+
+    records: list[Record] = []
+    failed = False
+    for comment_spec, summary_path in args.case:
+        try:
+            summary = json.loads(Path(summary_path).read_text())
+            records.extend(build_records(fetch_comment(comment_spec), summary))
+        except (HarvestError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as e:
+            print(f"farmhand-harvest: {comment_spec}: {e}", file=sys.stderr)
+            failed = True
+    if failed:
+        return 1
+
+    by_repo = group(records)
+    if args.dry_run:
+        dry_run(by_repo, args.out or Path(tempfile.mkdtemp(prefix="farmhand-harvest-")))
+        return 0
+    return open_prs(by_repo)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

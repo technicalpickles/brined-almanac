@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs scripts/install-almanac-work --systemd --print and checks the rendered units. Portable: it
+# Runs scripts/install-farmhand --systemd --print and checks the rendered units. Portable: it
 # never installs anything, so it needs neither systemd nor launchd.
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -26,7 +26,7 @@ check() {
   fi
 }
 
-"$here/install-almanac-work" --systemd --print >"$TMP/out"
+"$here/install-farmhand" --systemd --print >"$TMP/out"
 
 # Split on "# --- <filename>" header lines into one file per unit.
 mkdir -p "$TMP/units"
@@ -42,23 +42,23 @@ exec_has_no_assignment() { ! sed -n 's/^ExecStart=//p' "$TMP/units/$1" | grep -q
 
 check "renders four units" test "${#units[@]}" -eq 4
 
-check "brineworks timer: even hours" has almanac-work-brineworks.timer 'OnCalendar=*-*-* 00/2:17:00'
-check "brineworks timer: Persistent=false" has almanac-work-brineworks.timer 'Persistent=false'
-check "pickleclaw timer: odd hours" has almanac-work-pickleclaw.timer 'OnCalendar=*-*-* 01/2:17:00'
-check "pickleclaw timer: Persistent=false" has almanac-work-pickleclaw.timer 'Persistent=false'
+check "brineworks timer: even hours" has farmhand-brineworks.timer 'OnCalendar=*-*-* 00/2:17:00'
+check "brineworks timer: Persistent=false" has farmhand-brineworks.timer 'Persistent=false'
+check "pickleclaw timer: odd hours" has farmhand-pickleclaw.timer 'OnCalendar=*-*-* 01/2:17:00'
+check "pickleclaw timer: Persistent=false" has farmhand-pickleclaw.timer 'Persistent=false'
 
 for repo in brineworks pickleclaw; do
-  svc=almanac-work-$repo.service
+  svc=farmhand-$repo.service
   check "$repo service: Type=oneshot" has "$svc" 'Type=oneshot'
-  check "$repo service: TimeoutStartSec=90min" has "$svc" 'TimeoutStartSec=90min'
+  check "$repo service: TimeoutStartSec=55min" has "$svc" 'TimeoutStartSec=55min'
   check "$repo service: WorkingDirectory" has "$svc" "WorkingDirectory=$checkout"
-  check "$repo service: ExecStart" has "$svc" "ExecStart=$checkout/scripts/almanac-work-run --when-idle $repo"
+  check "$repo service: ExecStart" has "$svc" "ExecStart=$checkout/scripts/farmhand-run --when-idle $repo"
   check "$repo service: no StandardOutput" lacks "$svc" '^StandardOutput='
   check "$repo service: no EnvironmentFile" lacks "$svc" '^EnvironmentFile='
   check "$repo service: no Environment" lacks "$svc" '^Environment='
   check "$repo service: no assignment in ExecStart" exec_has_no_assignment "$svc"
-  check "$repo timer: Unit points at the service" has "almanac-work-$repo.timer" "Unit=$svc"
-  check "$repo timer: WantedBy=timers.target" has "almanac-work-$repo.timer" 'WantedBy=timers.target'
+  check "$repo timer: Unit points at the service" has "farmhand-$repo.timer" "Unit=$svc"
+  check "$repo timer: WantedBy=timers.target" has "farmhand-$repo.timer" 'WantedBy=timers.target'
 done
 
 if command -v systemd-analyze >/dev/null 2>&1; then

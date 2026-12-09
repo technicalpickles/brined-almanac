@@ -4,6 +4,41 @@ Questions about [vision.md](vision.md) and [workflows.md](workflows.md) that nee
 
 Open as of 2026-11-08, from the [work pattern review](reviews/2026-11-08-work-pattern-review.md). Two questions from that review, how to treat eval sessions and where repository attribution comes from, were answered the same evening from the transcripts and are recorded in [workflows.md](workflows.md) under session-friction and eval-queue.
 
+## Do bugsink-issues' GitHub issues stay after the move to skift?
+
+Open as of 2026-12-08, from [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md). bugsink-issues files a GitHub issue on pickleclaw or brineworks for each unaddressed Bugsink issue, and closing that GitHub issue resolves or mutes the Bugsink issue. Those issues were both the alert and farmhand's queue. Once skift is the backlog, a node does both jobs.
+
+- **Move them to skift.** One queue for workers, and farmhand stops reading two systems. Resolve-on-close then watches node completion instead of issue close.
+- **Keep them on GitHub.** An issue sits next to the code, a pull request closes it with `Fixes #n`, and someone else could see it. Nobody else reads them today.
+
+Leaning towards skift, because the worker is the only reader and two queues is the plumbing ADR 0003 exists to remove. Decide before the router change in the roadmap's "Next: skift is the backlog".
+
+## Does upstream's Renovate repair fit "almanac files, workers claim"?
+
+Current call, made 2026-12-08: repair stays an almanac workflow step, and deployed-upkeep runs `almanacs/renovate` as it is. A repair agent reads CI logs after package code ran, which is the most hostile input in the system, and no worker meets the [untrusted-input clause](workflows.md#the-worker-contract) yet. Revisit when a worker does, or when the repair evaluation below gives a reason to. The rest of this entry is how we got there.
+
+Upstream's `almanacs/renovate` repairs broken Renovate pull requests by starting agents in a sandbox from inside almanac. That is the per-component agent harness the 2026-12-08 conversation warned against. deployed-upkeep can run it unchanged, or a workflow here can file one node per broken Renovate pull request for a worker to repair. The case for keeping it inside: almanac tracks attacker-writable text by type all the way to the agent, and skift only quotes it, so a worker gets plain text. Moving repair out means carrying that protection across the tracker boundary. The Go rewrite keeps the same agent model, so this call holds for both.
+
+What the record says, read on 2026-12-08. Repair inside the workflow was a deliberate v0 choice: the PRD puts "integration with an external tracker or worker" out of scope, and the roadmap's M4 says repair moves to a separate worker "if that proves to be the better home, which depends on what M0's evaluation shows about the sandbox and harness". That evaluation barely ran: almanac's coverage doc records one kept repair session, which was correct, and five lost to a harness fault and never rerun. So the move is waiting on data nobody has collected. The guarantees the in-workflow placement buys are deliberate too (principles 3, 5, 6 and 7, R-20 to R-23, ADR 1). mill and skift were created on 2026-09-20, seven weeks before almanac, and almanac's docs never mention mill. Whether two agent harnesses in Steading was a choice, or almanac shipping standalone first, the record doesn't say. Rerunning the repair evaluation is the next step either way.
+
+Things to ask Ivy, because the record can't answer them. None of them blocks the call above:
+
+- Was mill considered as the place repair runs when almanac was designed?
+- Did the Go rewrite decide again where repair lives, or carry the Rust shape forward?
+- How does she see repair-inside-almanac against the callback-hell worry from the 2026-12-08 conversation?
+
+## Is comment-only enough for farmhand on untrusted input?
+
+Open as of 2026-12-08. farmhand reads Bugsink reports that quote transcript text, in a session with network and a GitHub token, which the [worker contract](workflows.md#the-worker-contract) says it shouldn't. It only comments, so the worst an injected instruction can do is shape a comment on a private repository or a read through `scripts/almanac-gh`, and the allowlist keeps it to reads of two repositories. Options: accept that until it pushes code; add a reading step with no network and no credentials that passes on only what it found; or stop it claiming `untrusted-input` nodes once skift labels them. Decide before it pushes code from one of these reports.
+
+## Where would the budget rule live in mill?
+
+Open as of 2026-12-08, and only if mill fills the worker slot ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)). The budget rule is part of the [worker contract](workflows.md#the-worker-contract), and mill has no rule for holding off while I'm using my own usage window. It backs off when the model provider refuses a request, and its roadmap plans per-run and per-day cost caps that park a run with a gate. The budget rule is a different check: before claiming, is anyone working, and am I in a burst. Options are a check mill runs before each claim, configured per worker, or a gate the worker can't pass while the rule says no. The first keeps the claim loop simple and matches how `scripts/budget-check` works today. Settle it in mill, with Ivy, before mill takes work here.
+
+## Where would mill run for this work?
+
+Open as of 2026-12-08, and only if mill fills the worker slot. mill runs today on Steading's `core` host, with a sandbox that needs host roles homestead provides (a storage volume, a machine service, egress rules). farmhand runs on the almanac-runner VM on the Mac. The choices are picklelab, which already runs skift for this backlog, or the runner VM. Either needs the roles mill's sandbox expects, or a lighter sandbox mode for a personal host.
+
 ## What signals say a repository is in use, not just in development?
 
 Dormant stays declared (see [workflows.md](workflows.md) "Repository tiers"). Computing it later needs usage signals per repository. What is observable from the Mac today, checked 2026-11-08:

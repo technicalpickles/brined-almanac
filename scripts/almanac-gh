@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The only gh calls an unattended almanac-work run may make. A glob allow rule can't hold "GET
+# The only gh calls an unattended farmhand run may make. A glob allow rule can't hold "GET
 # only, these two repos, a body file from .scratch/, no jq that reads the environment" (stacked
 # short flags, a second -R, an issue URL, --body-file pointing at a secret, --jq '$ENV.GH_TOKEN'),
 # so the settings deny raw `gh api`, `gh issue`, `gh pr` and `gh search` and allow this script

@@ -1,6 +1,6 @@
 # Runbook: the almanac-runner VM
 
-almanac-work runs unattended in an OrbStack VM on the Mac, as its own Linux user, with its own
+farmhand runs unattended in an OrbStack VM on the Mac, as its own Linux user, with its own
 credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowers/specs/2026-12-06-almanac-runner-vm-design.md).
 
 ## What runs where
@@ -8,13 +8,15 @@ credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowe
 | Piece | Where | What it does |
 |---|---|---|
 | `almanac-runner` | OrbStack VM on the Mac, Ubuntu, isolated | Hosts the job. User `runner` lingers, so its timers run with nobody logged in. The VM sees no Mac files except three mounted directories (below). |
-| `almanac-work-<repo>.timer` | systemd user units for `runner` | brineworks at minute 17 of even hours, pickleclaw at minute 17 of odd hours. Each starts `scripts/almanac-work-run --when-idle <repo>`. |
+| `farmhand-<repo>.timer` | systemd user units for `runner` | brineworks at minute 17 of even hours, pickleclaw at minute 17 of odd hours. Each starts `scripts/farmhand-run --when-idle <repo>`. |
 | `~runner/brined-almanac` | VM | A public HTTPS clone of `main`. Every tick fast-forwards it before running. |
 | `~runner/.config/almanac-runner/env` | VM | Written by the bootstrap. Points the wrapper at the Mac's transcripts, state and log directory through the OrbStack mount. |
+| `runner/mise.toml` | this repository; `~runner/.config/mise/config.toml` links to it | Pins `gh`, installed by mise rather than apt, whose `gh` lags GitHub's API. The tick's pull brings a bump, and the next `gh` call installs it. The env file sets `MISE_IGNORED_CONFIG_PATHS` so the checkout's dev `mise.toml` doesn't load. |
 | `~runner/.config/almanac-runner/op-token` | VM, mode 600 | The 1Password service account token. Placed once, by hand. |
-| 1Password vault `almanac-runner` | 1Password | `github-pat` and `claude-setup-token`, field `credential`. Nothing else. |
-| Run logs and `.last-ok-<repo>` | the Mac's almanac-work log directory, written through the mount | Same place the LaunchAgents logged to. |
-| `checks/almanac-work-age` | the Mac's host-state collector | Turns a stale `.last-ok-<repo>` into a taskwarrior task. |
+| 1Password vault `almanac-runner` | 1Password | `github-app` (fields `client-id` and `private-key.pem`, see "GitHub App"), and `github-pat` and `claude-setup-token`, field `credential`. Nothing else. |
+| Run logs and `.last-ok-<repo>` | the Mac's farmhand log directory, written through the mount | Same place the LaunchAgents logged to. |
+| `checks/farmhand-age` | the Mac's host-state collector | Turns a stale `.last-ok-<repo>` into a taskwarrior task. |
+| `.awaiting-<repo>` and `checks/almanac-awaiting` | log directory; the Mac's host-state collector | Lists worked reports still open, and turns a day of them waiting into a taskwarrior task. |
 
 `scripts/runner-vm-bootstrap` builds the VM and `scripts/runner-vm-bootstrap --verify` checks it.
 Both run on the Mac and are safe to re-run.
@@ -22,7 +24,7 @@ Both run on the Mac and are safe to re-run.
 The VM is created with OrbStack's `--isolated`, so it can't read or write the Mac's home. It mounts,
 at the same paths as on the Mac, only what the job needs: `~/.claude/projects` (the budget rule
 reads transcript times), the prod puller's `transcripts` directory under the brined-almanac state
-directory (for `tool-calls.py`), and the almanac-work log directory (run logs and markers). Mounts
+directory (for `tool-calls.py`), and the farmhand log directory (run logs and markers). Mounts
 are fixed when the VM is created. To change them, `orb delete almanac-runner` and run the bootstrap
 again, then redo one-time step 5.
 
@@ -75,6 +77,26 @@ gets a terminal, and make sure the OrbStack app is running, since `orb` talks to
 7. Tell the agent session "credentials done". It runs a dry run, enables the timers, and retires
    the LaunchAgents (the plan's `cutover` step).
 
+## Moving to the farmhand units
+
+The worker was called almanac-work until 2026-12-08. A runner built before then has
+`almanac-work-<repo>` timers, which start `scripts/almanac-work-run`. That path is now a shim that
+hands off to `scripts/farmhand-run`, so the old timers keep working until this runs once, from a
+shell in the VM as `runner`:
+
+```bash
+cd ~/brined-almanac && scripts/install-farmhand --systemd
+```
+
+It installs the `farmhand-<repo>` timers and disables and removes the `almanac-work-<repo>` ones,
+so the two never both tick. Running it again changes nothing. Then delete the shim in a pull
+request.
+
+Some names stayed on purpose. The `ALMANAC_WORK_*` environment variables and the log directory
+`~/.local/state/brined-almanac/almanac-work/` are set when the VM is built, and the log directory
+is a mount fixed at creation, so renaming them means rebuilding the VM. The `# almanac-case`
+marker stays because comments already posted carry it. The VM is still `almanac-runner`.
+
 ## Rotating the GitHub token
 
 From a phone:
@@ -85,40 +107,149 @@ From a phone:
 
 The next tick reads it. Nothing in the VM changes.
 
+## GitHub App
+
+A GitHub App replaces the PAT. Each tick mints an installation token that expires within the hour
+and reaches only the one repo that tick works, and the bot authors what the runner posts, so
+GitHub notifies you about it. While the `almanac-runner` vault has an item named `github-app`, the
+tick uses the App; without it, the tick reads `github-pat` as before. If minting fails the tick
+fails, with no fallback to the PAT, so a broken App shows up at once instead of when the PAT
+lapses too. The tick log says which one it used: `github: app token for <repo>` or
+`github: PAT (no github-app item)`.
+
+The App's settings are only on the web. Everything here works from a phone; request the desktop
+site if the mobile layout hides a setting.
+
+### One-time steps
+
+1. **Create the App.** github.com, Settings, Developer settings, GitHub Apps, New GitHub App.
+   - Name: something globally unique, like `technicalpickles-almanac`. Homepage URL: this repository.
+   - Webhook: uncheck Active.
+   - Repository permissions: Issues read and write, Contents read-only, Pull requests read-only.
+     Metadata read-only is set for you. Nothing else, and never Workflows.
+   - Where can it be installed: Only on this account.
+   - Create it.
+2. **Generate a private key.** On the App's page, Private keys, Generate a private key. The browser
+   downloads a `.pem` file.
+3. **Store it.** In 1Password, in the `almanac-runner` vault, create an item named `github-app`.
+   Add a text field `client-id` with the Client ID from the App's page. Attach the `.pem` file,
+   named `private-key.pem`. Then delete the downloaded file from the phone. If attaching a file
+   is fiddly in the phone app, do this step at the Mac.
+4. **Install it.** On the App's page, Install App, technicalpickles, Only select repositories:
+   `brineworks` and `pickleclaw`.
+5. **Watch issues.** On each of `brineworks` and `pickleclaw`, Watch, Custom, Issues. Issues the
+   runner creates are authored by the bot, so you aren't subscribed to them as their author.
+6. Tell the agent session "app done".
+
+The `github-app` item is live as soon as it exists, so the next tick uses it. Do the cutover check
+below before leaving the PAT behind.
+
+### Cutover and rollback
+
+Cutover:
+
+1. Land the minter and the wrapper change (`scripts/github-app-token`, `load_runner_credentials`),
+   and update the VM's checkout. The 55-minute tick timeout lands with them: installation tokens
+   last an hour, so a run must not outlive one. Re-run `scripts/install-farmhand` for the
+   timeout, and `scripts/runner-vm-bootstrap` for `openssl`.
+2. Do the one-time steps.
+3. Run one tick by hand on the VM and read its log:
+
+   ```bash
+   systemctl --user start farmhand-brineworks.service
+   ```
+
+   Confirm the tick log says `github: app token for brineworks`, and that a comment the run
+   posted shows the bot as its author.
+4. Two things to confirm in that tick, because the docs don't say: that the preflight's
+   `gh auth status` passes with an installation token (if not, the preflight needs a different
+   check, such as `scripts/almanac-gh get <repo> ''`), and that `scripts/almanac-gh search-code`
+   works with one (if not, the skill falls back to `get` on known paths).
+5. Leave the PAT in place for a week of clean ticks.
+6. Revoke the PAT on GitHub, delete `github-pat` from the vault, and remove the PAT branch from
+   `load_github_credential` in `scripts/farmhand-run`.
+
+Rollback, before step 6: rename or delete the `github-app` item in 1Password. The next tick
+doesn't find it and reads `github-pat`. From a phone, no deploy. After step 6 there's no PAT to
+fall back to, so rollback means making a new one from one-time step 2.
+
+### Rotating the App key
+
+1. On the App's page, generate a new private key. GitHub keeps the old one working until it's
+   deleted.
+2. In 1Password, replace the attachment on `github-app` with the new `.pem`.
+3. After the next tick succeeds, delete the old key on the App's page.
+
+Rotate yearly, with the Claude token, and right away if the vault or the VM is ever in doubt.
+Deleting a key on GitHub cuts off every token minted from it within the hour.
+
+### When minting fails
+
+The tick log names the step: the vault read, the installation lookup, or the token request. A 401
+can mean the VM's clock is off (the JWT is backdated a minute, which covers normal drift, not a VM
+that slept). Check `date` on the VM. A 403 or 404 on the token request usually means the App isn't
+installed on that repo or a permission change is waiting for you to accept it in the installation
+settings.
+
 ## The yearly Claude token
 
 `claude setup-token` tokens last a year. Before the date noted in the `claude-setup-token` item,
 repeat one-time step 4 and overwrite the item's `credential` field. If it lapses first,
-`almanac-work-age` goes CRITICAL within 12 hours (see below).
+`farmhand-age` goes CRITICAL within 12 hours (see below).
 
 ## Pausing
 
 Stop one repository's timer:
 
 ```bash
-orb -m almanac-runner -u runner systemctl --user disable --now almanac-work-brineworks.timer
+orb -m almanac-runner -u runner systemctl --user disable --now farmhand-brineworks.timer
 ```
 
 Start it again:
 
 ```bash
-orb -m almanac-runner -u runner systemctl --user enable --now almanac-work-brineworks.timer
+orb -m almanac-runner -u runner systemctl --user enable --now farmhand-brineworks.timer
 ```
 
-Use `almanac-work-pickleclaw.timer` for the other one. A paused repo stops writing its marker, so
-`almanac-work-age` will flag it after 6 hours. That's expected.
+Use `farmhand-pickleclaw.timer` for the other one. A paused repo stops writing its marker, so
+`farmhand-age` will flag it after 6 hours. That's expected.
 
 To stop everything at once, stop the VM: `orb stop almanac-runner`.
 
+## Tuning the budget rule
+
+A tick runs only when no Claude Code transcript on the Mac has been written for the idle minutes
+of the window it falls in. The windows live in `budget.toml` at the repository root; its comments
+describe the format.
+
+To change them, edit `budget.toml` on main, from GitHub's web editor on a phone or through a PR.
+The VM pulls main before every tick, so the change applies at the next one. If the file doesn't
+parse, ticks fail with "budget.toml is invalid" and `farmhand-age` flags them; CI runs
+`scripts/budget-check --check` on it too.
+
+Each `--when-idle` tick appends its decision to `ticks.jsonl` in the log directory: the time, the
+repo, run or skip, which window applied, and how many minutes the Mac had been idle. Read it before
+changing a number:
+
+```bash
+jq -r '[.at, .target, .decision, .window, .idle_minutes] | @tsv' ~/.local/state/brined-almanac/almanac-work/ticks.jsonl | tail -30
+```
+
 ## Reading a run
 
-Each case writes `<time>-<repo>.jsonl`, `.err` and `.summary.json` to the almanac-work log
+Each case writes `<time>-<repo>.jsonl`, `.err` and `.summary.json` to the farmhand log
 directory on the Mac (`~/.local/state/brined-almanac/almanac-work/`), as the LaunchAgents did.
 
 The wrapper's own lines (skips, failures, the summary line) go to the journal in the VM:
 
 ```bash
-orb -m almanac-runner -u runner journalctl --user -u almanac-work-brineworks.service -n 50
+orb -m almanac-runner -u runner journalctl --user -u farmhand-brineworks.service -n 50
+```
+
+Which worked reports are waiting on a decision, as of the last tick (see below):
+
+```bash
+jq -r '.reports[] | [.number, .latest_comment_at, .hold // "-", .url] | @tsv' ~/.local/state/brined-almanac/almanac-work/.awaiting-*
 ```
 
 When the next ticks are due:
@@ -127,9 +258,9 @@ When the next ticks are due:
 orb -m almanac-runner -u runner systemctl --user list-timers
 ```
 
-## When almanac-work-age goes CRITICAL
+## When farmhand-age goes CRITICAL
 
-`almanac-work-age` reads `.last-ok-<repo>` in the log directory. The wrapper writes it at the end
+`farmhand-age` reads `.last-ok-<repo>` in the log directory. The wrapper writes it at the end
 of every tick that finished cleanly, skips included. WARNING means no clean tick for 6 hours
 (three missed ticks), CRITICAL means 12 hours, and "has no ok tick recorded" means it has never
 written one.
@@ -140,9 +271,56 @@ Look at the journal for that repo (above). The usual causes:
 |---|---|---|
 | `op could not read op://almanac-runner/...` | The service account token was revoked or the network is down | Replace `op-token` (one-time step 5) |
 | `gh is not authenticated` | The GitHub token expired or lost access | Rotate it (above) |
-| `claude CLI is not logged in`, or the summary line shows an error | The Claude token expired | Make a new one (one-time step 4) |
-| `checkout at ... could not fast-forward` | The VM's clone has local changes, most likely from a run editing tracked files | `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch -q && git reset --hard origin/main'` |
+| `claude CLI is not logged in`, or the summary line starts `error (` with `Not logged in` | The Claude token expired | Make a new one (one-time step 4) |
+| `claude-setup-token/credential has whitespace or stray characters` | The token picked up a line break when it was copied from a wrapped terminal | Edit the 1Password item and remove the whitespace |
+| `could not fetch ... from origin twice, a network or transport failure` | GitHub or the network was unreachable for both tries, 30 seconds apart. One of these is noise; the next tick tries again | Nothing, unless it repeats. Then check the VM's network: `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch'` |
+| `checkout at ... could not fast-forward` | The fetch worked but the VM's clone has diverged from `main`, most likely from a run editing tracked files | `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch -q && git reset --hard origin/main'` |
 | Nothing new in the journal | The VM is stopped, or the timers are disabled | `orb start almanac-runner`, then `scripts/runner-vm-bootstrap --verify` and `list-timers` |
 
 A Mac that slept pauses the VM too; the collector's wake grace covers that, so a short sleep
 doesn't page.
+
+## When almanac-awaiting warns
+
+A worker run ends with a comment on the report, posted with the runner's token. That's Josh's
+token, so GitHub doesn't notify him, and a worked report can sit open waiting on his decision with
+nothing pointing at it. `almanac-awaiting` is what points at it.
+
+Every `--when-idle` tick lists the repo's open almanac reports, budget skips included, and writes
+`.awaiting-<repo>` in the log directory: the worked ones (at least one comment), each with its
+number, URL, the time of its latest comment, and its hold, oldest first. The hold is the task in the
+report's `<n>: hold until <task uuid>` line under `close:` in the latest `# almanac-case` block a
+worker posted, or null. A failed write fails the tick, so `farmhand-age` catches it.
+
+The check, which runs on the Mac where taskwarrior is, sorts each report:
+
+| Report | Counts as |
+|---|---|
+| No hold | waiting on Josh |
+| Hold task pending or waiting | held: the next move is the task's, so no alert |
+| Hold task completed or deleted | waiting on Josh, to close it now the fix landed |
+| Hold task not in taskwarrior | waiting on Josh, since the hold can't be checked |
+
+It goes WARNING whenever any report is waiting on Josh, and names the repo, the count, and each
+issue with the hours since its latest comment:
+
+```text
+ALMANAC-AWAITING WARNING - brineworks 1 waiting (#180 20h hold 9ede4a4b completed), 2 held; pickleclaw 2 waiting (#92 528h, #126 9h)
+```
+
+The host-state scan files a task once a WARNING has held for 24 hours, so the task shows up about a
+day after something started waiting. The task captures the line from when it was filed; read the
+file (above) for the current list. Nothing closes the task when the check goes back to OK, so close
+it once the reports are decided.
+
+A missing `.awaiting-<repo>` reads as "not reported yet", and an old one still counts its waits up
+to now. Neither is a new alert, because the wrapper writes the file on every clean tick, and ticks
+that stopped are `farmhand-age`'s job. A file that doesn't parse, or a `task` call that fails,
+is UNKNOWN.
+
+To clear it, decide each waiting report: close it, or hold it on a task. Commenting `close:` with
+`<n>: hold until <task uuid>` inside a fenced block whose first line is `# almanac-case` holds it
+the same way a worker does. A plain comment changes nothing, because any open report with a comment
+counts as worked, and the wrapper can't tell a worker's comment from Josh's (both post with his
+token). While the check stays WARNING the scan files no new task, so a report worked in the
+meantime shows up in the line without filing anything until the check has been OK once.
