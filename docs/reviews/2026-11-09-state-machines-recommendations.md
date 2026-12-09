@@ -2,7 +2,7 @@
 
 What to do about the implicit state machines found in [the framework audit](2026-11-09-state-machines-almanac.md) and [the app audit](2026-11-09-state-machines-brined.md). Read those for the evidence. This doc only decides.
 
-Changes to ivy/almanac go through proposals, so that half is written as issues to propose, in the order they should be proposed. The brined-almanac half is work this repo can do now.
+The steading-ai/almanac half is written as issues, in the order to open them, because those changes reshape almanac's shared design, which Josh and Ivy settle together. The brined-almanac half is work this repo can do now.
 
 ## The decision
 
@@ -92,7 +92,7 @@ if c.count < class_named(key.class).threshold {
 
 A stored cluster with a lifecycle (filed, recurring, resolved) is what vision.md's close and update ideas will need. Build it when the [Resolve effect proposal](https://github.com/ivy/almanac/issues/6) lands, not before. Until then, the issue really is a snapshot.
 
-## ivy/almanac: proposals, in order
+## steading-ai/almanac: proposals, in order
 
 Each is one issue. Visibility comes first, because it can't break anything and every later change gets checked through it. Each proposal brings its own conformance cases (rule 4), so there's no separate "fix the fakes" issue.
 
@@ -117,7 +117,7 @@ Each is one issue. Visibility comes first, because it can't break anything and e
 - **Transitions get logged:** emit one `tracing` event per transition, each with a diag code: `run.started`, `run.failed`, `effect.gave_up`, `chain.stopped`, `budget.tripped`, `delivery.dropped`.
 - **The consumer logs what it drops:** it stops discarding the `ingest()` and `settle()` results (`consumer.rs:256,281`), and it logs skipped unparseable bodies.
 - **The "running" line names the mode.**
-- **Unknown `ALMANAC_MODE` values:** this is the one behaviour change in the proposal. `live`, `dry-run` and unset are accepted, and anything else is a principle 9 error. Propose it as its own opt-in item so Ivy can say no to it separately.
+- **Unknown `ALMANAC_MODE` values:** this is the one behaviour change in the proposal. `live`, `dry-run` and unset are accepted, and anything else is a principle 9 error. Propose it as its own opt-in item so it can be decided on its own.
 - **`--format json` outcomes** become structured, not `Debug` strings.
 - **For brined:** this is what makes sealed and abandoned clusters visible without a bespoke app feature.
 
@@ -139,7 +139,7 @@ Each is one issue. Visibility comes first, because it can't break anything and e
   - A requeued run carries the previous run id, so its `run_log` recordings are reused and the model isn't paid twice (principle 7).
   - `release` checks `rows_affected`.
 - **Compatibility:** the migration only adds columns, and existing `finished` rows backfill as `ran`.
-- **Two daemons:** an owner column on running runs is the fix, but only if Ivy wants more than one daemon supported. Ask in the issue, and don't build it unasked.
+- **Two daemons:** an owner column on running runs is the fix, but only if almanac should support more than one daemon. Settle that in the issue before building it.
 - **Tests:**
   - a DB cut mid-run, where today's outage test only cuts it while idle;
   - a poison payload that stops after N interrupts;
@@ -148,7 +148,7 @@ Each is one issue. Visibility comes first, because it can't break anything and e
 ### 4. `ledger-counts-outcomes`
 
 - **Proposal:**
-  - Write `Push` and `Ask` traces when the outbox applies the effect, not when the run ends. Or count applied outbox entries directly. Ivy should pick whichever fits the store.
+  - Write `Push` and `Ask` traces when the outbox applies the effect, not when the run ends. Or count applied outbox entries directly. Pick whichever fits the store.
   - Type the trace kind. A unit variant's `Debug` output already equals its serde name, so the stored values don't change.
 - **Compatibility:** a refused push stops costing an attempt, and an ask that failed delivery stops suppressing the next one.
 - **Test:** a push refused five times leaves `attempts.used == 0`.
@@ -193,7 +193,7 @@ stateDiagram-v2
     Mergeable --> [*]
 ```
 
-Split it across several issues if Ivy prefers: attempts and ask dedupe first (they need 4), then trust precedence, then patience and the visible phase.
+Split it across several issues if that reads better: attempts and ask dedupe first (they need 4), then trust precedence, then patience and the visible phase.
 
 ### 6. `sandbox-owned-from-create`
 
@@ -226,4 +226,4 @@ Split it across several issues if Ivy prefers: attempts and ask dedupe first (th
   - grace expiry.
   `pr-phase`'s TLA+ model is the cheapest repro for the trust race.
 - **Scope.** The GitHub client's 401 handling, foreign-host pagination, and the redelivery sweep's missing cap are real gaps, but they are single-function fixes, not state machines. Each can be its own small issue whenever it's convenient.
-- **Pruning.** `seen`, `ledger`, `runs` and `run_log` grow forever. That's a retention decision for Ivy, not a lifecycle bug.
+- **Pruning.** `seen`, `ledger`, `runs` and `run_log` grow forever. That's a retention decision for the store's design, not a lifecycle bug.

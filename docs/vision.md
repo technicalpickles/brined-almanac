@@ -1,6 +1,6 @@
 # Vision
 
-brined-almanac keeps my projects moving between bursts of attention. It is a set of almanacs built on [ivy/almanac](https://github.com/steading-ai/almanac). Each one watches something I care about, reports what changed, and spends model time only when I'm not using it.
+brined-almanac keeps my projects moving between bursts of attention. It is a set of almanacs built on [steading-ai/almanac](https://github.com/steading-ai/almanac). Each one watches something I care about, reports what changed, and spends model time only when I'm not using it.
 
 ## The problem
 
