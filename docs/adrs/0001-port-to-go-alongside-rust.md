@@ -2,7 +2,13 @@
 
 ## Status
 
-Proposed for the `go-port` branch. The Rust implementation stays in the tree and in service until the operator decides on a cutover.
+Accepted as exploration, 2026-12-08. Rust stays in service, and there is no cutover date.
+
+The cutover question came due when skift became the backlog ([ADR 0003](0003-almanac-files-work-workers-claim-it.md)), because the skift tracker would otherwise be wired twice. Rust wins for now on the record, not on taste. The skift tracker exists only in upstream's Rust `main` ([steading-ai/almanac#42](https://github.com/steading-ai/almanac/pull/42), [#43](https://github.com/steading-ai/almanac/pull/43)). Upstream's `go-rewrite` has `Resolve` (`engine/resolve.go`) but no skift tracker, has no pull request, and on 2026-12-08 was 116 commits ahead of `main` and 10 behind. Cutting over now means porting the skift tracker to Go upstream first, and it moves the one service everything else waits on onto an engine whose surface is still moving.
+
+So the skift tracker and the router change land in Rust only, and the Go side records them as a gap in [porting-plan.md](../porting-plan.md). The port keeps going as exploration: `compare`, read-only, its own ports and database (ADR 0002).
+
+Revisit when upstream merges `go-rewrite` into `main` or gives it a skift tracker, whichever comes first. At that point the gap is a port of one tracker, not a design question.
 
 ## Context
 

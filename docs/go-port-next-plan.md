@@ -22,7 +22,7 @@ Then one tail step after the lanes land: `ivy-feedback-draft`, which turns the I
 Not lanes:
 
 - **Resolve.** It lives only in open upstream PRs. The port carries it when Rust does. Nothing to do.
-- **Cutover decision.** Full cutover or exploration is Josh's call. It is the one question that gates whether `listeners-and-db` implementation is worth finishing, so that lane stops at the design and reports.
+- **Cutover decision.** Decided 2026-12-08: exploration, and Rust stays in service ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md) has why and when to revisit). `listeners-and-db` stops at the design.
 
 ## Rules for every lane
 
