@@ -15,7 +15,7 @@ Leaning towards skift, because the worker is the only reader and two queues is t
 
 ## Does upstream's Renovate repair fit "almanac files, workers claim"?
 
-Open as of 2026-12-08, a question for Ivy. Upstream's `almanacs/renovate` repairs broken Renovate pull requests by starting agents in a sandbox from inside almanac. That is the per-component agent harness the 2026-12-08 conversation warned against. deployed-upkeep can run it unchanged, or a workflow here can file one node per broken Renovate pull request for the worker loop to repair. Ask whether upstream means to keep repair inside almanac or move it behind skift, before deployed-upkeep picks one.
+Open as of 2026-12-08, a design question for Josh and Ivy to settle in steading-ai/almanac. Upstream's `almanacs/renovate` repairs broken Renovate pull requests by starting agents in a sandbox from inside almanac. That is the per-component agent harness the 2026-12-08 conversation warned against. deployed-upkeep can run it unchanged, or a workflow here can file one node per broken Renovate pull request for the worker loop to repair. The case for keeping it inside: almanac tracks attacker-writable text by type all the way to the agent, and skift only quotes it, so a worker gets plain text. Moving repair out means carrying that protection across the tracker boundary. Settle it there, ideally before the Go rewrite fixes how agents are declared, and before deployed-upkeep picks one.
 
 ## What signals say a repository is in use, not just in development?
 

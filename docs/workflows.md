@@ -297,7 +297,7 @@ The worker loop is not an almanac workflow. Almanac never starts it and never ca
 - **Why:** on 2026-11-07 only dotfiles and dotfiles-devcontainer had Renovate, and most deployed-tier repositories had no update bot at all. The gap is that update pull requests never open.
 - **Steps:**
   1. Turn on Renovate for deployed-tier repositories, including Docker base images and digests. On the WordPress droplet's repository, that would have flagged the end-of-life base images before the eMudhra advisory did.
-  2. Repair the Renovate pull requests that break. Upstream's `almanacs/renovate` does this by starting agents in a sandbox from inside almanac, which is the shape [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md) moves away from. The alternative is a workflow that files one node per broken Renovate pull request, pointing at it, for the worker loop to repair. Which one is an [open question](open-questions.md) for Ivy.
+  2. Repair the Renovate pull requests that break. Upstream's `almanacs/renovate` does this by starting agents in a sandbox from inside almanac, which is the shape [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md) moves away from. The alternative is a workflow that files one node per broken Renovate pull request, pointing at it, for the worker loop to repair. Which one is an [open question](open-questions.md) to settle in almanac itself.
   3. Either way, repairs are model work, so they run only under the budget rule. Upstream caps each session by tokens, turns, and dollars, but not by the five-hour window.
 - **Model:** none in almanac if the worker loop repairs; upstream's if `almanacs/renovate` runs unchanged.
 
