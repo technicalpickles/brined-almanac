@@ -4,15 +4,6 @@ Questions about [vision.md](vision.md) and [workflows.md](workflows.md) that nee
 
 Open as of 2026-11-08, from the [work pattern review](reviews/2026-11-08-work-pattern-review.md). Two questions from that review, how to treat eval sessions and where repository attribution comes from, were answered the same evening from the transcripts and are recorded in [workflows.md](workflows.md) under session-friction and eval-queue.
 
-## Do bugsink-issues' GitHub issues stay after the move to skift?
-
-Open as of 2026-12-08, from [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md). bugsink-issues files a GitHub issue on pickleclaw or brineworks for each unaddressed Bugsink issue, and closing that GitHub issue resolves or mutes the Bugsink issue. Those issues were both the alert and farmhand's queue. Once skift is the backlog, a node does both jobs.
-
-- **Move them to skift.** One queue for workers, and farmhand stops reading two systems. Resolve-on-close then watches node completion instead of issue close.
-- **Keep them on GitHub.** An issue sits next to the code, a pull request closes it with `Fixes #n`, and someone else could see it. Nobody else reads them today.
-
-Leaning towards skift, because the worker is the only reader and two queues is the plumbing ADR 0003 exists to remove. Decide before the router change in the roadmap's "Next: skift is the backlog".
-
 ## Does upstream's Renovate repair fit "almanac files, workers claim"?
 
 Current call, made 2026-12-08: repair stays an almanac workflow step, and deployed-upkeep runs `almanacs/renovate` as it is. A repair agent reads CI logs after package code ran, which is the most hostile input in the system, and no worker meets the [untrusted-input clause](workflows.md#the-worker-contract) yet. Revisit when a worker does, or when the repair evaluation below gives a reason to. The rest of this entry is how we got there.

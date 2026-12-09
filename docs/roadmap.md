@@ -52,14 +52,14 @@ Still open: the worker closes an issue as completed only after a few reviewed co
 Almanac files work, and workers claim it, both through one backlog ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md), decided 2026-12-08). Everything from M2 on reads or writes that backlog, so this comes before M2.
 
 - Done 2026-12-08: the almanac pin moved to upstream `main` at `786756f`, which carries `Resolve` ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33)) and the skift tracker ([#42](https://github.com/steading-ai/almanac/pull/42), [#43](https://github.com/steading-ai/almanac/pull/43)), in [#38](https://github.com/technicalpickles/brined-almanac/pull/38), which also has host-state close its own tasks on recovery. Deployed the same day
-- skift running on picklelab, where the importer and almanac can both reach it
+- Done 2026-12-08: skift running on picklelab ([picklehome#255](https://github.com/technicalpickles/picklehome/pull/255)), bootstrapped with the `technicalpickles` organization and my principal bound to the Mac's tailnet node. The Mac's CLI reaches it ([dotfiles#157](https://github.com/technicalpickles/dotfiles/pull/157)). Unchecked: that the compose stack's containers reach it as the Mac's node
 - The router sends `task:` targets to the skift tracker instead of taskwarrior
 - The skift tracker labels a node `untrusted-input` when its body quotes `Untrusted` text, so a worker can refuse it at claim time (a change in steading-ai/almanac's skift tracker)
 - The taskwarrior import, [dotfiles#152](https://github.com/technicalpickles/dotfiles/pull/152), applied once. Tasks almanac filed keep their keys as `almanac-key:` labels, so the first scan after the import files nothing new
 - farmhand claims from skift's ready set with a lease, and its hold lines, `.awaiting-<repo>` markers and `checks/almanac-awaiting` go away
 - The farmhand skill reads nodes instead of `gh issue list` and `task export`
-- Decide whether bugsink-issues keeps filing GitHub issues ([open questions](open-questions.md))
-- The skift tracker lands on whichever implementation is in service. The Go port mirrors the Rust trackers in `wiring/trackers.go`, and wiring skift into both is double work, so the Go cutover decision ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md)) comes first or the Go side records skift as a gap
+- Decided 2026-12-08: bugsink-issues files skift nodes too, and resolve-on-close watches node completion ([workflows.md](workflows.md) "bugsink-issues" has the switch order)
+- Decided 2026-12-08: the skift tracker lands in Rust only, which stays in service, and the Go port records it as a gap ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md))
 
 **Done when** a scan files to skift, a rerun files nothing new, a worker tick claims a ready node and releases it with its result written on the node, and no workflow or worker reads taskwarrior.
 
