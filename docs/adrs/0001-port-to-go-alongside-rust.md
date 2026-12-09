@@ -8,7 +8,7 @@ The cutover question came due when skift became the backlog ([ADR 0003](0003-alm
 
 So the skift tracker and the router change land in Rust only, and the Go side records them as a gap in [porting-plan.md](../porting-plan.md). The port keeps going as exploration: `compare`, read-only, its own ports and database (ADR 0002).
 
-Revisit when upstream merges `go-rewrite` into `main` or gives it a skift tracker, whichever comes first. At that point the gap is a port of one tracker, not a design question.
+Revisit when upstream merges `go-rewrite` into `main`, if it does. Until then brined stays on Rust. At that point the gap is a port of one tracker, not a design question.
 
 ## Context
 
