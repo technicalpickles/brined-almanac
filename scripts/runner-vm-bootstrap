@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the almanac-runner OrbStack VM that runs almanac-work on systemd timers with its own
+# Builds the almanac-runner OrbStack VM that runs farmhand on systemd timers with its own
 # credentials (docs/superpowers/specs/2026-12-06-almanac-runner-vm-design.md). Run it on the Mac.
 #   scripts/runner-vm-bootstrap            create what's missing, change nothing that's already right
 #   scripts/runner-vm-bootstrap --verify   print one line per check, exit 1 on any FAIL

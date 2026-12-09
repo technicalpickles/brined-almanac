@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Turn almanac-work comments into case record files and open one PR per repo.
+"""Turn farmhand comments into case record files and open one PR per repo.
 
-  scripts/almanac-harvest [--dry-run] [--out DIR] --case COMMENT SUMMARY [--case ...]
+  scripts/farmhand-harvest [--dry-run] [--out DIR] --case COMMENT SUMMARY [--case ...]
 
 COMMENT is an issue-comment URL or a path to its `gh api` JSON ({"html_url", "body"}). SUMMARY is the
-.summary.json that scripts/almanac-work-run writes next to the run log. The comment ends with a fenced
-`yaml` block whose first line is `# almanac-case` (.claude/skills/almanac-work/SKILL.md, "Case
+.summary.json that scripts/farmhand-run writes next to the run log. The comment ends with a fenced
+`yaml` block whose first line is `# almanac-case` (.claude/skills/farmhand/SKILL.md, "Case
 record"), one block per record. Each file is a block with its `# ...` comments dropped, `worker` taken
 from SUMMARY and the comment's URL added to `comments`, and the comment's text outside the blocks as
 its body.
@@ -257,13 +257,13 @@ def pr_text(repo: str, records: list[Record]) -> tuple[str, str]:
     title = f"Add {n} almanac case record{'s' if n != 1 else ''}"
     rows = "\n".join(f"- `{r.path}` from {r.url}" for r in records)
     body = (
-        "Case records for almanac-work runs, harvested from the comments they posted. "
+        "Case records for farmhand runs, harvested from the comments they posted. "
         "An unattended run can't commit to this checkout, so the record lives in the comment "
         "until someone writes it down.\n\n"
         f"{rows}\n\n"
         "Each file is one of the comment's `almanac-case` blocks with `worker` filled from the "
         "run's `.summary.json` and the comment's URL added to `comments`. The comment's text "
-        "outside the blocks is the body. Opened by `scripts/almanac-harvest` in brined-almanac.\n"
+        "outside the blocks is the body. Opened by `scripts/farmhand-harvest` in brined-almanac.\n"
     )
     return title, body
 
@@ -326,7 +326,7 @@ def pick_branch(repo: str, clone: Path) -> tuple[str, str]:
 
 
 def publish(repo: str, records: list[Record]) -> None:
-    with tempfile.TemporaryDirectory(prefix=f"almanac-harvest-{repo}-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"farmhand-harvest-{repo}-") as tmp:
         clone = Path(tmp) / repo
         run(["gh", "repo", "clone", f"{OWNER}/{repo}", str(clone), "--", "--depth", "1"])
         branch, pr_url = pick_branch(repo, clone)
@@ -363,11 +363,11 @@ def open_prs(by_repo: dict[str, list[Record]]) -> int:
             publish(repo, records)
         except subprocess.CalledProcessError as e:
             detail = " ".join((e.stderr or "").split())
-            print(f"almanac-harvest: {repo}: {' '.join(e.cmd[:3])} failed (exit {e.returncode})"
+            print(f"farmhand-harvest: {repo}: {' '.join(e.cmd[:3])} failed (exit {e.returncode})"
                   + (f": {detail}" if detail else ""), file=sys.stderr)
             failed = True
         except HarvestError as e:
-            print(f"almanac-harvest: {repo}: {e}", file=sys.stderr)
+            print(f"farmhand-harvest: {repo}: {e}", file=sys.stderr)
             failed = True
     return 1 if failed else 0
 
@@ -386,14 +386,14 @@ def main() -> int:
             summary = json.loads(Path(summary_path).read_text())
             records.extend(build_records(fetch_comment(comment_spec), summary))
         except (HarvestError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as e:
-            print(f"almanac-harvest: {comment_spec}: {e}", file=sys.stderr)
+            print(f"farmhand-harvest: {comment_spec}: {e}", file=sys.stderr)
             failed = True
     if failed:
         return 1
 
     by_repo = group(records)
     if args.dry_run:
-        dry_run(by_repo, args.out or Path(tempfile.mkdtemp(prefix="almanac-harvest-")))
+        dry_run(by_repo, args.out or Path(tempfile.mkdtemp(prefix="farmhand-harvest-")))
         return 0
     return open_prs(by_repo)
 

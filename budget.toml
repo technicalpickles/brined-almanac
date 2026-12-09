@@ -1,6 +1,6 @@
 # The budget rule's idle windows (docs/vision.md, "The budget rule").
 #
-# A scheduled almanac-work tick runs only when no Claude Code transcript has been written for
+# A scheduled farmhand tick runs only when no Claude Code transcript has been written for
 # `idle_minutes`, where the window is the first one below that contains the current local time.
 # The runner VM pulls main before every tick, so a change merged here applies at the next tick.
 # scripts/budget-check --check validates this file; an invalid file fails the tick, it doesn't

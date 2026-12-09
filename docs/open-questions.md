@@ -6,9 +6,9 @@ Open as of 2026-11-08, from the [work pattern review](reviews/2026-11-08-work-pa
 
 ## Do bugsink-issues' GitHub issues stay after the move to skift?
 
-Open as of 2026-12-08, from [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md). bugsink-issues files a GitHub issue on pickleclaw or brineworks for each unaddressed Bugsink issue, and closing that GitHub issue resolves or mutes the Bugsink issue. Those issues were both the alert and almanac-work's queue. Once skift is the backlog, a node does both jobs.
+Open as of 2026-12-08, from [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md). bugsink-issues files a GitHub issue on pickleclaw or brineworks for each unaddressed Bugsink issue, and closing that GitHub issue resolves or mutes the Bugsink issue. Those issues were both the alert and farmhand's queue. Once skift is the backlog, a node does both jobs.
 
-- **Move them to skift.** One queue for workers, and almanac-work stops reading two systems. Resolve-on-close then watches node completion instead of issue close.
+- **Move them to skift.** One queue for workers, and farmhand stops reading two systems. Resolve-on-close then watches node completion instead of issue close.
 - **Keep them on GitHub.** An issue sits next to the code, a pull request closes it with `Fixes #n`, and someone else could see it. Nobody else reads them today.
 
 Leaning towards skift, because the worker is the only reader and two queues is the plumbing ADR 0003 exists to remove. Decide before the router change in the roadmap's "Next: skift is the backlog".
@@ -19,9 +19,9 @@ Open as of 2026-12-08, a design question for Josh and Ivy to settle in steading-
 
 What the record says, read on 2026-12-08. Repair inside the workflow was a deliberate v0 choice: the PRD puts "integration with an external tracker or worker" out of scope, and the roadmap's M4 says repair moves to a separate worker "if that proves to be the better home, which depends on what M0's evaluation shows about the sandbox and harness". That evaluation barely ran: almanac's coverage doc records one kept repair session, which was correct, and five lost to a harness fault and never rerun. So the move is waiting on data nobody has collected. The guarantees the in-workflow placement buys are deliberate too (principles 3, 5, 6 and 7, R-20 to R-23, ADR 1). mill and skift were created on 2026-09-20, seven weeks before almanac, and almanac's docs never mention mill. Whether two agent harnesses in Steading was a choice, or almanac shipping standalone first, the record doesn't say. The repair evaluation is the thing to run before deciding.
 
-## Is comment-only enough for almanac-work on untrusted input?
+## Is comment-only enough for farmhand on untrusted input?
 
-Open as of 2026-12-08. almanac-work reads Bugsink reports that quote transcript text, in a session with network and a GitHub token, which the [worker contract](workflows.md#the-worker-contract) says it shouldn't. It only comments, so the worst an injected instruction can do is shape a comment on a private repository or a read through `scripts/almanac-gh`, and the allowlist keeps it to reads of two repositories. Options: accept that until it pushes code; add a reading step with no network and no credentials that passes on only what it found; or stop it claiming `untrusted-input` nodes once skift labels them. Decide before it pushes code from one of these reports.
+Open as of 2026-12-08. farmhand reads Bugsink reports that quote transcript text, in a session with network and a GitHub token, which the [worker contract](workflows.md#the-worker-contract) says it shouldn't. It only comments, so the worst an injected instruction can do is shape a comment on a private repository or a read through `scripts/almanac-gh`, and the allowlist keeps it to reads of two repositories. Options: accept that until it pushes code; add a reading step with no network and no credentials that passes on only what it found; or stop it claiming `untrusted-input` nodes once skift labels them. Decide before it pushes code from one of these reports.
 
 ## Where would the budget rule live in mill?
 
@@ -29,7 +29,7 @@ Open as of 2026-12-08, and only if mill fills the worker slot ([ADR 0003](adrs/0
 
 ## Where would mill run for this work?
 
-Open as of 2026-12-08, and only if mill fills the worker slot. mill runs today on Steading's `core` host, with a sandbox that needs host roles homestead provides (a storage volume, a machine service, egress rules). almanac-work runs on the almanac-runner VM on the Mac. The choices are picklelab, which already runs skift for this backlog, or the runner VM. Either needs the roles mill's sandbox expects, or a lighter sandbox mode for a personal host.
+Open as of 2026-12-08, and only if mill fills the worker slot. mill runs today on Steading's `core` host, with a sandbox that needs host roles homestead provides (a storage volume, a machine service, egress rules). farmhand runs on the almanac-runner VM on the Mac. The choices are picklelab, which already runs skift for this backlog, or the runner VM. Either needs the roles mill's sandbox expects, or a lighter sandbox mode for a personal host.
 
 ## What signals say a repository is in use, not just in development?
 

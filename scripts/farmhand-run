@@ -1,0 +1,233 @@
+#!/usr/bin/env bash
+# Run one unattended farmhand case.
+#   scripts/farmhand-run [--when-idle] <repo | issue url | task uuid> [extra args...]
+# --when-idle applies the budget rule (docs/vision.md) and skips a repo with nothing unworked; the
+# LaunchAgent passes it. Refuses to start when the run would silently degrade (see preflight).
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+runner_env="${ALMANAC_RUNNER_ENV:-$HOME/.config/almanac-runner/env}"
+required_plugins=(pstack)
+target=""
+args=("$@")
+
+# The LaunchAgent appends every run to one log, so each line carries its time.
+say() { printf '%s farmhand-run: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+fail() { say "$*" >&2; exit 1; }
+skip() { say "skip: $*"; mark_ok; exit 0; }
+
+# GitHub App mode is on while the almanac-runner vault holds an item titled github-app: the tick
+# gets a one-hour token narrowed to the repo it works (docs/superpowers/specs/
+# 2026-12-07-almanac-github-app-design.md). Without the item the long-lived PAT is read as before.
+# Once the App is on there is no PAT fallback, because one would hide a broken App until the PAT
+# lapsed too. Rolling back is renaming the item in 1Password.
+load_github_credential() {
+  local items repo
+  items=$(op item list --vault almanac-runner --format json 2>/dev/null) \
+    || fail "could not list the almanac-runner vault"
+  if jq -e 'any(.[]; .title == "github-app")' <<<"$items" >/dev/null; then
+    if [[ $target =~ ^https://github\.com/technicalpickles/([A-Za-z0-9._-]+)/(issues|pull)/[0-9]+/?$ ]]; then
+      repo=${BASH_REMATCH[1]}
+    elif [[ $target =~ ^[A-Za-z0-9._-]+$ && ! $target =~ ^[0-9a-f-]{36}$ ]]; then
+      repo=$target
+    else
+      fail "GitHub App mode needs a repo or issue URL target to narrow the token, not '$target'"
+    fi
+    GH_TOKEN=$("$repo_root/scripts/github-app-token" "$repo") \
+      || fail "could not mint a GitHub App token for $repo; not falling back to the PAT"
+    say "github: app token for $repo"
+  else
+    GH_TOKEN=$(op read op://almanac-runner/github-pat/credential 2>/dev/null) \
+      || fail "op could not read op://almanac-runner/github-pat/credential"
+    say "github: PAT (no github-app item)"
+  fi
+}
+
+# Runner mode (the Linux VM): credentials come from 1Password, not the login keychain. Values are
+# exported for child processes and never printed.
+load_runner_credentials() {
+  local token_file="${OP_TOKEN_FILE:-}"
+  [[ -n $token_file && -r $token_file ]] || fail "OP_TOKEN_FILE is unset or unreadable; the runner cannot reach 1Password"
+  OP_SERVICE_ACCOUNT_TOKEN="$(<"$token_file")"
+  export OP_SERVICE_ACCOUNT_TOKEN
+  load_github_credential
+  CLAUDE_CODE_OAUTH_TOKEN="$(op read op://almanac-runner/claude-setup-token/credential 2>/dev/null)" \
+    || fail "op could not read op://almanac-runner/claude-setup-token/credential"
+  # A token copied out of a wrapped terminal picks up a line break, and claude auth status still
+  # reports it logged in; only the run's first API call would 401.
+  [[ $CLAUDE_CODE_OAUTH_TOKEN =~ ^[A-Za-z0-9_-]+$ ]] \
+    || fail "op://almanac-runner/claude-setup-token/credential has whitespace or stray characters; copy it again from claude setup-token"
+  export GH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+  # claude -p must not inherit vault access, nor learn where the token file is.
+  unset OP_SERVICE_ACCOUNT_TOKEN OP_TOKEN_FILE
+}
+
+# Runner mode only: never run against stale code. Bash has already parsed this file by the time
+# the pull lands, so when it brings new commits the tick starts over, once, on the new copy.
+update_checkout() {
+  [[ -z ${ALMANAC_WORK_RUN_UPDATED:-} ]] || return 0
+  local before err
+  before=$(git -C "$repo_root" rev-parse HEAD)
+  # Fetch and merge apart, so a network blip (seen 2026-12-07: gnutls_handshake() failed) gets one
+  # retry and its own message, and only a real divergence says the clone could not fast-forward.
+  if ! err=$(git -C "$repo_root" fetch --quiet 2>&1); then
+    say "fetch failed, retrying once: ${err##*$'\n'}"
+    sleep "${ALMANAC_FETCH_RETRY_SECS:-30}"
+    err=$(git -C "$repo_root" fetch --quiet 2>&1) \
+      || fail "could not fetch $repo_root from origin twice, a network or transport failure, not a diverged clone: ${err##*$'\n'}"
+  fi
+  git -C "$repo_root" merge --ff-only --quiet '@{u}' || fail "checkout at $repo_root could not fast-forward"
+  [[ $(git -C "$repo_root" rev-parse HEAD) != "$before" ]] || return 0
+  export ALMANAC_WORK_RUN_UPDATED=1
+  exec "$repo_root/scripts/farmhand-run" "${args[@]}"
+}
+
+# The marker the Mac health check reads: epoch seconds of the last tick that ended cleanly, skips
+# included. Only a repo argument writes one, not an issue URL or a task uuid.
+mark_ok() {
+  [[ $target != */* && ! $target =~ ^[0-9a-f-]{36}$ ]] || return 0
+  mkdir -p "$log_dir"
+  date +%s >"$log_dir/.last-ok-$target.tmp"
+  mv "$log_dir/.last-ok-$target.tmp" "$log_dir/.last-ok-$target"
+}
+
+preflight() {
+  gh auth status >/dev/null 2>&1 || fail "gh is not authenticated"
+  local login_hint="run: claude auth login"
+  ((runner)) && login_hint="check the 1Password item claude-setup-token in the almanac-runner vault"
+  claude auth status --json | jq -e '.loggedIn' >/dev/null \
+    || fail "claude CLI is not logged in; $login_hint"
+
+  local plugins
+  plugins="$(claude plugin list --json)"
+  for p in "${required_plugins[@]}"; do
+    jq -e --arg p "$p" 'any(.[]; (.id | startswith($p + "@")) and .enabled)' <<<"$plugins" >/dev/null \
+      || fail "plugin '$p' is not installed and enabled; farmhand depends on it"
+  done
+
+  jq -e --arg d "$repo_root" '.projects[$d].hasTrustDialogAccepted == true' "$HOME/.claude.json" >/dev/null \
+    || fail "$repo_root is not trusted, so .claude/settings.json allow rules would be ignored; open claude there once and accept the trust prompt"
+}
+
+# Runner mode only: the repo's settings plus .claude/runner-settings.json, which denies the file
+# commands and reads that matter only where the run holds tokens. Arrays concatenate, so both
+# files' allows and denies apply. Kept next to the run log as a record of the rules it ran under.
+runner_settings() {
+  jq -s '
+    def merge($a; $b):
+      if ($a | type) == "object" and ($b | type) == "object" then
+        reduce (($a + $b) | keys_unsorted[]) as $k ({};
+          .[$k] = if ($a | has($k)) and ($b | has($k)) then merge($a[$k]; $b[$k])
+                  elif ($a | has($k)) then $a[$k] else $b[$k] end)
+      elif ($a | type) == "array" and ($b | type) == "array" then $a + $b
+      else $b end;
+    merge(.[0]; .[1])
+  ' "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json" >"$1" \
+    || fail "could not merge .claude/runner-settings.json into .claude/settings.json"
+  printf '%s' "$1"
+}
+
+# docs/vision.md "The budget rule". The idle windows live in budget.toml, read after the pull so a
+# change merged to main applies at the next tick. Every decision is appended to ticks.jsonl for
+# tuning those numbers. An invalid budget.toml fails the tick instead of guessing.
+budget_allows() {
+  local decision
+  decision=$("$repo_root/scripts/budget-check" --config "$repo_root/budget.toml" --transcripts "$transcripts") \
+    || fail "budget.toml is invalid (scripts/budget-check --check); not running on numbers nobody chose"
+  mkdir -p "$log_dir"
+  jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg target "$target" \
+    '{at: $at, target: $target} + .' <<<"$decision" >>"$log_dir/ticks.jsonl"
+  [[ $(jq -r .decision <<<"$decision") == run ]] || skip "$(jq -r .reason <<<"$decision")"
+}
+
+# Almanac files the issue and only a worker or Josh comments on it, so an open report with no
+# comments is unworked, and one with comments is worked and waiting on Josh's decision. Held reports
+# stay open; without the unworked filter every scheduled run would re-work them. A regression files
+# a new issue, so it shows up here as unworked. Listed before the budget check so the awaiting file
+# stays fresh on busy days too.
+list_reports() {
+  reports=$(gh issue list -R "technicalpickles/$1" --label almanac --state open --limit 200 --json number,url,comments) \
+    || fail "gh could not list almanac reports in $1; the known cause on a locked Mac is Automic Vault waiting for an approval nobody can give"
+  write_awaiting "$1"
+}
+
+# .awaiting-<repo>, read by checks/almanac-awaiting on the Mac: the worked reports still open,
+# with when each was last commented on, and the task a worker held it on, if any: the
+# `<n>: hold until <task uuid>` line in the latest almanac-case block. The VM has no taskwarrior,
+# so the check decides whether that task is still open. A failed write fails the tick, so
+# farmhand-age sees it.
+write_awaiting() {
+  local file="$log_dir/.awaiting-$1"
+  { mkdir -p "$log_dir" \
+      && jq -c --arg repo "$1" --argjson checked_at "$(date +%s)" '
+        [.[] | select(.comments | length > 0)
+         | .number as $n
+         | {number, url, latest_comment_at: (.comments | map(.createdAt) | max),
+            hold: ((try ([.comments | sort_by(.createdAt)[] | .body | select(test("# almanac-case"))] | last
+                         | capture("(?m)^[ \\t]*\($n):[ \\t]*hold until (?<task>[0-9a-f]{8}(?:-[0-9a-f-]{27})?)(?![0-9a-f-])").task)
+                    catch null) // null)}]
+        | sort_by(.latest_comment_at)
+        | {repo: $repo, checked_at: $checked_at, count: length, reports: .}
+      ' <<<"$reports" >"$file.tmp" \
+      && mv "$file.tmp" "$file"; } || fail "could not write $file"
+}
+
+skip_if_nothing_unworked() {
+  local n
+  n=$(jq '[.[] | select(.comments | length == 0)] | length' <<<"$reports")
+  ((n > 0)) || skip "no unworked almanac reports in $1"
+}
+
+when_idle=0
+if [[ ${1:-} == --when-idle ]]; then when_idle=1; shift; fi
+[[ $# -ge 1 && $1 != -* ]] || fail "usage: farmhand-run [--when-idle] <repo | issue url | task uuid> [extra args...]"
+
+target=$1
+
+runner=0
+if [[ -f $runner_env ]]; then
+  runner=1
+  set -a
+  # shellcheck source=/dev/null
+  source "$runner_env"
+  set +a
+fi
+log_dir="${ALMANAC_WORK_LOG_DIR:-$HOME/.local/state/brined-almanac/almanac-work}"
+transcripts="${ALMANAC_BUDGET_TRANSCRIPTS:-$HOME/.claude/projects}"
+
+((runner)) && update_checkout
+((runner)) && load_runner_credentials
+preflight
+if ((when_idle)); then
+  [[ $1 == */* ]] || list_reports "$1"
+  budget_allows
+  [[ $1 == */* ]] || skip_if_nothing_unworked "$1"
+fi
+
+mkdir -p "$log_dir"
+slug="$(printf '%s' "$1" | sed -E 's#https://github.com/technicalpickles/##; s#[^A-Za-z0-9]+#-#g')"
+log="$log_dir/$(date -u +%Y%m%dT%H%M%SZ)-$slug"
+
+cd "$repo_root"
+settings=.claude/settings.json
+((runner)) && settings=$(runner_settings "$log.settings.json")
+started=$(date +%s)
+claude -p "/farmhand $* (unattended: started by scripts/farmhand-run, run log $log.jsonl)" \
+  --permission-mode acceptEdits --settings "$settings" --max-turns 60 \
+  --output-format stream-json --verbose >"$log.jsonl" 2>"$log.err" || true
+
+jq -s --argjson secs "$(($(date +%s) - started))" '
+  (map(select(.type == "system" and .subtype == "init")) | first | .model) as $model
+  | map(select(.type == "result")) | last
+  | {how: "claude-p", model: $model, turns: .num_turns, cost_usd: .total_cost_usd,
+     tokens: ((.usage.input_tokens // 0) + (.usage.output_tokens // 0)
+              + (.usage.cache_read_input_tokens // 0) + (.usage.cache_creation_input_tokens // 0)),
+     minutes: (($secs / 60) | floor), subtype, is_error, denials: (.permission_denials | length)}
+' "$log.jsonl" >"$log.summary.json"
+
+say "$(jq -r '"\(if .is_error == false then .subtype else "error (\(.subtype))" end) turns=\(.turns) cost=$\(.cost_usd) minutes=\(.minutes) denials=\(.denials)"' "$log.summary.json")"
+jq -r 'select(.type=="result") | .result' "$log.jsonl"
+# A run with no result line, or an error result (expired token), is not a clean tick: no marker,
+# and a failed exit so the unit shows as failed.
+jq -e '.is_error == false' "$log.summary.json" >/dev/null || exit 1
+mark_ok

@@ -42,7 +42,7 @@ This came out of M1 and isn't one of its bullets. tool-failures kept filing a du
 - Brent's failed tool calls ship to Bugsink as one event each ([#16](https://github.com/technicalpickles/brined-almanac/pull/16)), and a `cutover` verb resolved in Bugsink what GitHub had already closed ([#17](https://github.com/technicalpickles/brined-almanac/pull/17))
 - bugsink-issues, which files a GitHub issue for each unaddressed Bugsink issue ([#18](https://github.com/technicalpickles/brined-almanac/pull/18)) and dates it by event time, falling back to ingest time when retention has evicted the events ([#24](https://github.com/technicalpickles/brined-almanac/pull/24)). It replaced tool-failures
 - Closing an almanac issue resolves or mutes its Bugsink issue ([#19](https://github.com/technicalpickles/brined-almanac/pull/19), [#20](https://github.com/technicalpickles/brined-almanac/pull/20)). Muted counts as addressed
-- The almanac-work worker ranks reports by the last real tool error ([#22](https://github.com/technicalpickles/brined-almanac/pull/22)) and may comment with proof but not close ([#21](https://github.com/technicalpickles/brined-almanac/pull/21))
+- The farmhand worker ranks reports by the last real tool error ([#22](https://github.com/technicalpickles/brined-almanac/pull/22)) and may comment with proof but not close ([#21](https://github.com/technicalpickles/brined-almanac/pull/21))
 - Deploy and cutover take the 1Password token from Automic Vault, so a deploy works with the Mac locked ([#23](https://github.com/technicalpickles/brined-almanac/pull/23), [#25](https://github.com/technicalpickles/brined-almanac/pull/25))
 
 Still open: the worker closes an issue as completed only after a few reviewed comment-only runs, and brineworks-server's own exceptions are in Bugsink but don't file issues yet.
@@ -56,8 +56,8 @@ Almanac files work, and workers claim it, both through one backlog ([ADR 0003](a
 - The router sends `task:` targets to the skift tracker instead of taskwarrior
 - The skift tracker labels a node `untrusted-input` when its body quotes `Untrusted` text, so a worker can refuse it at claim time (a change in steading-ai/almanac's skift tracker)
 - The taskwarrior import, [dotfiles#152](https://github.com/technicalpickles/dotfiles/pull/152), applied once. Tasks almanac filed keep their keys as `almanac-key:` labels, so the first scan after the import files nothing new
-- almanac-work claims from skift's ready set with a lease, and its hold lines, `.awaiting-<repo>` markers and `checks/almanac-awaiting` go away
-- The almanac-work skill reads nodes instead of `gh issue list` and `task export`
+- farmhand claims from skift's ready set with a lease, and its hold lines, `.awaiting-<repo>` markers and `checks/almanac-awaiting` go away
+- The farmhand skill reads nodes instead of `gh issue list` and `task export`
 - Decide whether bugsink-issues keeps filing GitHub issues ([open questions](open-questions.md))
 - The skift tracker lands on whichever implementation is in service. The Go port mirrors the Rust trackers in `wiring/trackers.go`, and wiring skift into both is double work, so the Go cutover decision ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md)) comes first or the Go side records skift as a gap
 
@@ -96,11 +96,11 @@ Work a burst left unfinished keeps going on capacity I'm not using. Almanac's pa
 
 Already in place:
 
-- The runner: almanac-work on the isolated almanac-runner VM, one systemd timer per fair-game repository ([the design](superpowers/specs/2026-12-06-almanac-runner-vm-design.md), [#69](https://github.com/technicalpickles/brined-almanac/pull/69))
+- The runner: farmhand on the isolated almanac-runner VM, one systemd timer per fair-game repository ([the design](superpowers/specs/2026-12-06-almanac-runner-vm-design.md), [#69](https://github.com/technicalpickles/brined-almanac/pull/69))
 - The budget rule's idle windows in `budget.toml`, applied by `scripts/budget-check` with each decision logged to `ticks.jsonl` ([#70](https://github.com/technicalpickles/brined-almanac/pull/70))
 - A GitHub App, minting a one-hour token narrowed to the repository each tick works ([#72](https://github.com/technicalpickles/brined-almanac/pull/72), [#75](https://github.com/technicalpickles/brined-almanac/pull/75)). It is installed on fair-game repositories, and later on maintained-tier repositories for M5
 
-Still to build, in the worker contract and almanac-work:
+Still to build, in the worker contract and farmhand:
 
 - The rest of the budget rule: the about-to-expire exception, from a probe that reads `unifiedWindows.five_hour` from a headless `claude -p` run, and the likely-free and likely-mine prior from the 2026-11-08 histogram
 - Burst detection by repository, with the repository taken from each message's `cwd`, then tool-call paths, rather than the transcript's project field, and eval-harness sessions excluded by their `/private/tmp` project path, so a burst in one repository stops only that repository's worker
@@ -111,7 +111,7 @@ If mill fills the slot too, which isn't scheduled:
 
 - The budget rule in mill, the one clause of the contract it misses. It already backs off when the provider refuses a request and plans per-run and per-day cost caps, but has nothing that holds off while I'm in a burst
 - mill running somewhere I control, picklelab or the runner VM, with the host roles its sandbox needs
-- The almanac-work skill as a mill workflow: the skill as a skill step, its "cannot tell" and "needs a decision" endings as gates, its case record as the run's result. The same skill keeps running as almanac-work, so either worker can take a case
+- The farmhand skill as a mill workflow: the skill as a skill step, its "cannot tell" and "needs a decision" endings as gates, its case record as the run's result. The same skill keeps running as farmhand, so either worker can take a case
 
 Still to build, in almanac:
 

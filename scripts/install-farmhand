@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs one LaunchAgent per target repo that runs scripts/almanac-work-run --when-idle every two
+# Installs one LaunchAgent per target repo that runs scripts/farmhand-run --when-idle every two
 # hours, brineworks on even hours and pickleclaw on odd ones. The wrapper's budget rule and
 # unworked-report check decide whether a tick spends anything. --systemd installs a systemd user
 # service and timer per repo instead, for a Linux VM. --print renders what would be installed to
@@ -15,13 +15,13 @@ for arg in "$@"; do
     --print) print_only=1 ;;
     --systemd) systemd=1 ;;
     -h | --help)
-      echo "Usage: scripts/install-almanac-work [--systemd] [--print]"
+      echo "Usage: scripts/install-farmhand [--systemd] [--print]"
       echo "  --systemd  install systemd user timers (Linux) instead of LaunchAgents"
       echo "  --print    render what would be installed to stdout and change nothing"
       exit 0
       ;;
     *)
-      echo "install-almanac-work: unknown argument $arg" >&2
+      echo "install-farmhand: unknown argument $arg" >&2
       exit 2
       ;;
   esac
@@ -39,7 +39,7 @@ if ((systemd)); then
   # command and % starts a specifier.
   case $checkout in
     *[[:space:]%]*)
-      echo "install-almanac-work: refusing a checkout path with whitespace or %: $checkout" >&2
+      echo "install-farmhand: refusing a checkout path with whitespace or %: $checkout" >&2
       exit 1
       ;;
   esac
@@ -47,14 +47,14 @@ else
   for value in "$checkout" "$HOME"; do
     case $value in
       *[\&\<\>\"\']*)
-        echo "install-almanac-work: refusing a path with XML metacharacters: $value" >&2
+        echo "install-farmhand: refusing a path with XML metacharacters: $value" >&2
         exit 1
         ;;
     esac
   done
 fi
-((print_only)) || [[ -x $checkout/scripts/almanac-work-run ]] || {
-  echo "install-almanac-work: $checkout/scripts/almanac-work-run does not exist; merge it to main first" >&2
+((print_only)) || [[ -x $checkout/scripts/farmhand-run ]] || {
+  echo "install-farmhand: $checkout/scripts/farmhand-run does not exist; merge it to main first" >&2
   exit 1
 }
 
@@ -66,10 +66,10 @@ render() {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.technicalpickles.brined-almanac.almanac-work.$repo</string>
+  <string>com.technicalpickles.brined-almanac.farmhand.$repo</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$checkout/scripts/almanac-work-run</string>
+    <string>$checkout/scripts/farmhand-run</string>
     <string>--when-idle</string>
     <string>$repo</string>
   </array>
@@ -103,25 +103,25 @@ EOF
 render_systemd() {
   local repo=$1 first_hour=$2
   cat <<EOF
-# --- almanac-work-$repo.service
+# --- farmhand-$repo.service
 [Unit]
-Description=Almanac work tick for $repo
+Description=Farmhand tick for $repo
 
 [Service]
 Type=oneshot
 WorkingDirectory=$checkout
-ExecStart=$checkout/scripts/almanac-work-run --when-idle $repo
+ExecStart=$checkout/scripts/farmhand-run --when-idle $repo
 # A oneshot has no start timeout by default, so a hung claude -p would block every later tick.
 # GitHub App installation tokens last an hour, so a run must not outlive one.
 TimeoutStartSec=55min
-# --- almanac-work-$repo.timer
+# --- farmhand-$repo.timer
 [Unit]
-Description=Almanac work ticks for $repo, every two hours
+Description=Farmhand ticks for $repo, every two hours
 
 [Timer]
 OnCalendar=*-*-* $(printf '%02d' "$first_hour")/2:17:00
 Persistent=false
-Unit=almanac-work-$repo.service
+Unit=farmhand-$repo.service
 
 [Install]
 WantedBy=timers.target
@@ -140,10 +140,18 @@ install_systemd() {
     mv "$name" "$unit_dir/"
   done
   rmdir "$stage"
+  # Units from before the 2026-12-08 rename ran as almanac-work-<repo>. Retire them so the old and
+  # new timers never both tick. A rerun finds none and does nothing.
+  for repo in "${repos[@]}"; do
+    [[ -e $unit_dir/almanac-work-$repo.timer ]] || continue
+    systemctl --user disable --now "almanac-work-$repo.timer" || true
+    rm -f "$unit_dir/almanac-work-$repo.timer" "$unit_dir/almanac-work-$repo.service"
+    echo "install-farmhand: removed the old almanac-work-$repo units"
+  done
   systemctl --user daemon-reload
   for repo in "${repos[@]}"; do
-    systemctl --user enable --now "almanac-work-$repo.timer"
-    echo "install-almanac-work: enabled almanac-work-$repo.timer (journalctl --user -u almanac-work-$repo.service)"
+    systemctl --user enable --now "farmhand-$repo.timer"
+    echo "install-farmhand: enabled farmhand-$repo.timer (journalctl --user -u farmhand-$repo.service)"
   done
 }
 
@@ -163,7 +171,7 @@ mkdir -p "$log_dir"
 
 for i in "${!repos[@]}"; do
   repo=${repos[$i]}
-  label=com.technicalpickles.brined-almanac.almanac-work.$repo
+  label=com.technicalpickles.brined-almanac.farmhand.$repo
   rendered=$(render "$repo" "$i")
 
   if ((print_only)); then
@@ -186,5 +194,5 @@ for i in "${!repos[@]}"; do
     done
   fi
   launchctl bootstrap "$domain" "$plist"
-  echo "install-almanac-work: loaded $label (log $log_dir/launchd-$repo.log)"
+  echo "install-farmhand: loaded $label (log $log_dir/launchd-$repo.log)"
 done
