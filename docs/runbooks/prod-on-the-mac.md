@@ -962,12 +962,20 @@ It refuses before it stops or drops anything when:
 - the dump does not end with `-- PostgreSQL database dump complete`. A dump
   cut short before its post-data section restores without an error but with
   no primary keys;
-- for a lost volume, the dump was written at or after `--lost-at`.
+- the dump holds its own `BEGIN`, `COMMIT`, `ROLLBACK` or `START TRANSACTION`
+  line outside COPY data and function bodies. psql's single transaction
+  cannot hold a dump that ends its own, so a later error would leave a
+  partial store. pg_dump writes no such line;
+- `pinned-<name>` already exists with other bytes. A retry with the original
+  path must not replace the pinned copy, since `backup` may have dumped over
+  the original since. Pass the `pinned-` file instead;
+- for a lost volume, `--lost-at` is not a real local time (February 30, or an
+  hour skipped for DST), or the dump was written at or after it.
 
 Then it stops `almanac` and `backup`, because `backup` dumps as soon as it
 starts. It copies the dump to `pinned-<name>`, which the 14-day prune does
 not match, and restores that copy with `ON_ERROR_STOP` in one transaction. A
-psql error leaves an empty store and exits 1, with psql's error on stderr.
+psql error leaves a partial or empty store and exits 1, with psql's error on stderr.
 
 Next it moves `run_seq` to the current Unix time, so new run ids look like
 `run-1796871621`. That is above every id the lost store issued, as long as
@@ -991,14 +999,26 @@ Last it reads the restored store, and prints `STOP:` and exits 1 when:
   error. The check leaves out the broker log's migrations, which share the
   table under versions from 20000000000001 up.
 
+The migration check reads only almanac's own migrations. It ignores the
+`deliveries` crate's, the broker log above, so a
+dump taken after a bad `deliveries` migration passes it. That matters only
+when the bad deploy bumped the `deliveries` crate. Then compare
+`select max(version) from _sqlx_migrations where version >= 20000000000000`
+in the restored store with the newest `deliveries` migration the older build
+pins, before you start the stack.
+
 After a `STOP` or any other refusal, `almanac` and `backup` stay stopped. Do
-not start them. Run `scripts/restore` again with another dump. The script
+not start them. Run `scripts/restore` again with the `pinned-` file the
+refusal names, or with another dump. The script
 keeps no state between runs, so a failed run never reports an earlier
 success.
 
 #### Start the stack
 
-On success the script prints `restore: ok` and the command for the case. Do
+On success the script prints `restore: ok`, the compose file and project it
+restored, and the command for the case. If `BRINED_ALMANAC_COMPOSE_FILE` or
+`BRINED_ALMANAC_COMPOSE_PROJECT` is set, it also warns that the store is not
+the prod stack. Do
 not run `docker compose start`, which would bring back the build that was
 running.
 

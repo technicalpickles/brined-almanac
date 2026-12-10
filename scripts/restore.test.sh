@@ -51,6 +51,9 @@ trailer=$'--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict abc\n\n'
 printf 'CREATE TABLE runs ();\n%s' "$trailer" >"$D/almanac-2026-12-01.sql"
 printf 'CREATE TABLE runs ();\nALTER TABLE ONLY public.runs\n' >"$D/cut.sql"
 : >"$D/empty.sql"
+# A dump that ends its own transaction, and one whose COPY rows and function body only look like it.
+printf 'CREATE TABLE runs ();\nCOMMIT;\nDROP TABLE runs;\n%s' "$trailer" >"$D/txn.sql"
+printf 'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\nEND;\n$$;\nCOPY public.t (a) FROM stdin;\ncommit message\nRollback\n\\.\n%s' "$trailer" >"$D/lookalike.sql"
 touch -d 2026-12-01T03:00:00 "$D"/*.sql
 GOOD=$D/almanac-2026-12-01.sql
 LOST=2026-12-09T08:00:00
@@ -70,7 +73,7 @@ check() {
 cwd=$TMP
 run_restore() {
   : >"$LOG"
-  rm -f "$STATE"/backups/pinned-*
+  [ -n "${KEEP_PINS:-}" ] || rm -f "$STATE"/backups/pinned-*
   rc=0
   (cd "$cwd" && "$here/restore" "$@") >"$TMP/out" 2>"$TMP/err" || rc=$?
 }
@@ -86,6 +89,8 @@ run_restore lost-volume "$GOOD"
 check "lost-volume without --lost-at: refused, no docker" "2 0" "$rc $(calls)"
 run_restore lost-volume --lost-at yesterday "$GOOD"
 check "lost-volume with an unparsed --lost-at: refused, no docker" "2 0" "$rc $(calls)"
+run_restore lost-volume --lost-at 2026-02-30T00:00:00 "$GOOD"
+check "lost-volume with an impossible --lost-at: refused, no docker" "2 0" "$rc $(calls)"
 run_restore bad-migration --want-migration 5 "$GOOD"
 check "bad-migration without --rollback: refused, no docker" "2 0" "$rc $(calls)"
 run_restore bad-migration --rollback abc1234 "$GOOD"
@@ -103,6 +108,23 @@ check "empty dump: refused before docker" "1 0 1" "$rc $(calls) $(said 'missing 
 lost "$D/cut.sql"
 check "truncated dump: refused before docker" "1 0 1" "$rc $(calls) $(said 'cut short' err)"
 
+# own-transaction: a dump with its own COMMIT is refused before docker; lookalikes are not.
+lost "$D/txn.sql"
+check "dump with its own COMMIT: refused before docker" "1 0 1" "$rc $(calls) $(said 'its own transaction' err)"
+lost "$D/lookalike.sql"
+check "COPY rows and a function body that start with COMMIT or BEGIN: restores" "0" "$rc"
+
+# pin-clobber: an existing pin with other bytes is refused before docker and left as it was.
+printf 'the only good copy\n' >"$STATE/backups/pinned-almanac-2026-12-01.sql"
+cp -p "$STATE/backups/pinned-almanac-2026-12-01.sql" "$TMP/pin-before"
+KEEP_PINS=1 lost "$GOOD"
+check "existing pin with other bytes: refused before docker, names both files" "1 0 1 1" \
+  "$rc $(calls) $(said "$STATE/backups/pinned-almanac-2026-12-01.sql" err) $(said "$GOOD" err)"
+check "existing pin with other bytes: pin unchanged" "0" "$(cmp -s "$TMP/pin-before" "$STATE/backups/pinned-almanac-2026-12-01.sql"; echo $?)"
+cp -p "$GOOD" "$STATE/backups/pinned-almanac-2026-12-01.sql"
+KEEP_PINS=1 lost "$GOOD"
+check "existing pin with the same bytes: restores" "0" "$rc"
+
 # lost-at: a dump written at or after the loss is refused before docker.
 run_restore lost-volume --lost-at 2026-12-01T02:00:00 "$GOOD"
 check "dump newer than the loss: refused before docker" "1 0 1" "$rc $(calls) $(said 'not before the loss' err)"
@@ -119,6 +141,8 @@ check "lost-volume good: pinned copy matches the dump" "0" "$(cmp -s "$GOOD" "$S
 check "lost-volume good: psql's result tables are not shown" "0" "$(said RESULT-TABLE out)"
 check "lost-volume good: says ok and prints mise run deploy as the next command" "1 1 1" \
   "$(said '^restore: ok' out) $(said '^  mise run deploy$' out) $(said 'mise run deploy -- --allow-pending' out)"
+check "lost-volume good: the ok line names the prod compose file and project" "1 0" \
+  "$(said '^restore: ok, .* compose.prod.yaml, project brined-almanac-prod' out) $(said 'not the prod stack' err)"
 check "lost-volume good: prints an orphan query per tracker" "1 1 1" \
   "$(said 'almanac:KEY' out) $(said "'almanac-key:'||left(encode(sha256(convert_to(key,'UTF8')),'hex'),16)" out) $(said 'almanac_key.any: entry.after:2026-12-01' out)"
 
@@ -140,6 +164,8 @@ export PSQL_FAIL=1
 lost "$GOOD"
 check "psql fails: exit 1, no setval, no ok" "1 0 0" "$rc $(called setval) $(said '^restore: ok' out)"
 check "psql fails: psql's error reaches stderr" "1" "$(said 'relation already exists' err)"
+check "psql fails: says partial or empty, names the pin to retry with" "1 1" \
+  "$(said 'partial or empty' err) $(said "again with $STATE/backups/pinned-almanac-2026-12-01.sql" err)"
 unset PSQL_FAIL
 
 # retry: a failed attempt after a good one reports no success from the earlier one.
@@ -153,7 +179,7 @@ unset PSQL_FAIL
 # setval-not-applied: a store whose run_seq stays at the dump's value is a STOP.
 export SETVAL_FAIL=1
 lost "$GOOD"
-check "setval fails: exit 1, no ok" "1 0" "$rc $(said '^restore: ok' out)"
+check "setval fails: exit 1, no ok, names the pin" "1 0 1" "$rc $(said '^restore: ok' out) $(said "$STATE/backups/pinned-almanac-2026-12-01.sql" err)"
 unset SETVAL_FAIL
 export SETVAL_NOOP=1
 lost "$GOOD"
@@ -165,7 +191,7 @@ check "setval is idempotent: greatest of the old value and now" "1" \
 # empty-restore: no runs is a STOP.
 export RUNS=0
 lost "$GOOD"
-check "no runs: STOP" "1 1" "$rc $(said 'STOP: the restored store holds no runs' err)"
+check "no runs: STOP, names the pin" "1 1 1" "$rc $(said 'STOP: the restored store holds no runs' err) $(said "$STATE/backups/pinned-almanac-2026-12-01.sql" err)"
 unset RUNS
 
 # lost-volume: a store whose first run started after the loss is a STOP.
@@ -199,6 +225,8 @@ cwd=$TMP
 export BRINED_ALMANAC_COMPOSE_FILE=other.yaml BRINED_ALMANAC_COMPOSE_PROJECT=proj
 lost "$GOOD"
 check "compose overrides: every call goes to them" "0 $(calls)" "$rc $(called '^docker compose -f other.yaml -p proj ')"
+check "compose overrides: the ok line names them and warns it is not prod" "1 1" \
+  "$(said '^restore: ok, .* other.yaml, project proj' out) $(said 'not the prod stack' err)"
 unset BRINED_ALMANAC_COMPOSE_FILE BRINED_ALMANAC_COMPOSE_PROJECT
 
 # never-starts: across every case above, nothing reached up, start, restart or run.

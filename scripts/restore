@@ -7,7 +7,8 @@
 #   scripts/restore bad-migration --want-migration 5 --rollback SHA DUMP
 #
 # Steps, each one a refusal when it fails:
-#   1. The dump is a non-empty file that ends with pg_dump's completion trailer.
+#   1. The dump is a non-empty file that ends with pg_dump's completion trailer and holds no
+#      transaction statement of its own. A pinned-<name> with other bytes is never overwritten.
 #      lost-volume: the dump's mtime is before --lost-at.
 #   2. Stop almanac and backup (backup dumps as soon as it starts).
 #   3. db is running. After a lost volume it may be gone; `mise run deploy -- --db-only` starts it alone.
@@ -89,12 +90,26 @@ fi
 # file pg_dump finished counts. pg_dump 17.6+ writes an \unrestrict line after the trailer.
 grep -qx -- '-- PostgreSQL database dump complete' < <(tail -n 8 "$dump") ||
   die "$dump has no '-- PostgreSQL database dump complete' line at its end, so it is cut short; pick another dump. Nothing was stopped or dropped"
+# psql -1 cannot hold a dump that ends its own transaction: a COMMIT inside it keeps what came
+# before when a later statement fails. pg_dump writes none, so outside COPY data and dollar-quoted
+# function bodies there should be none.
+if awk '
+  copy { if ($0 == "\\.") copy = 0; next }
+  /^COPY / { copy = 1; next }
+  { if (gsub(/\$[A-Za-z_]*\$/, "&") % 2) body = !body }
+  !body && toupper($0) ~ /^(BEGIN|COMMIT|ROLLBACK|START TRANSACTION)([ \t;]|$)/ { found = 1; exit }
+  END { exit !found }' "$dump"; then
+  die "$dump holds its own transaction statement (BEGIN, COMMIT, ROLLBACK or START TRANSACTION), so a failed restore could keep part of it; use a pg_dump file. Nothing was stopped or dropped"
+fi
 
 if [[ $mode == lost-volume ]]; then
   dump_epoch=$(date -r "$dump" +%s)
   marker=$(mktemp)
   trap 'rm -f "$marker"' EXIT
   touch -d "$lost_at" "$marker" || usage_error "cannot read --lost-at $lost_at as a time"
+  # BSD touch moves an impossible time, such as February 30 or an hour skipped for DST, to a real one.
+  if [[ $lost_at == *Z ]]; then read_back=$(date -u -r "$marker" +%FT%TZ); else read_back=$(date -r "$marker" +%FT%T); fi
+  [[ $read_back == "$lost_at" ]] || usage_error "--lost-at $lost_at is not a real time here; it reads back as $read_back"
   lost_epoch=$(date -r "$marker" +%s)
   ((dump_epoch < lost_epoch)) ||
     die "$dump was written at $(date -r "$dump" '+%F %T'), not before the loss at $lost_at, so it may hold the store almanac rebuilt after the loss; pick an older dump. Nothing was stopped or dropped"
@@ -106,6 +121,11 @@ unset COMPOSE_PROJECT_NAME
 STATE=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}
 export BRINED_ALMANAC_STATE=$STATE
 [[ -d $STATE/backups ]] || die "no $STATE/backups; set BRINED_ALMANAC_STATE to the state dir the stack deploys with"
+# A retry with the original path must not replace the pinned copy: backup may have dumped over it.
+pinned=$dump
+[[ $(basename "$dump") == pinned-* ]] || pinned=$STATE/backups/pinned-$(basename "$dump")
+[[ ! -e $pinned ]] || cmp -s "$dump" "$pinned" ||
+  die "$pinned already exists and differs from $dump. Pass $pinned to restore the pinned copy, or move it aside first. Nothing was stopped or dropped"
 
 compose_file=${BRINED_ALMANAC_COMPOSE_FILE:-compose.prod.yaml}
 compose_project=${BRINED_ALMANAC_COMPOSE_PROJECT:-}
@@ -128,9 +148,7 @@ fi
 
 # Step 4. Through a temp name, so a cut-short copy never carries the pinned- name. cp -p keeps the
 # mtime, so the pinned copy passes step 1 on a retry.
-pinned=$dump
-if [[ $(basename "$dump") != pinned-* ]]; then
-  pinned=$STATE/backups/pinned-$(basename "$dump")
+if [[ $pinned != "$dump" ]]; then
   cp -p "$dump" "$STATE/backups/.pinned.tmp"
   mv "$STATE/backups/.pinned.tmp" "$pinned"
 fi
@@ -140,12 +158,12 @@ echo "restore: pinned the dump as $pinned"
 compose exec -T db dropdb -U almanac --if-exists almanac || die "dropdb failed (see above); almanac and backup stay stopped"
 compose exec -T db createdb -U almanac almanac || die "createdb failed (see above); almanac and backup stay stopped"
 psql_db -q -1 <"$pinned" >/dev/null ||
-  die "psql failed restoring $pinned (see above), so the store is empty. almanac and backup stay stopped; do not start them. Run this again with the same or another dump"
+  die "psql failed restoring $pinned (see above), so the store is partial or empty. almanac and backup stay stopped; do not start them. Run this again with $pinned or another dump"
 echo "restore: loaded $pinned"
 
 # Step 6. greatest() never moves it back, so a second run is safe.
 psql_db -q -c "select setval('run_seq', greatest((select last_value from run_seq), extract(epoch from now())::bigint))" >/dev/null ||
-  die "could not move run_seq (see above); almanac and backup stay stopped; run this again"
+  die "could not move run_seq (see above); almanac and backup stay stopped; run this again with $pinned"
 
 # Step 7. Migrations from 20000000000001 up are the broker log's, which share the table.
 facts_sql="select (select count(*) from runs), (select last_value from run_seq),
@@ -157,7 +175,7 @@ facts=$(psql_db -tA -F '|' -c "$facts_sql") ||
 IFS='|' read -r runs seq migration first_run first_run_at <<<"$facts"
 echo "restore: $runs runs, run_seq at $seq, store migration $migration, first run started $first_run_at"
 
-stop() { die "STOP: $*. The store is not good; almanac and backup stay stopped, do not start them. Run this again with another dump"; }
+stop() { die "STOP: $*. The store restored from $pinned is not good; almanac and backup stay stopped, do not start them. Run this again with another dump"; }
 ((runs > 0)) || stop "the restored store holds no runs"
 ((seq >= $(date +%s) - 600)) || stop "run_seq is at $seq, not within ten minutes of now, so step 6 did not take"
 if [[ $mode == lost-volume ]]; then
@@ -172,8 +190,12 @@ else
 fi
 
 since=$(date -r "$dump" +%F)
+project=${compose_project:-$(sed -n 's/^name: *//p' "$compose_file")}
+if [[ -n ${BRINED_ALMANAC_COMPOSE_FILE:-}${BRINED_ALMANAC_COMPOSE_PROJECT:-} ]]; then
+  echo "restore: warning: BRINED_ALMANAC_COMPOSE_FILE or _PROJECT is set, so this restored $compose_file, project $project, not the prod stack" >&2
+fi
 cat <<EOF
-restore: ok, the store is restored from $pinned and checked.
+restore: ok, the store is restored from $pinned and checked, in $compose_file, project $project.
 
 Next, bring the stack back. Do not run docker compose start: it would bring back the build that was running.
 EOF
