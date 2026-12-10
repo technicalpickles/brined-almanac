@@ -533,7 +533,7 @@ its run ids again at `run-1`, and a restored one starts again where the dump
 left off. Either way the trackers already hold some of those keys, so a new
 finding that gets one files nothing.
 
-Do not run `mise run deploy` to roll back. It rebuilds from the current commit
+Do not run plain `mise run deploy` (without `--rollback`) to roll back. It rebuilds from the current commit
 and moves `prod` back.
 
 ## Rotation
