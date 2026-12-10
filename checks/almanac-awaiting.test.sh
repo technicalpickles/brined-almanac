@@ -12,19 +12,28 @@ export CHECK_NOW=1794398400
 export ALMANAC_WORK_LOG_DIR="$TMP"
 export ALMANAC_WORK_REPOS="brineworks pickleclaw"
 
-# task: _get <uuid or prefix>.status prints $TMP/tasks/<uuid>, or nothing for an unknown task, as the real
-# one does. TASK_RC makes every call fail.
-mkdir -p "$TMP/bin" "$TMP/tasks"
-cat >"$TMP/bin/task" <<STUB
+# skift: `node show <ref> -o json` prints $TMP/nodes/<ref with # as _> as a node, or the not_found error
+# the real one writes to stderr. `search <uuid>` prints $TMP/search/<uuid> (the real one prints {} for
+# no match). SKIFT_RC makes every call fail the way an unreachable service does.
+mkdir -p "$TMP/bin" "$TMP/nodes" "$TMP/search"
+cat >"$TMP/bin/skift" <<STUB
 #!/usr/bin/env bash
-[ "\${TASK_RC:-0}" = 0 ] || exit "\$TASK_RC"
-for a in "\$@"; do
-  # A uuid prefix finds the task, as it does in taskwarrior.
-  case \$a in *.status) cat "$TMP/tasks/\${a%.status}"* 2>/dev/null || true ;; esac
-done
+[ "\${SKIFT_RC:-0}" = 0 ] || { echo '{"code":"unavailable","message":"connection refused"}' >&2; exit "\$SKIFT_RC"; }
+case \$1 in
+  search) cat "$TMP/search/\$2" 2>/dev/null || echo '{}' ;;
+  node)
+    f="$TMP/nodes/\$(printf %s "\$3" | tr '#' '_')"
+    if [ -f "\$f" ]; then
+      printf '{"node":{"reference":"%s","status":"%s"}}\\n' "\$3" "\$(cat "\$f")"
+    else
+      echo '{"code":"not_found","message":"reference not found"}' >&2
+      exit 1
+    fi ;;
+esac
 STUB
-chmod +x "$TMP/bin/task"
+chmod +x "$TMP/bin/skift"
 export PATH="$TMP/bin:$PATH"
+export ALMANAC_TASK_MAP="$TMP/map.json"
 
 fails=0
 check() {
@@ -58,12 +67,12 @@ awaiting() {
 }
 
 reset() {
-  rm -rf "$TMP"/.awaiting-* "$TMP"/tasks/*
-  unset TASK_RC
+  rm -rf "$TMP"/.awaiting-* "$TMP"/nodes/* "$TMP"/search/* "$TMP/map.json"
+  unset SKIFT_RC
 }
 
-# status <uuid> <status> sets what the task stub reports.
-status() { printf '%s\n' "$2" >"$TMP/tasks/$1"; }
+# node <ref> <status> sets what skift reports for the node.
+node() { printf '%s\n' "$2" >"$TMP/nodes/${1//#/_}"; }
 
 reset
 awaiting brineworks
@@ -102,34 +111,70 @@ printf '{"count": 2, "reports": []}' >"$TMP/.awaiting-pickleclaw"
 run_check
 check "count mismatch is unreadable" "3 ALMANAC-AWAITING UNKNOWN - pickleclaw awaiting file unreadable" "$rc ${out%% |*}"
 
-# A report held on an open task waits on the task, not on Josh.
+# A report held on an open node waits on the node, not on Josh. A uuid reaches its node through
+# the import map; a slug#N needs no map.
 reset
 H1=11111111-1111-1111-1111-111111111111
 H2=22222222-2222-2222-2222-222222222222
 H3=33333333-3333-3333-3333-333333333333
-status $H1 pending
-status $H2 waiting
+H4=44444444-4444-4444-4444-444444444444
+printf '{"%s":"plug#1","%s":"plug#2","%s":"plug#3"}' $H1 $H2 $H3 >"$TMP/map.json"
+node plug#1 open
+node plug#2 open
+node other.slug#9 open
 awaiting brineworks 12 2026-11-10T09:00:00Z $H1 15 2026-11-11T09:30:00Z $H2
+awaiting pickleclaw 4 2026-11-11T09:00:00Z other.slug#9
+run_check
+check "uuids via the map, and slug#N direct, held on open nodes is OK" \
+  "0 ALMANAC-AWAITING OK - brineworks 0 waiting, 2 held; pickleclaw 0 waiting, 1 held | brineworks=0 pickleclaw=0" "$rc $out"
+
+# Done or dropped releases the hold; a node or uuid skift can't place can't be trusted as a hold.
+node plug#2 "done"
+node other.slug#9 dropped
+awaiting pickleclaw 4 2026-11-09T12:00:00Z $H4 7 2026-11-11T10:00:00Z - 8 2026-11-11T10:00:00Z other.slug#9 9 2026-11-11T10:00:00Z gone#1
+run_check
+check "done, dropped, unmapped and missing holds surface" \
+  "1 ALMANAC-AWAITING WARNING - brineworks 1 waiting (#15 2h hold plug#2 done), 1 held; pickleclaw 4 waiting (#4 48h hold 44444444 not found, #7 2h, #8 2h hold other.slug#9 dropped, #9 2h hold gone#1 not found) | brineworks=1 pickleclaw=4" "$rc $out"
+
+# skift search finds a node that carries the uuid, before the map is consulted.
+reset
+printf '{"items":[{"reference":"found#5","status":"open"}]}' >"$TMP/search/$H3"
+node found#5 "done"
+awaiting brineworks 12 2026-11-10T09:00:00Z $H3
 awaiting pickleclaw
 run_check
-check "held on open tasks is OK" "0 ALMANAC-AWAITING OK - brineworks 0 waiting, 2 held; pickleclaw 0 waiting | brineworks=0 pickleclaw=0" "$rc $out"
+check "uuid found by search" "1 ALMANAC-AWAITING WARNING - brineworks 1 waiting (#12 27h hold found#5 done) | brineworks=1 pickleclaw=0" "$rc $out"
 
-# Once the hold task is done the report is Josh's to close; an unknown task can't be trusted as a hold.
-status $H2 completed
-awaiting pickleclaw 4 2026-11-09T12:00:00Z $H3 7 2026-11-11T10:00:00Z -
-run_check
-check "done or unknown hold surfaces" \
-  "1 ALMANAC-AWAITING WARNING - brineworks 1 waiting (#15 2h hold 22222222 completed), 1 held; pickleclaw 2 waiting (#4 48h hold 33333333 not found, #7 2h) | brineworks=1 pickleclaw=2" "$rc $out"
-
-status $H1 deleted
+# An 8-character prefix resolves through the map.
+reset
+printf '{"%s":"plug#1"}' $H1 >"$TMP/map.json"
+node plug#1 dropped
 awaiting brineworks 12 2026-11-10T09:00:00Z ${H1:0:8}
 awaiting pickleclaw
 run_check
-check "short uuid hold, deleted" "1 ALMANAC-AWAITING WARNING - brineworks 1 waiting (#12 27h hold 11111111 deleted) | brineworks=1 pickleclaw=0" "$rc $out"
+check "short uuid hold, dropped" "1 ALMANAC-AWAITING WARNING - brineworks 1 waiting (#12 27h hold plug#1 dropped) | brineworks=1 pickleclaw=0" "$rc $out"
 
-export TASK_RC=1
+# No map and no search hit: not found, surfaced.
+rm "$TMP/map.json"
 run_check
-check "task failing is unknown" "3 ALMANAC-AWAITING UNKNOWN - brineworks task lookup failed | pickleclaw=0" "$rc $out"
+check "no map file" "1 ALMANAC-AWAITING WARNING - brineworks 1 waiting (#12 27h hold 11111111 not found) | brineworks=1 pickleclaw=0" "$rc $out"
+
+# skift unreachable must not pass quietly, for a slug#N or a uuid.
+export SKIFT_RC=1
+awaiting brineworks 12 2026-11-10T09:00:00Z plug#1
+run_check
+check "skift failing on a slug#N is unknown" "3 ALMANAC-AWAITING UNKNOWN - brineworks skift lookup failed | pickleclaw=0" "$rc $out"
+awaiting brineworks 12 2026-11-10T09:00:00Z $H1
+run_check
+check "skift failing on a uuid is unknown" "3 ALMANAC-AWAITING UNKNOWN - brineworks skift lookup failed | pickleclaw=0" "$rc $out"
+unset SKIFT_RC
+
+# No skift binary at all is unknown too.
+export SKIFT_BIN=$TMP/nonexistent
+awaiting brineworks 12 2026-11-10T09:00:00Z plug#1
+run_check
+check "missing skift binary is unknown" "3 ALMANAC-AWAITING UNKNOWN - brineworks skift lookup failed | pickleclaw=0" "$rc $out"
+unset SKIFT_BIN
 
 if [ "$fails" -ne 0 ]; then
   echo "$fails case(s) failed" >&2

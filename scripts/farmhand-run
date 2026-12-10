@@ -153,8 +153,8 @@ list_reports() {
 
 # .awaiting-<repo>, read by checks/almanac-awaiting on the Mac: the worked reports still open,
 # with when each was last commented on, and the task a worker held it on, if any: the
-# `<n>: hold until <task uuid>` line in the latest almanac-case block. The VM has no taskwarrior,
-# so the check decides whether that task is still open. A failed write fails the tick, so
+# `<n>: hold until <slug#N>` line in the latest almanac-case block (an old taskwarrior uuid still
+# parses). The VM has no skift access, so the check on the Mac decides whether that node is open. A failed write fails the tick, so
 # farmhand-age sees it.
 write_awaiting() {
   local file="$log_dir/.awaiting-$1"
@@ -164,7 +164,7 @@ write_awaiting() {
          | .number as $n
          | {number, url, latest_comment_at: (.comments | map(.createdAt) | max),
             hold: ((try ([.comments | sort_by(.createdAt)[] | .body | select(test("# almanac-case"))] | last
-                         | capture("(?m)^[ \\t]*\($n):[ \\t]*hold until (?<task>[0-9a-f]{8}(?:-[0-9a-f-]{27})?)(?![0-9a-f-])").task)
+                         | capture("(?m)^[ \\t]*\($n):[ \\t]*hold until (?<task>[a-z0-9][a-z0-9._-]*#[0-9]+|[0-9a-f]{8}(?:-[0-9a-f-]{27})?(?![0-9a-f-]))").task)
                     catch null) // null)}]
         | sort_by(.latest_comment_at)
         | {repo: $repo, checked_at: $checked_at, count: length, reports: .}

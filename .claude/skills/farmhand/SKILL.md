@@ -60,13 +60,13 @@ Then fix what now lies. A status line in an incident doc that still says "not ye
 
 Then file a task under the right project, link it, and post the proof above with the recommended close.
 
-The close reason acts on the whole Bugsink fingerprint, `[service, tool, class]`, not just this issue. `completed` resolves it, so the next event reopens it as a regression. `not planned` mutes it, so a real failure that lands in the same fingerprint stays silent. When the fingerprint's class is `other`, or otherwise mixes this cause with ones that could be real, recommend `hold until <task>` for the classifier fix that splits them out. Whoever decides closes after it lands.
+The close reason acts on the whole Bugsink fingerprint, `[service, tool, class]`, not just this issue. `completed` resolves it, so the next event reopens it as a regression. `not planned` mutes it, so a real failure that lands in the same fingerprint stays silent. When the fingerprint's class is `other`, or otherwise mixes this cause with ones that could be real, recommend `hold until <slug#N>` for the classifier fix that splits them out. Whoever decides closes after it lands.
 
 **Real and open.** Branch in a worktree, failing repro first, fix, pull request. Follow the target repo's CLAUDE.md for setup and tests. The body's `## Why` opens with the report, and `Closes #n` for every issue in the case, unless the close-reason rule below says to hold: then write `Refs #n`, so merging the fix doesn't close an issue whose fingerprint still mixes causes. Never merge: the merge is the decision, so `Closes` only takes effect when Josh makes it.
 
 **Cannot tell.** One comment: what was found, what was not, what would settle it. Leave the issue open.
 
-In every shape, follow-ups become taskwarrior tasks under the target repo's project, the case gets a record (below), and the session gets a devlog entry.
+In every shape, follow-ups become skift nodes under the target repo's project (`skift create -p <slug>`; see the `skift` skill), and a hold cites the node as `slug#N`, the case gets a record (below), and the session gets a devlog entry.
 
 ## Case record
 
@@ -92,7 +92,7 @@ model: kimi-k2.7-code           # the model that made the failing calls, when it
 events: 79                      # failed calls in the case, from the transcripts
 real_window: {first: 2026-09-03, last: 2026-11-09}   # from the transcripts, never Bugsink's seen times
 recurrence: "34 edit calls since 2026-10-31, 0 validation errors"
-close:                          # per issue, the recommendation: completed | not-planned | hold until <task or PR>
+close:                          # per issue, the recommendation: completed | not-planned | hold until <slug#N or PR>
   82: completed
   83: hold until a47480a4
 prs: []
@@ -125,7 +125,7 @@ scripts/farmhand-run brineworks
 
 The script runs `claude -p` with this repository's settings and logs the stream to `~/.local/state/brined-almanac/almanac-work/`. It refuses to start when the run would quietly degrade: the CLI is logged out, a plugin this skill depends on (pstack) is missing or disabled, or the checkout is untrusted, which makes Claude Code ignore `.claude/settings.json` allow rules with only a stderr warning.
 
-Nobody can approve anything under `--print`. This repository's `.claude/settings.json` carries every allow rule a run needs except taskwarrior's (below), so it runs the same for a user with no settings of their own (the runner VM). A command outside those rules is denied and the run carries on, so work inside them:
+Nobody can approve anything under `--print`. This repository's `.claude/settings.json` carries every allow rule a run needs except skift's (below), so it runs the same for a user with no settings of their own (the runner VM). A command outside those rules is denied and the run carries on, so work inside them:
 
 - **GitHub reads.** Every `gh` read goes through `scripts/almanac-gh`, which takes `brineworks` or `pickleclaw` (not `technicalpickles/<repo>`) and builds the `gh` command itself. Use these in place of the `gh` commands above:
   - queue: `scripts/almanac-gh issue-list <repo> --label almanac --state open --json number,title,body`
@@ -142,7 +142,7 @@ Nobody can approve anything under `--print`. This repository's `.claude/settings
 - **Scratch files.** `mkdir -p .scratch/<case-dir>` inside the checkout, then the Write tool for the files in it. `.scratch/` is gitignored. On the runner VM, `cd`, `cp`, `mv`, `ln`, `chmod`, `rm`, `tee`, `dd`, `install` and `sed -i` are denied, so don't reach for them.
 - **Posting.** Write the body to a file under `.scratch/` first, then `scripts/almanac-gh comment <repo> <number> <file>`, or `scripts/almanac-gh create <repo> <title> <file> [<label>...]` for a new issue. The script takes only brineworks and pickleclaw and a body file under `.scratch/`. Raw `gh issue comment`, `create`, `edit`, `close` and `delete` are denied, which backs up the rule above: put the exact `gh issue close` command in the report, and Josh, or a session he's directing, closes. The almanac scan resolves the Bugsink issue when he closes as completed, and mutes it on not planned. Edits to `.claude/` and `scripts/` are denied, so the run can't widen its own rules.
 - **Case record.** End the comment with the `almanac-case` block, with `worker.how: claude-p` and `tokens` and `minutes` null: a run can't see its own totals. List the record file under "not done". `scripts/farmhand-harvest` writes the file from the block, taking `worker` from the `.summary.json` next to the run log the prompt names, and opens one PR per repo (Josh runs it; `--dry-run` shows what it would open).
-- **Taskwarrior.** The repository's settings carry no `task` rules. On the Mac, `task` commands pass on the user's own allow rules. When `command -v task` finds nothing (the runner VM), skip the taskwarrior reads and annotations. Put the follow-ups in the proof comment under `## Follow-ups`, with `tasks: []` in the block, and list them under "not done" in the report. Whoever reviews the run files them.
+- **Skift.** The repository's settings carry no `skift` rules. On the Mac, `skift` commands pass on the user's own allow rules. When `command -v skift` finds nothing (the runner VM), skip the skift reads and comments. Put the follow-ups in the proof comment under `## Follow-ups`, with `tasks: []` in the block, and list them under "not done" in the report. Whoever reviews the run files them with `skift create -p <slug>`.
 - **Status page and devlog.** Skip both and list them under "not done" in the report. The devlog skill is denied, and registering publishes a page.
 
 Checked by hand on 2026-11-09: a `--dry-run` against pickleclaw loaded the skill, ran 44 turns in 5 minutes for about $1.60, and posted nothing. Still unverified: a run started by a schedule, and a run without `--dry-run`. Start with `--dry-run` and read what it would have posted.
