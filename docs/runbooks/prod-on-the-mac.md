@@ -452,6 +452,10 @@ rerunning the import duplicates whole projects. So stop filing first:
 6. Watch the first scan. Tasks the import brought across carry their
    `almanac-key:` labels, so it should file nothing new.
 
+Switched on 2026-12-10 at 01:44 UTC. No tasks were created or changed in
+taskwarrior between the import and the switch, so the catch-up import sent
+nothing. The first scan reported `found 37, queued 0, unchanged 37`.
+
 Skift dedupes and resolves within one project, where taskwarrior matched a
 key in any project. A task moved to another project by hand before the import
 lands under its new project, so a host-state recovery won't close it and a
@@ -610,8 +614,10 @@ times `PULL_INTERVAL_MINUTES`. That means one of three things:
 - Run `mise run prod -- check`. A failure here points at the database or the
   GitHub token.
 - If nothing files, check that `prod.env` has `ALMANAC_MODE=live`.
-- Run `mise run prod -- sync-check` to test the taskchampion side alone. It
-  prints `sync ok, pulled N task(s)` or `Failed to synchronize with server`.
+- Run `mise run prod -- sync-check` to test the tasks side alone. With
+  `SKIFT_ADDRESS` set it prints `skift ok, listed nodes` or says why the
+  listing failed. With taskchampion it prints `sync ok, pulled N task(s)` or
+  `Failed to synchronize with server`.
   The failure does not say why. A wrong `client_id`, a wrong
   `encryption_secret` and an unreachable host all read the same, so compare
   the container's values against the Mac's (hash them, never print them) and
@@ -628,7 +634,8 @@ times `PULL_INTERVAL_MINUTES`. That means one of three things:
   the daemon crash-loops and `mise run prod -- check` cannot run. A missing
   variable named there means `prod.env` or the `taskchampion` item in
   1Password is incomplete. A missing `TASKCHAMPION_SYNC_URL` with the secrets
-  present fails the same way, and `scripts/deploy` refuses it before building.
+  present fails the same way. `scripts/deploy` refuses a `prod.env` with
+  neither `TASKCHAMPION_SYNC_URL` nor `SKIFT_ADDRESS` before building.
 - If `mise run deploy` fails on a `:?` message, you ran `up` by hand. Use
   `mise run deploy`.
 
