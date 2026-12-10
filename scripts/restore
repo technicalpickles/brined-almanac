@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Restore prod's store from a pg_dump file, after a lost pgdata volume or a bad migration, and
+# refuse at the first check that fails. It stops almanac and backup before anything is dropped and
+# never starts anything: on success it prints the command that brings the stack back.
+#
+#   scripts/restore lost-volume --lost-at 2026-12-09T08:00:00 DUMP
+#   scripts/restore bad-migration --want-migration 5 --rollback SHA DUMP
+#
+# Steps, each one a refusal when it fails:
+#   1. The dump is a non-empty file that ends with pg_dump's completion trailer and holds no
+#      transaction statement of its own. A pinned-<name> with other bytes is never overwritten.
+#      lost-volume: the dump's mtime is before --lost-at.
+#   2. Stop almanac and backup (backup dumps as soon as it starts).
+#   3. db is running. After a lost volume it may be gone; `mise run deploy -- --db-only` starts it alone.
+#   4. Copy the dump to $STATE/backups/pinned-<name>, outside backup's 14-day prune.
+#   5. dropdb, createdb, psql with ON_ERROR_STOP in one transaction.
+#   6. Move run_seq to the current Unix time, so no reused run id hits a key a tracker already holds.
+#   7. The store holds runs, run_seq is within ten minutes of now, and
+#      lost-volume: its first run started before --lost-at;
+#      bad-migration: its migration is at most --want-migration.
+#
+# BRINED_ALMANAC_STATE picks the state dir, as for scripts/deploy. BRINED_ALMANAC_COMPOSE_FILE and
+# BRINED_ALMANAC_COMPOSE_PROJECT point it at a store other than prod's, for testing.
+set -euo pipefail
+
+runbook=docs/runbooks/prod-on-the-mac.md
+usage() {
+  echo "Usage: scripts/restore lost-volume --lost-at YYYY-MM-DDTHH:MM:SS[Z] DUMP"
+  echo "       scripts/restore bad-migration --want-migration N --rollback SHA DUMP"
+}
+die() {
+  echo "restore: $*" >&2
+  exit 1
+}
+usage_error() {
+  echo "restore: $*" >&2
+  usage >&2
+  exit 2
+}
+
+mode=${1:-}
+case $mode in
+  lost-volume | bad-migration) shift ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *) usage_error "first argument must be lost-volume or bad-migration" ;;
+esac
+
+lost_at='' want_migration='' rollback='' dump=''
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --lost-at)
+      lost_at=${2:?restore: --lost-at needs a time}
+      shift
+      ;;
+    --want-migration)
+      want_migration=${2:?restore: --want-migration needs a number}
+      shift
+      ;;
+    --rollback)
+      rollback=${2:?restore: --rollback needs a sha}
+      shift
+      ;;
+    -*) usage_error "unknown option $1" ;;
+    *)
+      [[ -z $dump ]] || usage_error "takes one dump, got $dump and $1"
+      dump=$1
+      ;;
+  esac
+  shift
+done
+
+[[ -n $dump ]] || usage_error "name the dump file"
+if [[ $mode == lost-volume ]]; then
+  [[ -z $want_migration && -z $rollback ]] || usage_error "lost-volume takes --lost-at only"
+  [[ $lost_at =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z?$ ]] ||
+    usage_error "lost-volume needs --lost-at YYYY-MM-DDTHH:MM:SS (local time, or UTC with a trailing Z), when the volume was lost"
+else
+  [[ -z $lost_at ]] || usage_error "bad-migration takes --want-migration and --rollback only"
+  [[ $want_migration =~ ^[0-9]+$ ]] || usage_error "bad-migration needs --want-migration N, the newest migration the build you roll back to knows"
+  [[ $rollback =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ && $rollback != prod ]] ||
+    usage_error "bad-migration needs --rollback SHA, the build from before the bad migration; docker images brined-almanac lists them"
+fi
+
+# Step 1: the dump, before any docker call. Paths resolve from the caller's directory.
+[[ -f $dump && -s $dump ]] || die "$dump is missing or empty; nothing was stopped or dropped"
+# A dump cut short before its post-data section restores cleanly with no primary keys, so only a
+# file pg_dump finished counts. pg_dump 17.6+ writes an \unrestrict line after the trailer.
+grep -qx -- '-- PostgreSQL database dump complete' < <(tail -n 8 "$dump") ||
+  die "$dump has no '-- PostgreSQL database dump complete' line at its end, so it is cut short; pick another dump. Nothing was stopped or dropped"
+# psql -1 cannot hold a dump that ends its own transaction: a COMMIT inside it keeps what came
+# before when a later statement fails. pg_dump writes none, so outside COPY data and dollar-quoted
+# function bodies there should be none.
+if awk '
+  copy { if ($0 == "\\.") copy = 0; next }
+  /^COPY / { copy = 1; next }
+  { if (gsub(/\$[A-Za-z_]*\$/, "&") % 2) body = !body }
+  !body && toupper($0) ~ /^(BEGIN|COMMIT|ROLLBACK|START TRANSACTION)([ \t;]|$)/ { found = 1; exit }
+  END { exit !found }' "$dump"; then
+  die "$dump holds its own transaction statement (BEGIN, COMMIT, ROLLBACK or START TRANSACTION), so a failed restore could keep part of it; use a pg_dump file. Nothing was stopped or dropped"
+fi
+
+if [[ $mode == lost-volume ]]; then
+  dump_epoch=$(date -r "$dump" +%s)
+  marker=$(mktemp)
+  trap 'rm -f "$marker"' EXIT
+  touch -d "$lost_at" "$marker" || usage_error "cannot read --lost-at $lost_at as a time"
+  # BSD touch moves an impossible time, such as February 30 or an hour skipped for DST, to a real one.
+  if [[ $lost_at == *Z ]]; then read_back=$(date -u -r "$marker" +%FT%TZ); else read_back=$(date -r "$marker" +%FT%T); fi
+  [[ $read_back == "$lost_at" ]] || usage_error "--lost-at $lost_at is not a real time here; it reads back as $read_back"
+  lost_epoch=$(date -r "$marker" +%s)
+  ((dump_epoch < lost_epoch)) ||
+    die "$dump was written at $(date -r "$dump" '+%F %T'), not before the loss at $lost_at, so it may hold the store almanac rebuilt after the loss; pick an older dump. Nothing was stopped or dropped"
+fi
+
+dump=$(cd "$(dirname "$dump")" && pwd -P)/$(basename "$dump")
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+unset COMPOSE_PROJECT_NAME
+STATE=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}
+export BRINED_ALMANAC_STATE=$STATE
+[[ -d $STATE/backups ]] || die "no $STATE/backups; set BRINED_ALMANAC_STATE to the state dir the stack deploys with"
+# A retry with the original path must not replace the pinned copy: backup may have dumped over it.
+pinned=$dump
+[[ $(basename "$dump") == pinned-* ]] || pinned=$STATE/backups/pinned-$(basename "$dump")
+[[ ! -e $pinned ]] || cmp -s "$dump" "$pinned" ||
+  die "$pinned already exists and differs from $dump. Pass $pinned to restore the pinned copy, or move it aside first. Nothing was stopped or dropped"
+
+compose_file=${BRINED_ALMANAC_COMPOSE_FILE:-compose.prod.yaml}
+compose_project=${BRINED_ALMANAC_COMPOSE_PROJECT:-}
+compose() {
+  BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused \
+    BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused \
+    docker compose -f "$compose_file" ${compose_project:+-p "$compose_project"} "$@"
+}
+psql_db() { compose exec -T db psql -U almanac -d almanac -v ON_ERROR_STOP=1 "$@"; }
+
+# Step 2.
+compose stop almanac backup || die "could not stop almanac and backup (see above); nothing was dropped"
+echo "restore: almanac and backup are stopped"
+
+# Step 3. deploy --db-only stays a separate command: it builds images and resolves secrets through
+# av and op, which this script has no business doing, and it starts db alone.
+if [[ -z $(compose ps -q --status running db) ]]; then
+  die "db is not running. Start it alone with: mise run deploy -- --db-only (it starts no almanac or backup), then run this again"
+fi
+
+# Step 4. Through a temp name, so a cut-short copy never carries the pinned- name. cp -p keeps the
+# mtime, so the pinned copy passes step 1 on a retry.
+if [[ $pinned != "$dump" ]]; then
+  cp -p "$dump" "$STATE/backups/.pinned.tmp"
+  mv "$STATE/backups/.pinned.tmp" "$pinned"
+fi
+echo "restore: pinned the dump as $pinned"
+
+# Step 5. psql's result tables go to /dev/null; its errors stay on stderr.
+compose exec -T db dropdb -U almanac --if-exists almanac || die "dropdb failed (see above); almanac and backup stay stopped"
+compose exec -T db createdb -U almanac almanac || die "createdb failed (see above); almanac and backup stay stopped"
+psql_db -q -1 <"$pinned" >/dev/null ||
+  die "psql failed restoring $pinned (see above), so the store is partial or empty. almanac and backup stay stopped; do not start them. Run this again with $pinned or another dump"
+echo "restore: loaded $pinned"
+
+# Step 6. greatest() never moves it back, so a second run is safe.
+psql_db -q -c "select setval('run_seq', greatest((select last_value from run_seq), extract(epoch from now())::bigint))" >/dev/null ||
+  die "could not move run_seq (see above); almanac and backup stay stopped; run this again with $pinned"
+
+# Step 7. Migrations from 20000000000001 up are the broker log's, which share the table.
+facts_sql="select (select count(*) from runs), (select last_value from run_seq),
+  (select coalesce(max(version), 0) from _sqlx_migrations where version < 20000000000000),
+  (select coalesce(extract(epoch from min(started_at))::bigint, 0) from runs),
+  (select coalesce(to_char(min(started_at) at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS UTC'), 'never') from runs)"
+facts=$(psql_db -tA -F '|' -c "$facts_sql") ||
+  die "could not read the restored store (see above); almanac and backup stay stopped"
+IFS='|' read -r runs seq migration first_run first_run_at <<<"$facts"
+echo "restore: $runs runs, run_seq at $seq, store migration $migration, first run started $first_run_at"
+
+stop() { die "STOP: $*. The store restored from $pinned is not good; almanac and backup stay stopped, do not start them. Run this again with another dump"; }
+((runs > 0)) || stop "the restored store holds no runs"
+((seq >= $(date +%s) - 600)) || stop "run_seq is at $seq, not within ten minutes of now, so step 6 did not take"
+if [[ $mode == lost-volume ]]; then
+  # A dump from before the loss holds only runs that started before it, so this cannot refuse a
+  # good dump. It catches a dump whose file time lies: a copy, a touch, a file from another disk.
+  ((first_run < lost_epoch)) || stop "the store's first run started after the loss at $lost_at, so it is a store rebuilt after the loss"
+else
+  # Upstream migrators ignore versions they do not know, so the older build would start on this
+  # schema without an error.
+  ((migration <= want_migration)) ||
+    stop "the store is at migration $migration, past $want_migration, so the dump was taken after the bad migration; pick an older one"
+fi
+
+since=$(date -r "$dump" +%F)
+project=${compose_project:-$(sed -n 's/^name: *//p' "$compose_file")}
+if [[ -n ${BRINED_ALMANAC_COMPOSE_FILE:-}${BRINED_ALMANAC_COMPOSE_PROJECT:-} ]]; then
+  echo "restore: warning: BRINED_ALMANAC_COMPOSE_FILE or _PROJECT is set, so this restored $compose_file, project $project, not the prod stack" >&2
+fi
+cat <<EOF
+restore: ok, the store is restored from $pinned and checked, in $compose_file, project $project.
+
+Next, bring the stack back. Do not run docker compose start: it would bring back the build that was running.
+EOF
+if [[ $mode == lost-volume ]]; then
+  cat <<EOF
+  mise run deploy
+If it refuses over pending events, those came from the dump. Pass --allow-pending
+(mise run deploy -- --allow-pending) only when the current build reads events that the build
+which wrote them queued.
+EOF
+else
+  cat <<EOF
+  mise run deploy -- --rollback $rollback --allow-pending
+The restored pending rows were written by that older build, so it reads them.
+EOF
+fi
+cat <<EOF
+
+Then review orphans: everything filed since $since whose key the restored store does not hold.
+Close each one, or keep it open by hand if the finding still holds. The keys the store holds,
+in each tracker's form (run each with psql in the db container; see $runbook, section Restore a dump):
+  GitHub, the <!-- almanac:KEY --> marker in the issue body:
+    select key from outbox order by key;
+  skift, the almanac-key: label on the node:
+    select 'almanac-key:'||left(encode(sha256(convert_to(key,'UTF8')),'hex'),16) from outbox order by 1;
+  taskwarrior, the almanac_key attribute:
+    select key from outbox order by key;
+    task almanac_key.any: entry.after:$since export
+Once the stack is healthy, delete $pinned.
+EOF
