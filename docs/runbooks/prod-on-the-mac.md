@@ -552,7 +552,7 @@ old one exist. Restore the dump first. Run ids come from a Postgres sequence,
 so a fresh store starts again at `run-1`, and a tracker's retry check can then
 skip a new finding as already filed.
 
-Do not run `mise run deploy` to roll back. It rebuilds from the current commit
+Do not run plain `mise run deploy` (without `--rollback`) to roll back. It rebuilds from the current commit
 and moves `prod` back.
 
 ## Rotation
