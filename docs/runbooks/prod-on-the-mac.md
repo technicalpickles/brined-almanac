@@ -169,6 +169,12 @@ TASKCHAMPION_SYNC_URL=https://taskchampion.<tailnet>.ts.net
   in place of `<tailnet>`. It is not a secret, so it lives here and not in
   1Password. With it set, the almanac files tasks through its replica in the
   `taskchampion` volume.
+- `SKIFT_ADDRESS` sends `task:` targets to skift instead: its `https://` URL,
+  `http://` URL, or an absolute unix socket path. A bare hostname is refused at
+  startup. A `task:<project>` finding becomes a node in the skift project
+  `<project>`. Set it in place of `TASKCHAMPION_SYNC_URL`, not beside it: the
+  almanac refuses to start with both. Switch in the order under "Switching
+  tasks to skift".
 - `ALMANAC_SCAN_INTERVAL_MINUTES` is optional. The default is 15.
 - `PULL_INTERVAL_MINUTES` is optional. The default is 10.
 
@@ -407,11 +413,13 @@ delivery ids stay seen, so they never run
 the current binary first, or pass `--allow-pending` when you know the payload
 shape did not change. It then builds both images with the short commit SHA and
 the `prod` tag, runs `docker compose up -d --wait` under one `op run`, and
-then runs `brined-almanac sync-check` in the almanac container. That pulls
-the taskchampion server's whole history into a throwaway replica, so a wrong
-sync URL, client id or encryption secret fails the deploy instead of the
-first filing. It writes nothing to the server. An empty history also fails,
-because nothing was decrypted. The stack stays up when it fails. Last, the
+then runs `brined-almanac sync-check` in the almanac container. With
+taskchampion, that pulls the server's whole history into a throwaway replica,
+so a wrong sync URL, client id or encryption secret fails the deploy instead
+of the first filing. It writes nothing to the server. An empty history also
+fails, because nothing was decrypted. With skift, it reads one page of nodes,
+so a wrong address, or a container whose traffic doesn't reach skift as the
+Mac's tailnet node, fails the deploy the same way. The stack stays up when it fails. Last, the
 task prints `ps` and the `/healthz` response.
 
 To run a verb against prod's store with prod's token:
@@ -426,6 +434,43 @@ The `--` hands the verb and its arguments to `brined-almanac` in the running
 not arrive, run the `exec` by hand with `env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused docker compose -f compose.prod.yaml exec almanac brined-almanac <verb>`.
 
 To change `prod.env`, edit it and run `mise run deploy`.
+
+## Switching tasks to skift
+
+The taskwarrior import (`bin/skift-import-taskwarrior` in dotfiles) reads the
+Mac's `task export` once. Anything the almanac files to taskwarrior after that
+export is marked delivered in the almanac's store and never reaches skift, and
+rerunning the import duplicates whole projects. So stop filing first:
+
+1. Stop the almanac container (`docker compose -f compose.prod.yaml stop
+   almanac` with the usual prefix). The puller can keep running.
+2. `task sync` on the Mac, so the export has everything the almanac filed.
+3. Run the import with `--apply`.
+4. In `prod.env`, replace `TASKCHAMPION_SYNC_URL` with `SKIFT_ADDRESS`.
+5. `mise run deploy`. Its `sync-check` reads from skift as the container sees
+   it, so a reachability or identity problem stops here.
+6. Watch the first scan. Tasks the import brought across carry their
+   `almanac-key:` labels, so it should file nothing new.
+
+Skift dedupes and resolves within one project, where taskwarrior matched a
+key in any project. A task moved to another project by hand before the import
+lands under its new project, so a host-state recovery won't close it and a
+retry would file it again in the old one. Check `task almanac_key.any: export`
+for moved tasks before step 3.
+
+The import was applied on 2026-12-10 at 00:41:50 UTC, ahead of the switch,
+with the almanac still filing to taskwarrior. So at switch time, replace step 3
+with an import of only the tasks created since then:
+
+```sh
+task sync
+task entry.after:2026-12-10T00:41:50Z export > /tmp/since-import.json
+bin/skift-import-taskwarrior --input /tmp/since-import.json --apply --address <skift URL>
+```
+
+That sends only the new nodes for each project they touch. The importer has
+not been run against a project that already exists yet, so check one project
+afterwards: its old nodes should not be duplicated.
 
 ## Rollback
 

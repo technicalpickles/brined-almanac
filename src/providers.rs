@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use almanac::prelude::*;
 use github::client::{Auth, GithubClient};
 use github::tracker::GithubIssues;
+use skift::SkiftTracker;
 use taskchampion::{ServerConfig, Uuid};
 
 use crate::bugsink::{Bugsink, BugsinkClient, Cursor, Dsn};
 use crate::cutover;
 use crate::host_state::Hosts;
-use crate::routing::{AnyTracker, Router};
+use crate::routing::{AnyTracker, ProjectTargets, Router};
 use crate::taskwarrior::{Taskwarrior, TaskwarriorConfig};
 use crate::tiers::Tiers;
 use crate::transcript::Transcripts;
@@ -229,8 +230,10 @@ impl fmt::Debug for IssuesSide {
     }
 }
 
-/// The tasks side of the router: a synced taskwarrior replica when a sync URL is set, otherwise printing.
+/// The tasks side of the router: skift when an address is set, a synced taskwarrior replica when a
+/// sync URL is set, otherwise printing.
 pub enum TasksSide {
+    Skift { address: String },
     Taskwarrior(TaskwarriorConfig),
     Log,
 }
@@ -238,6 +241,7 @@ pub enum TasksSide {
 impl fmt::Debug for TasksSide {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            TasksSide::Skift { address } => f.debug_tuple("Skift").field(address).finish(),
             TasksSide::Taskwarrior(config) => f
                 .debug_tuple("Taskwarrior")
                 .field(&config.replica_dir)
@@ -268,7 +272,24 @@ pub fn choose(lookup: impl Fn(&str) -> Option<String>) -> Result<Choice, String>
         Some(token) => IssuesSide::Github { token },
         None => IssuesSide::Log,
     };
+    let skift = lookup("SKIFT_ADDRESS");
+    if skift.is_some() && lookup("TASKCHAMPION_SYNC_URL").is_some() {
+        // Two backlogs at once would file each task twice or half the time, so pick one.
+        return Err("SKIFT_ADDRESS and TASKCHAMPION_SYNC_URL are both set".to_string());
+    }
     let tasks = match lookup("TASKCHAMPION_SYNC_URL") {
+        None if skift.is_some() => {
+            let address = skift.expect("checked above");
+            // Upstream's client reads anything without a scheme as a socket path, so a bare
+            // hostname would start cleanly and fail every filing.
+            let web = address.starts_with("http://") || address.starts_with("https://");
+            if !web && !address.starts_with('/') {
+                return Err(
+                    "SKIFT_ADDRESS is not an http(s) URL or an absolute socket path".to_string(),
+                );
+            }
+            TasksSide::Skift { address }
+        }
         None => {
             // Without this, a lost URL line would fall back to printing, and a live run would
             // mark every task finding applied without filing it.
@@ -308,26 +329,54 @@ pub fn choose(lookup: impl Fn(&str) -> Option<String>) -> Result<Choice, String>
     Ok(Choice::Route { issues, tasks })
 }
 
-/// The taskwarrior settings `sync-check` uses, pointed at `replica_dir` instead of the daemon's own
-/// replica so the check starts empty and never touches the daemon's sqlite file.
+/// What `sync-check` checks: the tasks side the daemon would file to. No `Debug`, since the
+/// taskwarrior side holds the encryption secret.
+pub enum SyncCheck {
+    /// Pull into a throwaway replica at the given directory, never the daemon's sqlite file.
+    Taskwarrior(TaskwarriorConfig),
+    /// One authenticated read from skift.
+    Skift { address: String },
+}
+
+/// The tasks side `sync-check` checks. A taskwarrior side is pointed at `replica_dir` instead of
+/// the daemon's own replica, so the check starts empty.
 pub fn sync_check_config(
     lookup: impl Fn(&str) -> Option<String>,
     replica_dir: PathBuf,
-) -> Result<TaskwarriorConfig, String> {
+) -> Result<SyncCheck, String> {
     match choose(lookup)? {
         Choice::Route {
             tasks: TasksSide::Taskwarrior(mut config),
             ..
         } => {
             config.replica_dir = replica_dir;
-            Ok(config)
+            Ok(SyncCheck::Taskwarrior(config))
         }
-        Choice::Route { .. } => Err("TASKCHAMPION_SYNC_URL is not set".to_string()),
+        Choice::Route {
+            tasks: TasksSide::Skift { address },
+            ..
+        } => Ok(SyncCheck::Skift { address }),
+        Choice::Route { .. } => {
+            Err("neither SKIFT_ADDRESS nor TASKCHAMPION_SYNC_URL is set".to_string())
+        }
         Choice::StoreRequired => Err("DATABASE_URL is not set".to_string()),
     }
 }
 
-/// Builds the tracker a `Choice` names. Sync: nothing here opens a connection.
+/// Reads one page of nodes from skift, which proves the address answers and the caller's identity
+/// may read the graph. A wrong address or an unbound tailnet node fails here, not at the first filing.
+pub async fn skift_check(address: &str) -> Result<(), String> {
+    let client = skift::client::Connect::new(address).map_err(|err| err.0)?;
+    let list = serde_json::json!({"pageSize": 1, "view": "VIEW_REFS"});
+    client
+        .call("ListNodes", &list)
+        .await
+        .map(drop)
+        .map_err(|failure| failure.during("listing nodes").0)
+}
+
+/// Builds the tracker a `Choice` names. Sync: nothing here opens a connection. Panics when the
+/// skift client can't be built, as `all` does for any other bad configuration.
 pub fn tracker_from(choice: Choice) -> Arc<dyn Tracker> {
     let (issues, tasks) = match choice {
         Choice::StoreRequired => return Arc::new(StoreRequired),
@@ -341,6 +390,9 @@ pub fn tracker_from(choice: Choice) -> Arc<dyn Tracker> {
         IssuesSide::Log => Box::new(LogTracker),
     };
     let tasks: Box<dyn Tracker> = match tasks {
+        TasksSide::Skift { address } => Box::new(ProjectTargets(
+            SkiftTracker::new(&address).unwrap_or_else(|err| panic!("{}", err.0)),
+        )),
         TasksSide::Taskwarrior(config) => Box::new(Taskwarrior::new(config)),
         TasksSide::Log => Box::new(LogTracker),
     };
@@ -445,7 +497,10 @@ mod tests {
         let err = sync_check_config(|_| None, PathBuf::from("x"))
             .err()
             .unwrap();
-        assert_eq!(err, "TASKCHAMPION_SYNC_URL is not set");
+        assert_eq!(
+            err,
+            "neither SKIFT_ADDRESS nor TASKCHAMPION_SYNC_URL is set"
+        );
     }
 
     #[test]
@@ -457,7 +512,11 @@ mod tests {
             "DATABASE_URL" => Some("postgres://x".to_string()),
             _ => None,
         };
-        let config = sync_check_config(lookup, PathBuf::from("/tmp/check")).unwrap();
+        let SyncCheck::Taskwarrior(config) =
+            sync_check_config(lookup, PathBuf::from("/tmp/check")).unwrap()
+        else {
+            panic!("expected a taskwarrior check");
+        };
         assert_eq!(config.replica_dir, PathBuf::from("/tmp/check"));
     }
 

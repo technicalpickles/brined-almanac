@@ -229,3 +229,72 @@ fn alerts_client_present_with_a_token() {
     let lookup = |key: &str| (key == "GITHUB_ALERTS_TOKEN").then(|| "t".to_string());
     assert!(alerts_client_from(lookup).0.is_some());
 }
+
+#[test]
+fn a_skift_address_puts_skift_on_the_tasks_side() {
+    let choice = with(&[
+        ("DATABASE_URL", "postgres://db"),
+        ("SKIFT_ADDRESS", "https://skift.example.test"),
+    ])
+    .unwrap();
+    assert!(matches!(
+        choice,
+        Choice::Route { tasks: TasksSide::Skift { address }, .. } if address == "https://skift.example.test"
+    ));
+}
+
+#[test]
+fn skift_and_taskchampion_together_are_an_error() {
+    let mut env = taskchampion();
+    env.push(("DATABASE_URL", "postgres://db"));
+    env.push(("SKIFT_ADDRESS", "https://skift.example.test"));
+    assert_eq!(
+        with(&env).unwrap_err(),
+        "SKIFT_ADDRESS and TASKCHAMPION_SYNC_URL are both set"
+    );
+}
+
+#[test]
+fn skift_without_a_database_means_store_required() {
+    assert!(matches!(
+        with(&[("SKIFT_ADDRESS", "https://skift.example.test")]).unwrap(),
+        Choice::StoreRequired
+    ));
+}
+
+#[test]
+fn an_empty_skift_address_is_not_set() {
+    let choice = with(&[("DATABASE_URL", "postgres://db"), ("SKIFT_ADDRESS", "")]).unwrap();
+    assert!(matches!(
+        choice,
+        Choice::Route {
+            tasks: TasksSide::Log,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_skift_address_without_a_scheme_or_absolute_path_is_an_error() {
+    for bad in [
+        "skift.example.test",
+        "skift.example.test:8080",
+        "run/skift.sock",
+    ] {
+        let err = with(&[("DATABASE_URL", "postgres://db"), ("SKIFT_ADDRESS", bad)]).unwrap_err();
+        assert_eq!(
+            err, "SKIFT_ADDRESS is not an http(s) URL or an absolute socket path",
+            "{bad}"
+        );
+    }
+    for good in [
+        "http://skift.example.test",
+        "https://skift.example.test",
+        "/run/skift.sock",
+    ] {
+        assert!(
+            with(&[("DATABASE_URL", "postgres://db"), ("SKIFT_ADDRESS", good)]).is_ok(),
+            "{good}"
+        );
+    }
+}

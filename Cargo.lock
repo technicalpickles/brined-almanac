@@ -263,6 +263,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "skift",
  "taskchampion",
  "tempfile",
  "time",
@@ -2169,6 +2170,18 @@ dependencies = [
  "num-traits",
  "thiserror",
  "time",
+]
+
+[[package]]
+name = "skift"
+version = "0.0.0"
+source = "git+https://github.com/ivy/almanac?rev=786756f#786756fe0898d7ef1f1cb19ceb71059db462c984"
+dependencies = [
+ "almanac",
+ "hex",
+ "reqwest 0.13.5",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
