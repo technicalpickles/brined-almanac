@@ -506,7 +506,7 @@ A rollback swaps the binary as a deploy does, so it runs the same
 pending-event check and refuses while prod's `pending` table holds events
 ([steading-ai/almanac#10](https://github.com/steading-ai/almanac/issues/10)).
 Pass `--allow-pending` when you know the older binary reads those events, for
-example right after a restore from a dump (step 4 below):
+example as the last step of [Restore a dump](#restore-a-dump):
 
 ```sh
 mise run deploy -- --rollback <older sha> --allow-pending
@@ -521,36 +521,17 @@ running the new one. The failure prints the rollback command with the SHA
 that `prod` points at. Fix forward, or run it.
 
 Migrations are forward-only. If the newer build ran a migration that the older
-build does not know, the rollback fails or misbehaves. In that case, restore
-a dump taken before the migration (see Backups). A restore into a migrated
-database fails on existing tables, so recreate the database first. This uses
-`$STATE/backups/almanac-<date>.sql`; pick the dump you want.
-
-1. Stop the almanac container:
-
-   ```sh
-   env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused docker compose -f compose.prod.yaml stop almanac
-   ```
-
-2. Drop and recreate the database. This keeps the volume:
-
-   ```sh
-   env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused docker compose -f compose.prod.yaml exec db dropdb -U almanac --force almanac
-   env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused docker compose -f compose.prod.yaml exec db createdb -U almanac almanac
-   ```
-
-3. Restore the dump:
-
-   ```sh
-   env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused docker compose -f compose.prod.yaml exec -T db psql -v ON_ERROR_STOP=1 -U almanac almanac < "$STATE/backups/almanac-<date>.sql"
-   ```
-
-4. Roll back to the older images with `mise run deploy -- --rollback <older sha> --allow-pending`, as at the top of this section. `--allow-pending` is right here: the restored `pending` rows were written by the older binary, so it reads them.
+build does not know, the rollback fails or misbehaves. In that case, restore a
+dump taken before the migration with [Restore a dump](#restore-a-dump). Its
+last step is this rollback, run only after the restored store passes its
+gate.
 
 Never start the daemon on an empty store while issues or tasks filed by the
-old one exist. Restore the dump first. Run ids come from a Postgres sequence,
-so a fresh store starts again at `run-1`, and a tracker's retry check can then
-skip a new finding as already filed.
+old one exist, and never start it on a restored store before
+[Restore a dump](#restore-a-dump) has moved `run_seq`. A fresh store starts
+its run ids again at `run-1`, and a restored one starts again where the dump
+left off. Either way the trackers already hold some of those keys, so a new
+finding that gets one files nothing.
 
 Do not run `mise run deploy` to roll back. It rebuilds from the current commit
 and moves `prod` back.
@@ -898,8 +879,9 @@ skips new findings, and nothing logs an error. Almanac keys each effect
 `run_seq` at its value when the dump ran, so after a restore almanac hands out
 again the run ids it issued between the dump and the loss. Each tracker treats
 a key it already holds as a retry. The GitHub tracker finds the
-`<!-- almanac:<key> -->` marker on the old issue, and the skift tracker finds
-the `almanac-key:` label on the old node. A new finding that gets a reused key
+`<!-- almanac:<key> -->` marker on the old issue, the skift tracker finds the
+`almanac-key:` label on the old node, and the taskwarrior tracker finds the
+`almanac_key` attribute on the old task. A new finding that gets a reused key
 then files nothing. Step 4 of [Restore a dump](#restore-a-dump) moves
 `run_seq` past every reused id. The root fix is upstream, in
 [steading-ai/almanac#34](https://github.com/steading-ai/almanac/issues/34),
@@ -923,58 +905,119 @@ bad migration, not a lost Mac.
 
 ### Restore a dump
 
-Run these steps from the repo root, in one shell. If the `pgdata` volume is
-gone, run `mise run deploy --db-only` first, so `db` runs on a new volume.
+This covers both cases above: a lost `pgdata` volume and a bad migration. Run
+the steps from the repo root, in one shell. Each step ends by printing an
+`ok` line. If a step prints anything else, stop there and fix it before you
+go on.
 
-1. Define a helper that carries the prefix from
-   [the gotchas](#gotchas-for-hand-typed-compose-commands):
+1. Set `STATE` and define a helper that carries the prefix from
+   [the gotchas](#gotchas-for-hand-typed-compose-commands). Use the state
+   directory the stack deploys with:
 
    ```sh
+   STATE=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}
+   RESTORED=
    prod_compose() { env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused docker compose -f compose.prod.yaml "$@"; }
+   test -d "$STATE/backups" && echo "ok: STATE=$STATE"
    ```
 
 2. Stop the daemon and the `backup` service. The `backup` service dumps when
    it starts, and its dump of a half-restored store would replace that day's
-   good dump.
+   good dump. If the containers are gone, this does nothing.
 
    ```sh
-   prod_compose stop almanac backup
+   prod_compose stop almanac backup && echo "ok: stopped"
    ```
 
-3. Replace the database with the dump. Set `DUMP` to the dump you restore
-   from, usually the newest file in `$STATE/backups/`.
+   After a lost volume, start `db` on a new volume now, with almanac and
+   `backup` stopped:
+
+   ```sh
+   mise run deploy --db-only
+   ```
+
+3. Pick the dump, usually the newest `almanac-<date>.sql` in
+   `$STATE/backups/`, and copy it to a name the 14-day prune does not match.
+   The prune deletes `almanac-*.sql` when `backup` starts, and a dump taken
+   before a bad migration can be close to 14 days old.
 
    ```sh
    DUMP="$STATE/backups/almanac-<date>.sql"
-   prod_compose exec -T db dropdb -U almanac --if-exists almanac
-   prod_compose exec -T db createdb -U almanac almanac
-   prod_compose exec -T db psql -U almanac -d almanac -q -v ON_ERROR_STOP=1 < "$DUMP"
+   PINNED="$STATE/backups/pinned-${DUMP##*/}"
+   test -s "$DUMP" && cp "$DUMP" "$PINNED" && echo "ok: pinned $PINNED"
+   ```
+
+   Then replace the database with it. The chain stops at the first failure,
+   so a missing or empty dump never reaches `dropdb`. Only a restore that
+   succeeds sets `RESTORED`, which steps 4 and 5 require:
+
+   ```sh
+   test -s "$PINNED" &&
+     prod_compose exec -T db dropdb -U almanac --if-exists almanac &&
+     prod_compose exec -T db createdb -U almanac almanac &&
+     prod_compose exec -T db psql -U almanac -d almanac -q -v ON_ERROR_STOP=1 < "$PINNED" &&
+     RESTORED=$PINNED &&
+     echo "ok: restored $PINNED"
    ```
 
 4. Move `run_seq` past every id the lost store issued. Do this before almanac
    starts:
 
    ```sh
-   prod_compose exec -T db psql -U almanac -d almanac -c "SELECT setval('run_seq', greatest((SELECT last_value FROM run_seq), extract(epoch FROM now())::bigint));"
+   test -n "$RESTORED" &&
+     prod_compose exec -T db psql -U almanac -d almanac -v ON_ERROR_STOP=1 -c "SELECT setval('run_seq', greatest((SELECT last_value FROM run_seq), extract(epoch FROM now())::bigint));" &&
+     echo "ok: run_seq moved"
    ```
 
    The sequence jumps to the current Unix time in seconds, so new run ids look
    like `run-1796871621`. That value is above every id the lost store issued,
    as long as almanac started fewer runs than seconds passed since the last
-   restore. Almanac starts one run per new finding, far below one a second.
-   A second run of this step is safe, because `greatest` never moves the
-   sequence back. Almanac compares run ids only for equality, so the gap does
-   no harm.
+   restore. Runs come from scans, webhooks, transcripts and Bugsink events,
+   and they average far below one a second. A second run of this step is
+   safe, because `greatest` never moves the sequence back. Almanac orders runs
+   by seq or time, never by the text of their id, so the gap does no harm.
 
-5. Start both services again:
+5. Gate the restore. Go on only if every step above printed its `ok` line and
+   this one prints `ok` too. It checks that step 3 restored the dump, that the
+   store holds runs, and that `run_seq` holds a Unix time, which a restored
+   sequence never reaches:
 
    ```sh
-   prod_compose start almanac backup
+   runs= seq=
+   test -n "$RESTORED" &&
+     runs=$(prod_compose exec -T db psql -U almanac -d almanac -tAc "select count(*) from runs") &&
+     seq=$(prod_compose exec -T db psql -U almanac -d almanac -tAc "select last_value from run_seq") &&
+     [ "$runs" -gt 0 ] && [ "$seq" -gt 1000000000 ] &&
+     echo "ok: $runs runs, run_seq at $seq" ||
+     echo "STOP: the restore is not good (runs=$runs, run_seq=$seq); do not start almanac or backup"
    ```
 
-   Expect a second copy of each issue and node that almanac filed after the
-   dump. The restored store has no record of them, so each one files again
-   under a new key.
+   Starting `backup` in the next step writes a dump at once, so a bad store
+   that gets past this gate also lands in that day's dump.
+
+6. Start the stack again. Which command depends on the case. Do not run
+   `prod_compose start almanac backup`.
+
+   - After a lost volume, run `mise run deploy`. It recreates almanac and
+     `backup` on the current build. If it refuses over pending events, those
+     came from the dump. Run `mise run deploy -- --allow-pending` only when
+     the build that wrote them reads them.
+   - After a bad migration, roll back to the build from before it:
+
+     ```sh
+     mise run deploy -- --rollback <older sha> --allow-pending
+     ```
+
+     `start` would bring back the newer image, whose almanac reruns the bad
+     migration when it starts. `--allow-pending` is right here: the restored
+     `pending` rows were written by the older binary, so it reads them.
+
+7. Close the orphaned copies by hand. Each issue, skift node and taskwarrior
+   task that almanac filed after the dump ran files once more, under a new
+   key. The restored store has no record of the first copies, so Resolve
+   never closes them. Once almanac has caught up, look for pairs among what
+   it filed since the dump's date, and close the older copy of each. Once the
+   stack is healthy, delete `$PINNED`.
 
 ## First deploy, 2026-11
 
