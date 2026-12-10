@@ -22,7 +22,7 @@ Then one tail step after the lanes land: `ivy-feedback-draft`, which turns the I
 Not lanes:
 
 - **Resolve.** It lives only in open upstream PRs. The port carries it when Rust does. Nothing to do.
-- **Cutover decision.** Full cutover or exploration is Josh's call. It is the one question that gates whether `listeners-and-db` implementation is worth finishing, so that lane stops at the design and reports.
+- **Cutover decision.** Decided 2026-12-08: exploration, and Rust stays in service ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md) has why and when to revisit). `listeners-and-db` stops at the design.
 
 ## Rules for every lane
 
@@ -38,7 +38,7 @@ Not lanes:
 
 ## Gates the agents may not cross
 
-- No post, comment, issue, or PR on `ivy/almanac` or `steading-ai/almanac`.
+- No post, comment, issue, or PR on `steading-ai/almanac` or `steading-ai/almanac`.
 - No merge, no push to `go-port` or `main`, no force-push.
 - A lane may push its own `go-port-<lane>` branch and open a draft PR against `go-port`.
 - No change to the deployed service or to prod config.
@@ -50,7 +50,7 @@ Not lanes:
 The ADR says agreement between the Go report and the Rust report for the same inputs is the evidence a workflow ported. Today the port is checked only against the Rust unit tests.
 
 1. Read-only first: find what each side can emit for the same input (`check`, `backfill`, the scan outputs), and pick the smallest comparable surface. Record the choice and why in the report.
-2. Build `compare` to run both on recorded fixtures and diff states and effects. Ivy's Go renovate almanac has the same verb against its Rust one, so read it first for shape.
+2. Build `compare` to run both on recorded fixtures and diff states and effects. The Go renovate almanac upstream has the same verb against its Rust one, so read it first for shape.
 3. Cover the three workflows. A disagreement is a finding, not something to paper over: list each with the input that shows it.
 4. Default if the Rust side cannot be driven non-interactively: compare against Rust test fixtures instead, and say so.
 
@@ -88,7 +88,7 @@ Go reports `runs_per_hour_cap=none` where Rust declares 1000 per workflow.
 
 1. Find where the Rust value is declared and where Go's `DefaultLimits` or a model's own budget would take it.
 2. Declare it on each model and prove `check` reports it. Test that exceeding it is refused.
-3. If Ivy's library offers no per-model field, say so as import friction and stop. Do not patch around it.
+3. If almanac's library offers no per-model field, say so as import friction and stop. Do not patch around it.
 
 ### outbox-key
 

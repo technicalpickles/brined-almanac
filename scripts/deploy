@@ -62,8 +62,8 @@ if ((${#missing[@]})); then
   echo "deploy: missing in $STATE: ${missing[*]}; see $runbook" >&2
   exit 1
 fi
-if ! grep -q '^TASKCHAMPION_SYNC_URL=.' "$STATE/prod.env"; then
-  echo "deploy: $STATE/prod.env has no TASKCHAMPION_SYNC_URL= line with a value; see $runbook" >&2
+if ! grep -qE '^(TASKCHAMPION_SYNC_URL|SKIFT_ADDRESS)=.' "$STATE/prod.env"; then
+  echo "deploy: $STATE/prod.env has no TASKCHAMPION_SYNC_URL= or SKIFT_ADDRESS= line with a value; see $runbook" >&2
   exit 1
 fi
 echo "deploy: state dir ok ($STATE)"
@@ -145,10 +145,11 @@ OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN \
   op run --env-file prod.secrets.env -- docker compose -f compose.prod.yaml up -d --wait
 echo "deploy: stack is up"
 
-# Pulls the real history into a throwaway replica, so a wrong URL, client id or secret fails the
-# deploy instead of the first filing. The stack is already up; the failure leaves it running.
+# Checks the tasks side (a taskchampion pull into a throwaway replica, or one skift read), so a wrong
+# address or credential fails the deploy instead of the first filing. The stack is already up; the
+# failure leaves it running.
 if ! compose exec -T almanac brined-almanac sync-check; then
-  echo "deploy: taskchampion sync-check failed; the stack is up but cannot file tasks, see $runbook" >&2
+  echo "deploy: tasks sync-check failed; the stack is up but cannot file tasks, see $runbook" >&2
   exit 1
 fi
 

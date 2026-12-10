@@ -2,6 +2,7 @@
   "kind": "stale",
   "project": "brined-almanac",
   "subject": "mac.stale.2026-11-10T14:29Z",
+  "outage": "mac.stale",
   "host": "mac",
   "check": null,
   "status": null,

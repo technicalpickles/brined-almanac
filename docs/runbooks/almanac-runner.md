@@ -1,6 +1,6 @@
 # Runbook: the almanac-runner VM
 
-almanac-work runs unattended in an OrbStack VM on the Mac, as its own Linux user, with its own
+farmhand runs unattended in an OrbStack VM on the Mac, as its own Linux user, with its own
 credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowers/specs/2026-12-06-almanac-runner-vm-design.md).
 
 ## What runs where
@@ -8,13 +8,14 @@ credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowe
 | Piece | Where | What it does |
 |---|---|---|
 | `almanac-runner` | OrbStack VM on the Mac, Ubuntu, isolated | Hosts the job. User `runner` lingers, so its timers run with nobody logged in. The VM sees no Mac files except three mounted directories (below). |
-| `almanac-work-<repo>.timer` | systemd user units for `runner` | brineworks at minute 17 of even hours, pickleclaw at minute 17 of odd hours. Each starts `scripts/almanac-work-run --when-idle <repo>`. |
+| `farmhand-<repo>.timer` | systemd user units for `runner` | brineworks at minute 17 of even hours, pickleclaw at minute 17 of odd hours. Each starts `scripts/farmhand-run --when-idle <repo>`. |
 | `~runner/brined-almanac` | VM | A public HTTPS clone of `main`. Every tick fast-forwards it before running. |
 | `~runner/.config/almanac-runner/env` | VM | Written by the bootstrap. Points the wrapper at the Mac's transcripts, state and log directory through the OrbStack mount. |
+| `runner/mise.toml` | this repository; `~runner/.config/mise/config.toml` links to it | Pins `gh`, installed by mise rather than apt, whose `gh` lags GitHub's API. The tick's pull brings a bump, and the next `gh` call installs it. The env file sets `MISE_IGNORED_CONFIG_PATHS` so the checkout's dev `mise.toml` doesn't load. |
 | `~runner/.config/almanac-runner/op-token` | VM, mode 600 | The 1Password service account token. Placed once, by hand. |
-| 1Password vault `almanac-runner` | 1Password | `github-pat` and `claude-setup-token`, field `credential`. Nothing else. |
-| Run logs and `.last-ok-<repo>` | the Mac's almanac-work log directory, written through the mount | Same place the LaunchAgents logged to. |
-| `checks/almanac-work-age` | the Mac's host-state collector | Turns a stale `.last-ok-<repo>` into a taskwarrior task. |
+| 1Password vault `almanac-runner` | 1Password | `github-app` (fields `client-id` and `private-key.pem`, see "GitHub App"), and `github-pat` and `claude-setup-token`, field `credential`. Nothing else. |
+| Run logs and `.last-ok-<repo>` | the Mac's farmhand log directory, written through the mount | Same place the LaunchAgents logged to. |
+| `checks/farmhand-age` | the Mac's host-state collector | Turns a stale `.last-ok-<repo>` into a taskwarrior task. |
 | `.awaiting-<repo>` and `checks/almanac-awaiting` | log directory; the Mac's host-state collector | Lists worked reports still open, and turns a day of them waiting into a taskwarrior task. |
 
 `scripts/runner-vm-bootstrap` builds the VM and `scripts/runner-vm-bootstrap --verify` checks it.
@@ -23,7 +24,7 @@ Both run on the Mac and are safe to re-run.
 The VM is created with OrbStack's `--isolated`, so it can't read or write the Mac's home. It mounts,
 at the same paths as on the Mac, only what the job needs: `~/.claude/projects` (the budget rule
 reads transcript times), the prod puller's `transcripts` directory under the brined-almanac state
-directory (for `tool-calls.py`), and the almanac-work log directory (run logs and markers). Mounts
+directory (for `tool-calls.py`), and the farmhand log directory (run logs and markers). Mounts
 are fixed when the VM is created. To change them, `orb delete almanac-runner` and run the bootstrap
 again, then redo one-time step 5.
 
@@ -75,6 +76,24 @@ gets a terminal, and make sure the OrbStack app is running, since `orb` talks to
 
 7. Tell the agent session "credentials done". It runs a dry run, enables the timers, and retires
    the LaunchAgents (the plan's `cutover` step).
+
+## Names from before farmhand
+
+The worker was called almanac-work until 2026-12-08, and the runner moved to `farmhand-<repo>` timers
+that day. A runner that still has `almanac-work-<repo>` timers fails every tick, because
+`scripts/almanac-work-run` is gone. Fix it from a shell in the VM as `runner`:
+
+```bash
+cd ~/brined-almanac && scripts/install-farmhand --systemd
+```
+
+It installs the `farmhand-<repo>` timers and removes any `almanac-work-<repo>` ones. Running it again
+changes nothing.
+
+Some names stayed on purpose. The `ALMANAC_WORK_*` environment variables and the log directory
+`~/.local/state/brined-almanac/almanac-work/` are set when the VM is built, and the log directory
+is a mount fixed at creation, so renaming them means rebuilding the VM. The `# almanac-case`
+marker stays because comments already posted carry it. The VM is still `almanac-runner`.
 
 ## Rotating the GitHub token
 
@@ -129,14 +148,14 @@ Cutover:
 
 1. Land the minter and the wrapper change (`scripts/github-app-token`, `load_runner_credentials`),
    and update the VM's checkout. The 55-minute tick timeout lands with them: installation tokens
-   last an hour, so a run must not outlive one. Re-run `scripts/install-almanac-work` for the
+   last an hour, so a run must not outlive one. Re-run `scripts/install-farmhand` for the
    timeout, and `scripts/runner-vm-bootstrap` for `openssl`.
 2. Do the one-time steps.
 3. Run one tick by hand on the VM and read its log. The timer's unit runs with `--when-idle`, so
    starting it can skip on the budget rule; run the wrapper without that flag instead:
 
    ```bash
-   systemd-run --user --unit=almanac-cutover-check --collect ~/brined-almanac/scripts/almanac-work-run brineworks
+   systemd-run --user --unit=almanac-cutover-check --collect ~/brined-almanac/scripts/farmhand-run brineworks
    journalctl --user --since -5min
    ```
 
@@ -148,7 +167,7 @@ Cutover:
    `scripts/almanac-gh search-code` works with one.
 5. Leave the PAT in place for a week of clean ticks.
 6. Revoke the PAT on GitHub, delete `github-pat` from the vault, and remove the PAT branch from
-   `load_github_credential` in `scripts/almanac-work-run`.
+   `load_github_credential` in `scripts/farmhand-run`.
 
 Rollback, before step 6: rename or delete the `github-app` item in 1Password. The next tick
 doesn't find it and reads `github-pat`. From a phone, no deploy. After step 6 there's no PAT to
@@ -178,24 +197,24 @@ read, Metadata read): add it on the App's page, then accept the change on the in
 
 `claude setup-token` tokens last a year. Before the date noted in the `claude-setup-token` item,
 repeat one-time step 4 and overwrite the item's `credential` field. If it lapses first,
-`almanac-work-age` goes CRITICAL within 12 hours (see below).
+`farmhand-age` goes CRITICAL within 12 hours (see below).
 
 ## Pausing
 
 Stop one repository's timer:
 
 ```bash
-orb -m almanac-runner -u runner systemctl --user disable --now almanac-work-brineworks.timer
+orb -m almanac-runner -u runner systemctl --user disable --now farmhand-brineworks.timer
 ```
 
 Start it again:
 
 ```bash
-orb -m almanac-runner -u runner systemctl --user enable --now almanac-work-brineworks.timer
+orb -m almanac-runner -u runner systemctl --user enable --now farmhand-brineworks.timer
 ```
 
-Use `almanac-work-pickleclaw.timer` for the other one. A paused repo stops writing its marker, so
-`almanac-work-age` will flag it after 6 hours. That's expected.
+Use `farmhand-pickleclaw.timer` for the other one. A paused repo stops writing its marker, so
+`farmhand-age` will flag it after 6 hours. That's expected.
 
 To stop everything at once, stop the VM: `orb stop almanac-runner`.
 
@@ -207,7 +226,7 @@ describe the format.
 
 To change them, edit `budget.toml` on main, from GitHub's web editor on a phone or through a PR.
 The VM pulls main before every tick, so the change applies at the next one. If the file doesn't
-parse, ticks fail with "budget.toml is invalid" and `almanac-work-age` flags them; CI runs
+parse, ticks fail with "budget.toml is invalid" and `farmhand-age` flags them; CI runs
 `scripts/budget-check --check` on it too.
 
 Each `--when-idle` tick appends its decision to `ticks.jsonl` in the log directory: the time, the
@@ -220,13 +239,13 @@ jq -r '[.at, .target, .decision, .window, .idle_minutes] | @tsv' ~/.local/state/
 
 ## Reading a run
 
-Each case writes `<time>-<repo>.jsonl`, `.err` and `.summary.json` to the almanac-work log
+Each case writes `<time>-<repo>.jsonl`, `.err` and `.summary.json` to the farmhand log
 directory on the Mac (`~/.local/state/brined-almanac/almanac-work/`), as the LaunchAgents did.
 
 The wrapper's own lines (skips, failures, the summary line) go to the journal in the VM:
 
 ```bash
-orb -m almanac-runner -u runner journalctl --user -u almanac-work-brineworks.service -n 50
+orb -m almanac-runner -u runner journalctl --user -u farmhand-brineworks.service -n 50
 ```
 
 Which worked reports are waiting on a decision, as of the last tick (see below):
@@ -241,9 +260,9 @@ When the next ticks are due:
 orb -m almanac-runner -u runner systemctl --user list-timers
 ```
 
-## When almanac-work-age goes CRITICAL
+## When farmhand-age goes CRITICAL
 
-`almanac-work-age` reads `.last-ok-<repo>` in the log directory. The wrapper writes it at the end
+`farmhand-age` reads `.last-ok-<repo>` in the log directory. The wrapper writes it at the end
 of every tick that finished cleanly, skips included. WARNING means no clean tick for 6 hours
 (three missed ticks), CRITICAL means 12 hours, and "has no ok tick recorded" means it has never
 written one.
@@ -273,7 +292,7 @@ Every `--when-idle` tick lists the repo's open almanac reports, budget skips inc
 `.awaiting-<repo>` in the log directory: the worked ones (at least one comment), each with its
 number, URL, the time of its latest comment, and its hold, oldest first. The hold is the task in the
 report's `<n>: hold until <task uuid>` line under `close:` in the latest `# almanac-case` block a
-worker posted, or null. A failed write fails the tick, so `almanac-work-age` catches it.
+worker posted, or null. A failed write fails the tick, so `farmhand-age` catches it.
 
 The check, which runs on the Mac where taskwarrior is, sorts each report:
 
@@ -298,7 +317,7 @@ it once the reports are decided.
 
 A missing `.awaiting-<repo>` reads as "not reported yet", and an old one still counts its waits up
 to now. Neither is a new alert, because the wrapper writes the file on every clean tick, and ticks
-that stopped are `almanac-work-age`'s job. A file that doesn't parse, or a `task` call that fails,
+that stopped are `farmhand-age`'s job. A file that doesn't parse, or a `task` call that fails,
 is UNKNOWN.
 
 To clear it, decide each waiting report: close it, or hold it on a task. Commenting `close:` with

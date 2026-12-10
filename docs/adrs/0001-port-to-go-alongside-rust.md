@@ -2,11 +2,17 @@
 
 ## Status
 
-Proposed for the `go-port` branch. The Rust implementation stays in the tree and in service until the operator decides on a cutover.
+Accepted as exploration, 2026-12-08. Rust stays in service, and there is no cutover date.
+
+The cutover question came due when skift became the backlog ([ADR 0003](0003-almanac-files-work-workers-claim-it.md)), because the skift tracker would otherwise be wired twice. Rust wins for now on the record, not on taste. The skift tracker exists only in upstream's Rust `main` ([steading-ai/almanac#42](https://github.com/steading-ai/almanac/pull/42), [#43](https://github.com/steading-ai/almanac/pull/43)). Upstream's `go-rewrite` has `Resolve` (`engine/resolve.go`) but no skift tracker, has no pull request, and on 2026-12-08 was 116 commits ahead of `main` and 10 behind. Cutting over now means porting the skift tracker to Go upstream first, and it moves the one service everything else waits on onto an engine whose surface is still moving.
+
+So the skift tracker and the router change land in Rust only, and the Go side records them as a gap in [porting-plan.md](../porting-plan.md). The port keeps going as exploration: `compare`, read-only, its own ports and database (ADR 0002).
+
+Revisit when upstream merges `go-rewrite` into `main`, if it does. Until then brined stays on Rust. At that point the gap is a port of one tracker, not a design question.
 
 ## Context
 
-brined-almanac is built on [steading-ai/almanac](https://github.com/steading-ai/almanac) (formerly ivy/almanac, which redirects), pinned in `Cargo.toml` at `b8bdefa`. Upstream's author is rewriting almanac in Go on the `go-rewrite` branch of that repository, recorded in her [ADR 0002](https://github.com/steading-ai/almanac/blob/go-rewrite/docs/adrs/0002-go-and-a-workflow-model.md). In that design a workflow is no longer Rust code. It is a checked data model built by a Go DSL, and an engine interprets it. The branch had no pull request and was 115 commits ahead of upstream's `main` when this ADR was written. On 2026-11-12 it was still 115 ahead and 0 behind, with no pull request and no tags, so the Go port is not on upstream's `main`, which is still Rust and whose tip is this repo's pin. Like the Rust pin, it has no tracker `Resolve` effect. That effect exists only in open PRs ([ivy/almanac#33](https://github.com/steading-ai/almanac/pull/33), brined [#38](https://github.com/technicalpickles/brined-almanac/pull/38)).
+brined-almanac is built on [steading-ai/almanac](https://github.com/steading-ai/almanac) (formerly ivy/almanac, which redirects), pinned in `Cargo.toml` at `b8bdefa`. almanac is being rewritten in Go on the `go-rewrite` branch of that repository, recorded in its [ADR 0002](https://github.com/steading-ai/almanac/blob/go-rewrite/docs/adrs/0002-go-and-a-workflow-model.md). In that design a workflow is no longer Rust code. It is a checked data model built by a Go DSL, and an engine interprets it. The branch had no pull request and was 115 commits ahead of upstream's `main` when this ADR was written. On 2026-11-12 it was still 115 ahead and 0 behind, with no pull request and no tags, so the Go port is not on upstream's `main`, which is still Rust and whose tip is this repo's pin. Like the Rust pin, it has no tracker `Resolve` effect. That effect exists only in open PRs ([ivy/almanac#33](https://github.com/steading-ai/almanac/pull/33), brined [#38](https://github.com/technicalpickles/brined-almanac/pull/38)).
 
 Staying on the Rust pin works today. It leaves brined on the Rust side of a library whose author is working on the Go side. A port waits for upstream's Go surface to settle, but the work that does not depend on it can start now.
 

@@ -2,6 +2,7 @@
   "kind": "check",
   "project": "home.lab",
   "subject": "picklelab.gh-auth.2026-11-10T14:50Z",
+  "outage": "picklelab.gh-auth",
   "host": "picklelab",
   "check": "gh-auth",
   "status": "critical",

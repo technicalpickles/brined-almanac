@@ -169,6 +169,12 @@ TASKCHAMPION_SYNC_URL=https://taskchampion.<tailnet>.ts.net
   in place of `<tailnet>`. It is not a secret, so it lives here and not in
   1Password. With it set, the almanac files tasks through its replica in the
   `taskchampion` volume.
+- `SKIFT_ADDRESS` sends `task:` targets to skift instead: its `https://` URL,
+  `http://` URL, or an absolute unix socket path. A bare hostname is refused at
+  startup. A `task:<project>` finding becomes a node in the skift project
+  `<project>`. Set it in place of `TASKCHAMPION_SYNC_URL`, not beside it: the
+  almanac refuses to start with both. Switch in the order under "Switching
+  tasks to skift".
 - `ALMANAC_SCAN_INTERVAL_MINUTES` is optional. The default is 15.
 - `PULL_INTERVAL_MINUTES` is optional. The default is 10.
 
@@ -403,15 +409,17 @@ The task checks that `$STATE` has `prod.env`,
 `known_hosts`, and `transcripts/`, then fetches `tiers.toml` from the vault.
 It refuses while prod's `pending` table holds events: a binary with a different payload shape fails them, and their
 delivery ids stay seen, so they never run
-([ivy/almanac#10](https://github.com/steading-ai/almanac/issues/10)). Let them run on
+([steading-ai/almanac#10](https://github.com/steading-ai/almanac/issues/10)). Let them run on
 the current binary first, or pass `--allow-pending` when you know the payload
 shape did not change. It then builds both images with the short commit SHA and
 the `prod` tag, runs `docker compose up -d --wait` under one `op run`, and
-then runs `brined-almanac sync-check` in the almanac container. That pulls
-the taskchampion server's whole history into a throwaway replica, so a wrong
-sync URL, client id or encryption secret fails the deploy instead of the
-first filing. It writes nothing to the server. An empty history also fails,
-because nothing was decrypted. The stack stays up when it fails. Last, the
+then runs `brined-almanac sync-check` in the almanac container. With
+taskchampion, that pulls the server's whole history into a throwaway replica,
+so a wrong sync URL, client id or encryption secret fails the deploy instead
+of the first filing. It writes nothing to the server. An empty history also
+fails, because nothing was decrypted. With skift, it reads one page of nodes,
+so a wrong address, or a container whose traffic doesn't reach skift as the
+Mac's tailnet node, fails the deploy the same way. The stack stays up when it fails. Last, the
 task prints `ps` and the `/healthz` response.
 
 To run a verb against prod's store with prod's token:
@@ -426,6 +434,47 @@ The `--` hands the verb and its arguments to `brined-almanac` in the running
 not arrive, run the `exec` by hand with `env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused docker compose -f compose.prod.yaml exec almanac brined-almanac <verb>`.
 
 To change `prod.env`, edit it and run `mise run deploy`.
+
+## Switching tasks to skift
+
+The taskwarrior import (`bin/skift-import-taskwarrior` in dotfiles) reads the
+Mac's `task export` once. Anything the almanac files to taskwarrior after that
+export is marked delivered in the almanac's store and never reaches skift, and
+rerunning the import duplicates whole projects. So stop filing first:
+
+1. Stop the almanac container (`docker compose -f compose.prod.yaml stop
+   almanac` with the usual prefix). The puller can keep running.
+2. `task sync` on the Mac, so the export has everything the almanac filed.
+3. Run the import with `--apply`.
+4. In `prod.env`, replace `TASKCHAMPION_SYNC_URL` with `SKIFT_ADDRESS`.
+5. `mise run deploy`. Its `sync-check` reads from skift as the container sees
+   it, so a reachability or identity problem stops here.
+6. Watch the first scan. Tasks the import brought across carry their
+   `almanac-key:` labels, so it should file nothing new.
+
+Switched on 2026-12-10 at 01:44 UTC. No tasks were created or changed in
+taskwarrior between the import and the switch, so the catch-up import sent
+nothing. The first scan reported `found 37, queued 0, unchanged 37`.
+
+Skift dedupes and resolves within one project, where taskwarrior matched a
+key in any project. A task moved to another project by hand before the import
+lands under its new project, so a host-state recovery won't close it and a
+retry would file it again in the old one. Check `task almanac_key.any: export`
+for moved tasks before step 3.
+
+The import was applied on 2026-12-10 at 00:41:50 UTC, ahead of the switch,
+with the almanac still filing to taskwarrior. So at switch time, replace step 3
+with an import of only the tasks created since then:
+
+```sh
+task sync
+task entry.after:2026-12-10T00:41:50Z export > /tmp/since-import.json
+bin/skift-import-taskwarrior --input /tmp/since-import.json --apply --address <skift URL>
+```
+
+That sends only the new nodes for each project they touch. The importer has
+not been run against a project that already exists yet, so check one project
+afterwards: its old nodes should not be duplicated.
 
 ## Rollback
 
@@ -565,8 +614,10 @@ times `PULL_INTERVAL_MINUTES`. That means one of three things:
 - Run `mise run prod -- check`. A failure here points at the database or the
   GitHub token.
 - If nothing files, check that `prod.env` has `ALMANAC_MODE=live`.
-- Run `mise run prod -- sync-check` to test the taskchampion side alone. It
-  prints `sync ok, pulled N task(s)` or `Failed to synchronize with server`.
+- Run `mise run prod -- sync-check` to test the tasks side alone. With
+  `SKIFT_ADDRESS` set it prints `skift ok, listed nodes` or says why the
+  listing failed. With taskchampion it prints `sync ok, pulled N task(s)` or
+  `Failed to synchronize with server`.
   The failure does not say why. A wrong `client_id`, a wrong
   `encryption_secret` and an unreachable host all read the same, so compare
   the container's values against the Mac's (hash them, never print them) and
@@ -583,7 +634,8 @@ times `PULL_INTERVAL_MINUTES`. That means one of three things:
   the daemon crash-loops and `mise run prod -- check` cannot run. A missing
   variable named there means `prod.env` or the `taskchampion` item in
   1Password is incomplete. A missing `TASKCHAMPION_SYNC_URL` with the secrets
-  present fails the same way, and `scripts/deploy` refuses it before building.
+  present fails the same way. `scripts/deploy` refuses a `prod.env` with
+  neither `TASKCHAMPION_SYNC_URL` nor `SKIFT_ADDRESS` before building.
 - If `mise run deploy` fails on a `:?` message, you ran `up` by hand. Use
   `mise run deploy`.
 
@@ -868,3 +920,33 @@ Deployed 2026-11-08 from branch `prod-on-the-mac` at `6125d77`, after main
   `5bbecd8` with an explicit `mode=0700,uid=10002,gid=10002`; redeployed, and
   a second restart came back with all three healthy, the puller at 0
   restarts and a fresh `.last-pull`, `check` ok, and nothing new filed.
+
+## Resolve deploy
+
+The first deploy with the Resolve effect, which lets host-state close its own
+tasks, changes two things that a running prod notices once. Neither recurs on
+later deploys.
+
+- Before it, let prod's pending events run on the old binary, and don't pass
+  `--allow-pending`. A host-state event now carries an `outage` field, so one
+  the old build queued is malformed on the new binary, and its delivery ID
+  stays seen, so it never runs.
+- After it, close by hand what the old build filed. The old build keyed each
+  run by its outage, and a close resolves what `<host>.<check>` or
+  `<host>.stale` filed, so it never reaches them. While such an outage lasts,
+  the new build files nothing new for it either, because its delivery ID was
+  already seen. List them with:
+
+  ```sh
+  task status:pending almanac_key.any: description~host-state:
+  ```
+
+  Close each one whose check has been ok for over an hour in
+  `$STATE/host-state/<host>.json`, or whose host's report is current again.
+  One that is still failing waits until it recovers.
+  `tests/resolve_flow.rs` replays this upgrade in
+  `a_task_filed_before_resolve_stays_open_until_closed_by_hand`.
+
+Before the deploy, 2026-11-11: `53db253c` (timer-nikke-sync on picklelab) was
+the only open task, and was closed by hand once the report showed the check ok
+since 18:02Z.

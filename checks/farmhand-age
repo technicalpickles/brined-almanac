@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Reads the .last-ok-<repo> markers the almanac-work wrapper writes after each clean tick.
+# Reads the .last-ok-<repo> markers the farmhand wrapper writes after each clean tick.
 log_dir=${ALMANAC_WORK_LOG_DIR:-$HOME/.local/state/brined-almanac/almanac-work}
 repos=${ALMANAC_WORK_REPOS:-brineworks pickleclaw}
 # Brineworks and pickleclaw each tick every two hours, so 6h is three missed ticks.
@@ -62,7 +62,7 @@ elif [ "$worst_rank" -eq 0 ]; then
   worst_text=${worst_text%, }
 fi
 
-line="ALMANAC-WORK $worst_text"
+line="FARMHAND $worst_text"
 if [ "${#perf[@]}" -gt 0 ]; then
   line="$line | ${perf[*]}"
 fi

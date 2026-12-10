@@ -3,7 +3,7 @@
     "allow": [
       "Bash(gh auth status)",
       "Bash(scripts/almanac-gh *)",
-      "Bash(python3 .claude/skills/almanac-work/scripts/tool-calls.py *)",
+      "Bash(python3 .claude/skills/farmhand/scripts/tool-calls.py *)",
       "Bash(mkdir -p .scratch/*)",
       "Bash(command -v task)"
     ],

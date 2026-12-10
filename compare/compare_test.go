@@ -91,6 +91,26 @@ func TestARustRunIsReadWithItsWorkflowEffectsAndStatuses(t *testing.T) {
 	}
 }
 
+func TestARustResolveIsReadAsAnEffectWithItsEvidenceAndItsPrintingIsNotAFiling(t *testing.T) {
+	side := rustSide(t, printed(
+		"RESOLVE key=run-1:0 target=task:brined-almanac item=Filed([])\nhost-state: gh-auth ok on mac\n"+
+			"FILE key=run-1:1 target=task:brined-almanac title=\"t\"\nbody\n",
+		recorded(t, "Queued",
+			`Ran { run_id: "run-1", workflow: "host-state", effects: [Resolve { target: Slug("task:brined-almanac"), item: Filed { key: "mac.gh-auth" }, evidence: Title("host-state: gh-auth ok on mac") }, File { title: Title("t"), target: Slug("task:brined-almanac"), body: Untrusted(..) }], denied: [] } recorded as [Applied, Applied]`)))
+	want := []compare.Run{{
+		Workflow: "host-state", Result: "ran",
+		Effects: []compare.Effect{
+			{Kind: "resolve", Title: "host-state: gh-auth ok on mac", Target: "task:brined-almanac"},
+			{Kind: "file", Title: "t", Target: "task:brined-almanac"},
+		},
+		Recorded: []string{"applied", "applied"},
+		Filed:    []compare.Filed{{Key: "{run}:1", Body: compare.Body{"body"}}},
+	}}
+	if !reflect.DeepEqual(side.Runs, want) {
+		t.Errorf("%+v", side.Runs)
+	}
+}
+
 func TestARustRunThatEndedEarlyIsReadWithItsReason(t *testing.T) {
 	side := rustSide(t, recorded(t, "Queued",
 		`Stopped { run_id: "run-1", workflow: "host-state", reason: "nothing to do" }`,

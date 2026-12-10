@@ -98,6 +98,20 @@ impl<I: Tracker, T: Tracker> Tracker for Router<I, T> {
             Some(Err(why)) => Box::pin(async move { Err(not_a_task_target(target, &why)) }),
         }
     }
+
+    fn resolve<'a>(
+        &'a self,
+        key: &'a str,
+        target: &'a Slug,
+        item: &'a Resolving,
+        evidence: &'a str,
+    ) -> BoxFuture<'a, Result<(), StepError>> {
+        match Project::from_target(target) {
+            None => self.issues.resolve(key, target, item, evidence),
+            Some(Ok(_)) => self.tasks.resolve(key, target, item, evidence),
+            Some(Err(why)) => Box::pin(async move { Err(not_a_task_target(target, &why)) }),
+        }
+    }
 }
 
 /// A boxed tracker, so the router's two sides can be chosen at runtime. The orphan rule rules
@@ -124,6 +138,77 @@ impl Tracker for AnyTracker {
         body: &'a Untrusted<String>,
     ) -> BoxFuture<'a, Result<(), StepError>> {
         self.0.ask(key, target, pull, question, body)
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        key: &'a str,
+        target: &'a Slug,
+        item: &'a Resolving,
+        evidence: &'a str,
+    ) -> BoxFuture<'a, Result<(), StepError>> {
+        self.0.resolve(key, target, item, evidence)
+    }
+}
+
+/// Hands the inner tracker the bare project of a `task:<project>` target. Skift's tracker makes
+/// the whole target its project, and the taskwarrior import named projects without the prefix,
+/// so a node filed under `task:picklehome` has to land in `picklehome` for the key labels the
+/// import carried over to dedupe against it.
+pub struct ProjectTargets<T>(pub T);
+
+impl<T> ProjectTargets<T> {
+    fn project(target: &Slug) -> Result<Slug, StepError> {
+        match Project::from_target(target) {
+            Some(Ok(project)) => Ok(project
+                .as_str()
+                .parse()
+                .expect("a validated project name is a valid slug")),
+            Some(Err(why)) => Err(not_a_task_target(target, &why)),
+            None => Err(not_a_task_target(target, "no task: prefix")),
+        }
+    }
+}
+
+impl<T: Tracker> Tracker for ProjectTargets<T> {
+    fn file<'a>(
+        &'a self,
+        key: &'a str,
+        target: &'a Slug,
+        title: &'a str,
+        body: &'a Untrusted<String>,
+    ) -> BoxFuture<'a, Result<(), StepError>> {
+        Box::pin(async move {
+            let project = Self::project(target)?;
+            self.0.file(key, &project, title, body).await
+        })
+    }
+
+    fn ask<'a>(
+        &'a self,
+        key: &'a str,
+        target: &'a Slug,
+        pull: Option<u64>,
+        question: &'a str,
+        body: &'a Untrusted<String>,
+    ) -> BoxFuture<'a, Result<(), StepError>> {
+        Box::pin(async move {
+            let project = Self::project(target)?;
+            self.0.ask(key, &project, pull, question, body).await
+        })
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        key: &'a str,
+        target: &'a Slug,
+        item: &'a Resolving,
+        evidence: &'a str,
+    ) -> BoxFuture<'a, Result<(), StepError>> {
+        Box::pin(async move {
+            let project = Self::project(target)?;
+            self.0.resolve(key, &project, item, evidence).await
+        })
     }
 }
 

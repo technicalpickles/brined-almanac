@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run one unattended almanac-work case.
-#   scripts/almanac-work-run [--when-idle] <repo | issue url | task uuid> [extra args...]
+# Run one unattended farmhand case.
+#   scripts/farmhand-run [--when-idle] <repo | issue url | task uuid> [extra args...]
 # --when-idle applies the budget rule (docs/vision.md) and skips a repo with nothing unworked; the
 # LaunchAgent passes it. Refuses to start when the run would silently degrade (see preflight).
 set -euo pipefail
@@ -12,7 +12,7 @@ target=""
 args=("$@")
 
 # The LaunchAgent appends every run to one log, so each line carries its time.
-say() { printf '%s almanac-work-run: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+say() { printf '%s farmhand-run: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 fail() { say "$*" >&2; exit 1; }
 skip() { say "skip: $*"; mark_ok; exit 0; }
 
@@ -79,7 +79,7 @@ update_checkout() {
   git -C "$repo_root" merge --ff-only --quiet '@{u}' || fail "checkout at $repo_root could not fast-forward"
   [[ $(git -C "$repo_root" rev-parse HEAD) != "$before" ]] || return 0
   export ALMANAC_WORK_RUN_UPDATED=1
-  exec "$repo_root/scripts/almanac-work-run" "${args[@]}"
+  exec "$repo_root/scripts/farmhand-run" "${args[@]}"
 }
 
 # The marker the Mac health check reads: epoch seconds of the last tick that ended cleanly, skips
@@ -102,7 +102,7 @@ preflight() {
   plugins="$(claude plugin list --json)"
   for p in "${required_plugins[@]}"; do
     jq -e --arg p "$p" 'any(.[]; (.id | startswith($p + "@")) and .enabled)' <<<"$plugins" >/dev/null \
-      || fail "plugin '$p' is not installed and enabled; almanac-work depends on it"
+      || fail "plugin '$p' is not installed and enabled; farmhand depends on it"
   done
 
   jq -e --arg d "$repo_root" '.projects[$d].hasTrustDialogAccepted == true' "$HOME/.claude.json" >/dev/null \
@@ -155,7 +155,7 @@ list_reports() {
 # with when each was last commented on, and the task a worker held it on, if any: the
 # `<n>: hold until <task uuid>` line in the latest almanac-case block. The VM has no taskwarrior,
 # so the check decides whether that task is still open. A failed write fails the tick, so
-# almanac-work-age sees it.
+# farmhand-age sees it.
 write_awaiting() {
   local file="$log_dir/.awaiting-$1"
   { mkdir -p "$log_dir" \
@@ -180,7 +180,7 @@ skip_if_nothing_unworked() {
 
 when_idle=0
 if [[ ${1:-} == --when-idle ]]; then when_idle=1; shift; fi
-[[ $# -ge 1 && $1 != -* ]] || fail "usage: almanac-work-run [--when-idle] <repo | issue url | task uuid> [extra args...]"
+[[ $# -ge 1 && $1 != -* ]] || fail "usage: farmhand-run [--when-idle] <repo | issue url | task uuid> [extra args...]"
 
 target=$1
 
@@ -212,7 +212,7 @@ cd "$repo_root"
 settings=.claude/settings.json
 ((runner)) && settings=$(runner_settings "$log.settings.json")
 started=$(date +%s)
-claude -p "/almanac-work $* (unattended: started by scripts/almanac-work-run, run log $log.jsonl)" \
+claude -p "/farmhand $* (unattended: started by scripts/farmhand-run, run log $log.jsonl)" \
   --permission-mode acceptEdits --settings "$settings" --max-turns 60 \
   --output-format stream-json --verbose >"$log.jsonl" 2>"$log.err" || true
 

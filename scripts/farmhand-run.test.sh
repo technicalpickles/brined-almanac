@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs scripts/almanac-work-run once per scenario with stub claude, gh, op and git on a temp PATH.
+# Runs scripts/farmhand-run once per scenario with stub claude, gh, op and git on a temp PATH.
 # Each stub logs its argv to $TMP/calls; exit codes come from the RC variables set per case.
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -89,9 +89,9 @@ case "\$3" in
     if [ -n "\${GIT_MOVES:-}" ]; then
       echo new >"$TMP/head"
       sed '2a\\
-echo "new wrapper running"' "\$2/scripts/almanac-work-run" >"\$2/scripts/.next"
+echo "new wrapper running"' "\$2/scripts/farmhand-run" >"\$2/scripts/.next"
       chmod +x "\$2/scripts/.next"
-      mv "\$2/scripts/.next" "\$2/scripts/almanac-work-run"
+      mv "\$2/scripts/.next" "\$2/scripts/farmhand-run"
     fi
     ;;
 esac
@@ -142,7 +142,7 @@ ENV
 
 run_wrapper() {
   rc=0
-  out=$("$here/almanac-work-run" "$@" 2>&1) || rc=$?
+  out=$("$here/farmhand-run" "$@" 2>&1) || rc=$?
 }
 
 marker() { if [ -e "$TMP/log/.last-ok-brineworks" ]; then echo marker; else echo none; fi; }
@@ -154,7 +154,7 @@ fetches() { grep -c "^git .* fetch " "$TMP/calls" || true; }
 # files next to the wrapper; drop_repo removes it and the trust entry.
 copy_repo() {
   mkdir -p "$TMP/repo/scripts" "$TMP/repo/.claude"
-  cp "$here/almanac-work-run" "$here/budget-check" "$TMP/repo/scripts/"
+  cp "$here/farmhand-run" "$here/budget-check" "$TMP/repo/scripts/"
   cp "$repo_root/budget.toml" "$TMP/repo/"
   cp "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json" "$TMP/repo/.claude/"
   cp "$HOME/.claude.json" "$TMP/claude.json.bak"
@@ -181,7 +181,7 @@ reset
 copy_repo
 printf 'timezone = "UTC"\n' >"$TMP/repo/budget.toml"
 rc=0
-out=$("$TMP/repo/scripts/almanac-work-run" --when-idle brineworks 2>&1) || rc=$?
+out=$("$TMP/repo/scripts/farmhand-run" --when-idle brineworks 2>&1) || rc=$?
 check "budget-config-invalid" "1 none 0 1" \
   "$rc $(marker) $(grep -c '^claude -p' "$TMP/calls" || true) $(grep -c 'budget.toml is invalid' <<<"$out" || true)"
 drop_repo
@@ -223,7 +223,7 @@ export GH_ISSUES='[]'
 run_wrapper --when-idle brineworks
 check "awaiting-empty" "0 0 []" "$rc $(jq -c '"\(.count) \(.reports)"' -r "$TMP/log/.awaiting-brineworks")"
 
-# A write that fails fails the tick, loudly, so almanac-work-age notices.
+# A write that fails fails the tick, loudly, so farmhand-age notices.
 reset
 mkdir -p "$TMP/log/.awaiting-brineworks.tmp"
 run_wrapper --when-idle brineworks
@@ -238,7 +238,7 @@ check "run-ok" "0 marker summary" "$rc $(marker) $summary"
 reset
 export CLAUDE_IS_ERROR=true
 run_wrapper --when-idle brineworks
-check "run-error" "1 none 1" "$rc $(marker) $(grep -c 'almanac-work-run: error (success) turns=' <<<"$out" || true)"
+check "run-error" "1 none 1" "$rc $(marker) $(grep -c 'farmhand-run: error (success) turns=' <<<"$out" || true)"
 
 reset
 export GH_AUTH_RC=1
@@ -332,7 +332,7 @@ reset 1
 copy_repo
 export GIT_MOVES=1
 rc=0
-out=$("$TMP/repo/scripts/almanac-work-run" --when-idle brineworks 2>&1) || rc=$?
+out=$("$TMP/repo/scripts/farmhand-run" --when-idle brineworks 2>&1) || rc=$?
 check "pull-moves-reexecs" "0 marker 1 1 1" \
   "$rc $(marker) $(grep -c 'new wrapper running' <<<"$out" || true) $(pulls) $(grep -c '^claude -p' "$TMP/calls" || true)"
 drop_repo
@@ -350,7 +350,7 @@ STUB
 }
 app_tick() {
   rc=0
-  out=$("$TMP/repo/scripts/almanac-work-run" "$@" 2>&1) || rc=$?
+  out=$("$TMP/repo/scripts/farmhand-run" "$@" 2>&1) || rc=$?
 }
 pat_reads() { grep -c 'github-pat' "$TMP/calls" || true; }
 claude_runs() { grep -c '^claude -p' "$TMP/calls" || true; }
