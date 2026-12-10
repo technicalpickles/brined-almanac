@@ -68,6 +68,21 @@ if ! grep -qE '^(TASKCHAMPION_SYNC_URL|SKIFT_ADDRESS)=.' "$STATE/prod.env"; then
 fi
 echo "deploy: state dir ok ($STATE)"
 
+# Almanac runs live only for exactly ALMANAC_MODE=live; any other value, a typo or a case change
+# included, is a silent dry run. Compose reads it from prod.env alone: neither compose.prod.yaml
+# nor prod.secrets.env sets it. The last assignment wins, as it does for compose's env_file.
+mode=$(grep -E '^ALMANAC_MODE=' "$STATE/prod.env" | tail -n 1 || true)
+mode=${mode#ALMANAC_MODE=}
+mode=${mode%$'\r'}
+mode=${mode#[\"\']}
+mode=${mode%[\"\']}
+if [[ $mode != live ]]; then
+  shown=\"$mode\"
+  [[ -n $mode ]] || shown=empty-or-missing
+  echo "deploy: ALMANAC_MODE in $STATE/prod.env is ${shown}, not exactly \"live\"; almanac would run as a dry run and file nothing. prod.env is the only place compose reads it from; see $runbook" >&2
+  exit 1
+fi
+
 # --db-only starts no almanac, so it skips all of this.
 if ((!db_only)); then
   for f in checks/collect checks/hosts/mac.conf; do

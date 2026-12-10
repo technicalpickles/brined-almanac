@@ -156,7 +156,10 @@ PULL_USER=technicalpickles
 TASKCHAMPION_SYNC_URL=https://taskchampion.<tailnet>.ts.net
 ```
 
-- `ALMANAC_MODE=live` is required. Without it, nothing files.
+- `ALMANAC_MODE=live` is required. Without it, nothing files. `scripts/deploy`
+  reads this file and refuses to start unless the last `ALMANAC_MODE=` line is
+  exactly `live`, because any other value (`Live`, a typo) is a silent dry run.
+  `compose.prod.yaml` and `prod.secrets.env` do not set it.
 - `PULL_HOST` is the name the puller container uses for picklelab. If the
   container cannot resolve `picklelab`, set it to picklelab's tailnet address
   (`tailscale ip -4 picklelab` prints it). On the Mac the CLI may not be on
