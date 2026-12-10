@@ -286,18 +286,20 @@ nothing pointing at it. `almanac-awaiting` is what points at it.
 
 Every `--when-idle` tick lists the repo's open almanac reports, budget skips included, and writes
 `.awaiting-<repo>` in the log directory: the worked ones (at least one comment), each with its
-number, URL, the time of its latest comment, and its hold, oldest first. The hold is the task in the
-report's `<n>: hold until <task uuid>` line under `close:` in the latest `# almanac-case` block a
+number, URL, the time of its latest comment, and its hold, oldest first. The hold is the skift node in the
+report's `<n>: hold until <slug#N>` line under `close:` in the latest `# almanac-case` block a
 worker posted, or null. A failed write fails the tick, so `farmhand-age` catches it.
 
-The check, which runs on the Mac where taskwarrior is, sorts each report:
+The check runs on the Mac, where `skift` is (it falls back to the mise shim, since launchd's PATH has no
+mise directory). A hold can be a `slug#N`, or an old taskwarrior uuid, which the check maps to its node
+through `skift search`, then `~/.local/state/skift-import/taskwarrior-map.json` ([ADR 0072](https://github.com/technicalpickles/dotfiles/pull/158)). It sorts each report:
 
 | Report | Counts as |
 |---|---|
 | No hold | waiting on Josh |
-| Hold task pending or waiting | held: the next move is the task's, so no alert |
-| Hold task completed or deleted | waiting on Josh, to close it now the fix landed |
-| Hold task not in taskwarrior | waiting on Josh, since the hold can't be checked |
+| Hold node open | held: the next move is the node's, so no alert |
+| Hold node done or dropped | waiting on Josh, to close it now the fix landed |
+| Hold node not found, or a uuid with no node | waiting on Josh, since the hold can't be checked |
 
 It goes WARNING whenever any report is waiting on Josh, and names the repo, the count, and each
 issue with the hours since its latest comment:
@@ -313,11 +315,11 @@ it once the reports are decided.
 
 A missing `.awaiting-<repo>` reads as "not reported yet", and an old one still counts its waits up
 to now. Neither is a new alert, because the wrapper writes the file on every clean tick, and ticks
-that stopped are `farmhand-age`'s job. A file that doesn't parse, or a `task` call that fails,
-is UNKNOWN.
+that stopped are `farmhand-age`'s job. A file that doesn't parse, or a `skift` call that fails
+(unreachable, not logged in), is UNKNOWN, never a quiet pass.
 
-To clear it, decide each waiting report: close it, or hold it on a task. Commenting `close:` with
-`<n>: hold until <task uuid>` inside a fenced block whose first line is `# almanac-case` holds it
+To clear it, decide each waiting report: close it, or hold it on a node. Commenting `close:` with
+`<n>: hold until <slug#N>` inside a fenced block whose first line is `# almanac-case` holds it
 the same way a worker does. A plain comment changes nothing, because any open report with a comment
 counts as worked, and the wrapper can't tell a worker's comment from Josh's (both post with his
 token). While the check stays WARNING the scan files no new task, so a report worked in the

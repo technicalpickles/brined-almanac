@@ -218,6 +218,15 @@ run_wrapper --when-idle brineworks
 check "awaiting-holds" "0 3:cccccccc 4:null 2:$U2" \
   "$rc $(jq -r '[.reports[] | "\(.number):\(.hold)"] | join(" ")' "$TMP/log/.awaiting-brineworks")"
 
+# A hold can be a skift ref. A slug that starts with hex digits isn't read as a uuid prefix.
+reset
+export GH_ISSUES='[
+  {"number":5,"url":"u5","comments":[{"createdAt":"2026-12-04T00:00:00Z","body":"# almanac-case\nclose:\n  5: hold until brined-almanac#57"}]},
+  {"number":6,"url":"u6","comments":[{"createdAt":"2026-12-05T00:00:00Z","body":"# almanac-case\nclose:\n  6: hold until deadbeef#3"}]}]'
+run_wrapper --when-idle brineworks
+check "awaiting-skift-holds" "0 5:brined-almanac#57 6:deadbeef#3" \
+  "$rc $(jq -r '[.reports[] | "\(.number):\(.hold)"] | join(" ")' "$TMP/log/.awaiting-brineworks")"
+
 reset
 export GH_ISSUES='[]'
 run_wrapper --when-idle brineworks

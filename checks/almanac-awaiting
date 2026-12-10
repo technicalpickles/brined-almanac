@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Reads the .awaiting-<repo> files the farmhand wrapper writes each --when-idle tick: open
-# almanac reports a worker has commented on. A report the worker held on a taskwarrior task waits
-# on that task, not on Josh, until the task is completed or deleted; then it's his to close. Any
+# almanac reports a worker has commented on. A report the worker held on a skift node (`slug#N`, or
+# an old taskwarrior uuid, mapped to its node) waits on that node, not on Josh, until the node is
+# done or dropped; then it's his to close (ADR 0072 in the dotfiles repo). Any
 # report waiting on Josh is a WARNING; the host-state scan files a task once a WARNING has held for
 # 24 hours, so a task means something has waited about a day. A missing or old file is not this
 # check's problem: the wrapper writes it on every clean tick, so farmhand-age already flags
@@ -11,6 +12,12 @@ set -euo pipefail
 log_dir=${ALMANAC_WORK_LOG_DIR:-$HOME/.local/state/brined-almanac/almanac-work}
 repos=${ALMANAC_WORK_REPOS:-brineworks pickleclaw}
 now=${CHECK_NOW:-$(date +%s)}
+# uuid -> slug#N, written by the dotfiles taskwarrior import. The fallback for a uuid `skift search`
+# can't find, until imported nodes carry a `taskwarrior: <uuid>` line.
+uuid_map=${ALMANAC_TASK_MAP:-$HOME/.local/state/skift-import/taskwarrior-map.json}
+# launchd's PATH has no mise dir, so fall back to the shim.
+skift_bin=${SKIFT_BIN:-$(command -v skift || true)}
+[ -n "$skift_bin" ] || skift_bin=$HOME/.local/share/mise/shims/skift
 
 waiting=()
 unknown=()
@@ -23,6 +30,46 @@ join() {
   shift 2
   for item in "$@"; do out+="$sep$item"; done
   printf '%s' "$out"
+}
+
+# resolve_hold <hold>: prints the skift ref a hold names. A slug#N is its own ref. A uuid (or its
+# 8-character prefix) goes through `skift search`, then the import map. Prints nothing when it
+# can't be placed; returns 1 when skift itself fails.
+resolve_hold() {
+  local hold=$1 found
+  if [[ $hold == *'#'* ]]; then
+    printf '%s' "$hold"
+    return 0
+  fi
+  if [ "${#hold}" -eq 36 ]; then
+    found=$("$skift_bin" search "$hold" --view refs -o json 2>/dev/null) || return 1
+    found=$(jq -r '[.. | objects | .reference? // empty] | unique | if length == 1 then .[0] else empty end' <<<"$found" 2>/dev/null) || return 1
+    if [ -n "$found" ]; then
+      printf '%s' "$found"
+      return 0
+    fi
+  fi
+  [ -f "$uuid_map" ] || return 0
+  jq -r --arg h "$hold" '[to_entries[] | select(.key | startswith($h)) | .value] | unique | if length == 1 then .[0] else empty end' "$uuid_map" 2>/dev/null || true
+}
+
+# node_status <ref>: prints open, done or dropped; "missing" when skift says the node isn't there;
+# returns 1 when skift can't be asked.
+node_status() {
+  local out err rc=0
+  err=$(mktemp)
+  out=$("$skift_bin" node show "$1" -o json 2>"$err") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if [ "$(jq -r '.code // empty' "$err" 2>/dev/null)" = not_found ]; then
+      rm -f "$err"
+      printf missing
+      return 0
+    fi
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  jq -er '.node.status' <<<"$out" 2>/dev/null
 }
 
 for repo in $repos; do
@@ -41,25 +88,37 @@ for repo in $repos; do
   fi
   items=()
   held=0
-  task_failed=0
+  lookup_failed=0
   while IFS=$'\t' read -r number hours hold; do
     [ -n "$number" ] || continue
     if [ -z "$hold" ]; then
       items+=("#$number ${hours}h")
       continue
     fi
-    if ! status=$(task rc.hooks=off rc.verbose=nothing _get "$hold.status" 2>/dev/null); then
-      task_failed=1
+    label=$hold
+    [[ $hold == *'#'* ]] || label=${hold:0:8}
+    if ! ref=$(resolve_hold "$hold"); then
+      lookup_failed=1
+      break
+    fi
+    if [ -z "$ref" ]; then
+      items+=("#$number ${hours}h hold $label not found")
+      continue
+    fi
+    [[ $hold == *'#'* ]] || label=$ref
+    if ! status=$(node_status "$ref"); then
+      lookup_failed=1
       break
     fi
     case $status in
-      pending | waiting | recurring) held=$((held + 1)) ;;
-      completed | deleted) items+=("#$number ${hours}h hold ${hold:0:8} $status") ;;
-      *) items+=("#$number ${hours}h hold ${hold:0:8} not found") ;;
+      open) held=$((held + 1)) ;;
+      done | dropped) items+=("#$number ${hours}h hold $label $status") ;;
+      missing) items+=("#$number ${hours}h hold $label not found") ;;
+      *) items+=("#$number ${hours}h hold $label status $status") ;;
     esac
   done <<<"$rows"
-  if [ "$task_failed" -eq 1 ]; then
-    unknown+=("$repo task lookup failed")
+  if [ "$lookup_failed" -eq 1 ]; then
+    unknown+=("$repo skift lookup failed")
     continue
   fi
   count=${#items[@]}
