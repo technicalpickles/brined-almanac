@@ -868,7 +868,20 @@ since ...`, covers four causes. Check them in this order:
 
 ## Backups
 
-Losing the `pgdata` volume refiles every issue. The `backup` service writes
+Losing the `pgdata` volume refiles every issue. A restore from a dump also
+skips new findings, and nothing logs an error. Almanac keys each effect
+`run-<n>:<i>`, and `<n>` comes from the `run_seq` sequence. A dump holds
+`run_seq` at its value when the dump ran, so after a restore almanac hands out
+again the run ids it issued between the dump and the loss. Each tracker treats
+a key it already holds as a retry. The GitHub tracker finds the
+`<!-- almanac:<key> -->` marker on the old issue, and the skift tracker finds
+the `almanac-key:` label on the old node. A new finding that gets a reused key
+then files nothing. Step 4 of [Restore a dump](#restore-a-dump) moves
+`run_seq` past every reused id. The root fix is upstream, in
+[steading-ai/almanac#34](https://github.com/steading-ai/almanac/issues/34),
+and #43 tracks it here.
+
+The `backup` service writes
 `$STATE/backups/almanac-<date>.sql` when it starts and every 24 hours after,
 and deletes dumps older than 14 days. Its healthcheck fails when no dump is
 younger than 25 hours. The dumps hold event payloads, which carry transcript
@@ -883,6 +896,61 @@ env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GI
 
 The backups live on the same disk as the volume. They cover a lost volume or a
 bad migration, not a lost Mac.
+
+### Restore a dump
+
+Run these steps from the repo root, in one shell. If the `pgdata` volume is
+gone, run `mise run deploy --db-only` first, so `db` runs on a new volume.
+
+1. Define a helper that carries the prefix from
+   [the gotchas](#gotchas-for-hand-typed-compose-commands):
+
+   ```sh
+   prod_compose() { env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused docker compose -f compose.prod.yaml "$@"; }
+   ```
+
+2. Stop the daemon and the `backup` service. The `backup` service dumps when
+   it starts, and its dump of a half-restored store would replace that day's
+   good dump.
+
+   ```sh
+   prod_compose stop almanac backup
+   ```
+
+3. Replace the database with the dump. Set `DUMP` to the dump you restore
+   from, usually the newest file in `$STATE/backups/`.
+
+   ```sh
+   DUMP="$STATE/backups/almanac-<date>.sql"
+   prod_compose exec -T db dropdb -U almanac --if-exists almanac
+   prod_compose exec -T db createdb -U almanac almanac
+   prod_compose exec -T db psql -U almanac -d almanac -q -v ON_ERROR_STOP=1 < "$DUMP"
+   ```
+
+4. Move `run_seq` past every id the lost store issued. Do this before almanac
+   starts:
+
+   ```sh
+   prod_compose exec -T db psql -U almanac -d almanac -c "SELECT setval('run_seq', greatest((SELECT last_value FROM run_seq), extract(epoch FROM now())::bigint));"
+   ```
+
+   The sequence jumps to the current Unix time in seconds, so new run ids look
+   like `run-1796871621`. That value is above every id the lost store issued,
+   as long as almanac started fewer runs than seconds passed since the last
+   restore. Almanac starts one run per new finding, far below one a second.
+   A second run of this step is safe, because `greatest` never moves the
+   sequence back. Almanac compares run ids only for equality, so the gap does
+   no harm.
+
+5. Start both services again:
+
+   ```sh
+   prod_compose start almanac backup
+   ```
+
+   Expect a second copy of each issue and node that almanac filed after the
+   dump. The restored store has no record of them, so each one files again
+   under a new key.
 
 ## First deploy, 2026-11
 
