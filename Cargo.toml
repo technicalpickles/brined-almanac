@@ -11,9 +11,9 @@ name = "brined-almanac"
 path = "src/main.rs"
 
 [dependencies]
-almanac = { git = "https://github.com/ivy/almanac", rev = "786756f" }
-github = { git = "https://github.com/ivy/almanac", rev = "786756f" }
-skift = { git = "https://github.com/ivy/almanac", rev = "786756f" }
+almanac = { git = "https://github.com/ivy/almanac", rev = "be8e7b3" }
+github = { git = "https://github.com/ivy/almanac", rev = "be8e7b3" }
+skift = { git = "https://github.com/ivy/almanac", rev = "be8e7b3" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
