@@ -458,6 +458,20 @@ lands under its new project, so a host-state recovery won't close it and a
 retry would file it again in the old one. Check `task almanac_key.any: export`
 for moved tasks before step 3.
 
+The import was applied on 2026-12-10 at 00:41:50 UTC, ahead of the switch,
+with the almanac still filing to taskwarrior. So at switch time, replace step 3
+with an import of only the tasks created since then:
+
+```sh
+task sync
+task entry.after:2026-12-10T00:41:50Z export > /tmp/since-import.json
+bin/skift-import-taskwarrior --input /tmp/since-import.json --apply --address <skift URL>
+```
+
+That sends only the new nodes for each project they touch. The importer has
+not been run against a project that already exists yet, so check one project
+afterwards: its old nodes should not be duplicated.
+
 ## Rollback
 
 Every deploy tags the images with the commit SHA, so an older build is already
