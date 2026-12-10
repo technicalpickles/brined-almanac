@@ -157,9 +157,12 @@ TASKCHAMPION_SYNC_URL=https://taskchampion.<tailnet>.ts.net
 ```
 
 - `ALMANAC_MODE=live` is required. Without it, nothing files. `scripts/deploy`
-  reads this file and refuses to start unless the last `ALMANAC_MODE=` line is
-  exactly `live`, because any other value (`Live`, a typo) is a silent dry run.
-  `compose.prod.yaml` and `prod.secrets.env` do not set it.
+  asks `docker compose config` what value the almanac gets and refuses to start
+  unless it is exactly `live`, because any other value (`Live`, a typo) is a
+  silent dry run. Compose parses this file, so `export`, quotes, comments and
+  a later line win the same way they do in the container.
+  `compose.prod.yaml` and `prod.secrets.env` do not set it. The check needs
+  `jq`.
 - `PULL_HOST` is the name the puller container uses for picklelab. If the
   container cannot resolve `picklelab`, set it to picklelab's tailnet address
   (`tailscale ip -4 picklelab` prints it). On the Mac the CLI may not be on
@@ -418,17 +421,19 @@ delivery ids stay seen, so they never run
 the current binary first, or pass `--allow-pending` when you know the payload
 shape did not change. It then builds both images under the short commit SHA
 only, runs `docker compose up -d --wait` under one `op run` with the stack on
-that SHA, and checks `/healthz`. Only after both pass does it move the `prod`
-tag of each image to the new build, so a build that fails to come up leaves
-`prod` on the last good one. Then it runs `brined-almanac sync-check` in the
-almanac container. With
+that SHA, checks `/healthz`, and runs `brined-almanac sync-check` in the
+almanac container. Only after all three pass does it move the `prod` tag of
+each image to the new build, so a build that fails to come up or cannot file
+tasks leaves `prod` on the last good one. With
 taskchampion, that pulls the server's whole history into a throwaway replica,
 so a wrong sync URL, client id or encryption secret fails the deploy instead
 of the first filing. It writes nothing to the server. An empty history also
 fails, because nothing was decrypted. With skift, it reads one page of nodes,
 so a wrong address, or a container whose traffic doesn't reach skift as the
-Mac's tailnet node, fails the deploy the same way. The stack stays up when it fails. Last, the
-task prints `ps`.
+Mac's tailnet node, fails the deploy the same way. The stack stays up on the
+new build when it fails. Each of these failures prints the
+`scripts/deploy --rollback <sha>` that returns to the build `prod` points at.
+Last, the task prints `ps`.
 
 To run a verb against prod's store with prod's token:
 
@@ -494,12 +499,26 @@ mise run deploy -- --rollback <older sha>
 ```
 
 It checks `prod.env` as a deploy does, refuses if either image for that SHA is
-missing, recreates the containers on it, checks `/healthz`, and then points the
-`prod` tags at it. It builds nothing and skips the pending-event check.
+missing, recreates the containers on it, checks `/healthz`, runs
+`sync-check`, and then points the `prod` tags at it. It builds nothing.
 
-A deploy whose new build fails `up --wait` or `/healthz` leaves the `prod` tags
-on the earlier build, but the containers are already running the new one. Fix
-forward, or roll back to the earlier SHA as above.
+A rollback swaps the binary as a deploy does, so it runs the same
+pending-event check and refuses while prod's `pending` table holds events
+([steading-ai/almanac#10](https://github.com/steading-ai/almanac/issues/10)).
+Pass `--allow-pending` when you know the older binary reads those events, for
+example right after a restore from a dump (step 4 below):
+
+```sh
+mise run deploy -- --rollback <older sha> --allow-pending
+```
+
+A rollback to a build that predates `sync-check` fails at that step and
+leaves `prod` alone, with the containers on the older build.
+
+A deploy whose new build fails `up --wait`, `/healthz` or `sync-check` leaves
+the `prod` tags on the earlier build, but the containers may already be
+running the new one. The failure prints the rollback command with the SHA
+that `prod` points at. Fix forward, or run it.
 
 Migrations are forward-only. If the newer build ran a migration that the older
 build does not know, the rollback fails or misbehaves. In that case, restore
@@ -526,7 +545,7 @@ database fails on existing tables, so recreate the database first. This uses
    env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused docker compose -f compose.prod.yaml exec -T db psql -v ON_ERROR_STOP=1 -U almanac almanac < "$STATE/backups/almanac-<date>.sql"
    ```
 
-4. Roll back to the older images with `mise run deploy -- --rollback <older sha>`, as at the top of this section.
+4. Roll back to the older images with `mise run deploy -- --rollback <older sha> --allow-pending`, as at the top of this section. `--allow-pending` is right here: the restored `pending` rows were written by the older binary, so it reads them.
 
 Never start the daemon on an empty store while issues or tasks filed by the
 old one exist. Restore the dump first. Run ids come from a Postgres sequence,

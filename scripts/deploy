@@ -3,9 +3,9 @@
 # Postgres (the first deploy, before the secrets exist in 1Password).
 #
 # The images are built under :SHA only. The stack comes up on :SHA, and brined-almanac:prod and
-# brined-almanac-puller:prod move to it only after `up --wait` and /healthz pass, so a build that
-# fails to come up leaves :prod on the last good one. --rollback SHA brings an earlier build back
-# the same way.
+# brined-almanac-puller:prod move to it only after `up --wait`, /healthz and sync-check pass, so a
+# build that fails to come up leaves :prod on the last good one. --rollback SHA brings an earlier
+# build back the same way.
 set -euo pipefail
 
 runbook=docs/runbooks/prod-on-the-mac.md
@@ -29,7 +29,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h | --help)
       echo "Usage: scripts/deploy [--db-only] [--allow-pending] [--tag SHA]"
-      echo "       scripts/deploy --rollback SHA"
+      echo "       scripts/deploy --rollback SHA [--allow-pending]"
       exit 0
       ;;
     *)
@@ -42,8 +42,8 @@ done
 
 tag_pattern='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
 if [[ -n $rollback ]]; then
-  if ((db_only)) || ((allow_pending)) || [[ -n $tag ]]; then
-    echo "deploy: --rollback takes no other option" >&2
+  if ((db_only)) || [[ -n $tag ]]; then
+    echo "deploy: --rollback takes no option but --allow-pending" >&2
     exit 2
   fi
   if [[ ! $rollback =~ $tag_pattern || $rollback == prod ]]; then
@@ -105,14 +105,25 @@ if ! grep -qE '^(TASKCHAMPION_SYNC_URL|SKIFT_ADDRESS)=.' "$STATE/prod.env"; then
 fi
 echo "deploy: state dir ok ($STATE)"
 
+# ps and exec interpolate the whole file, so the :? guards need values; neither recreates containers.
+compose() {
+  BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused \
+    BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused \
+    docker compose -f compose.prod.yaml "$@"
+}
+
 # Almanac runs live only for exactly ALMANAC_MODE=live; any other value, a typo or a case change
-# included, is a silent dry run. Compose reads it from prod.env alone: neither compose.prod.yaml
-# nor prod.secrets.env sets it. The last assignment wins, as it does for compose's env_file.
-mode=$(grep -E '^ALMANAC_MODE=' "$STATE/prod.env" | tail -n 1 || true)
-mode=${mode#ALMANAC_MODE=}
-mode=${mode%$'\r'}
-mode=${mode#[\"\']}
-mode=${mode%[\"\']}
+# included, is a silent dry run. Compose is asked for the value the almanac gets, so the check
+# reads prod.env with compose's own env_file dialect (export, quotes, comments, CRLF, last wins).
+if ! command -v jq >/dev/null; then
+  echo "deploy: needs jq to read ALMANAC_MODE from compose's config; install it (brew install jq)" >&2
+  exit 1
+fi
+if ! config=$(compose config --format json almanac); then
+  echo "deploy: docker compose could not read compose.prod.yaml with $STATE/prod.env (see above), so ALMANAC_MODE is unknown; see $runbook" >&2
+  exit 1
+fi
+mode=$(jq -r '.services.almanac.environment.ALMANAC_MODE // empty' <<<"$config")
 if [[ $mode != live ]]; then
   shown=\"$mode\"
   [[ -n $mode ]] || shown=empty-or-missing
@@ -146,43 +157,58 @@ if ((!db_only)); then
   export BRINED_ALMANAC_TIERS_SHA256=${BRINED_ALMANAC_TIERS_SHA256%% *}
 fi
 
-# ps and exec interpolate the whole file, so the :? guards need values; neither recreates containers.
-compose() {
-  BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused \
-    BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused \
-    docker compose -f compose.prod.yaml "$@"
-}
-
 # An event the running binary admitted but has not run yet fails under a binary with a different
-# payload shape, and its delivery id stays seen, so it never runs (ivy/almanac#10).
-if [[ -z $rollback && -n $(compose ps -q --status running db 2>/dev/null) ]]; then
+# payload shape, and its delivery id stays seen, so it never runs (ivy/almanac#10). A rollback swaps
+# the binary too, so it checks the same way.
+if [[ -n $(compose ps -q --status running db 2>/dev/null) ]]; then
   pending=$(compose exec -T db psql -U almanac -d almanac -tAc 'select count(*) from pending')
   if [[ $pending != 0 && $allow_pending == 0 ]]; then
-    echo "deploy: $pending event(s) wait in prod's pending table; let them run on the current binary first, or pass --allow-pending to deploy anyway (ivy/almanac#10)" >&2
+    echo "deploy: $pending event(s) wait in prod's pending table; let them run on the current binary first, or pass --allow-pending to go on anyway (ivy/almanac#10)" >&2
     exit 1
   fi
   echo "deploy: $pending pending event(s) in prod"
 fi
 
-# Brings the stack up on :$tag, checks it, and only then moves :prod. A failed `up --wait` or
-# /healthz leaves :prod where it was; the containers are then on the new build, so the way back is
-# `scripts/deploy --rollback <the earlier tag>`.
+# Brings the stack up on :$tag, checks it, and only then moves :prod. A failed `up --wait`, /healthz
+# or sync-check leaves :prod where it was, but the containers may be on :$tag by then, so each
+# failure names the build :prod is on as the way back.
 up_then_promote() {
   # errexit is off in here, because the caller tests the function, so each step checks itself.
+  local prod_id earlier back
+  prod_id=$(docker image inspect --format '{{.Id}}' brined-almanac:prod 2>/dev/null)
+  if [[ -n $prod_id ]]; then
+    earlier=$(docker images --no-trunc --format '{{.Tag}} {{.ID}}' brined-almanac |
+      awk -v id="$prod_id" -v cur="$tag" '$2 == id && $1 != "prod" && $1 != cur { print $1; exit }')
+  fi
+  back="scripts/deploy --rollback ${earlier:-<earlier sha, from docker images brined-almanac>}"
   if ! OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN \
     op run --env-file prod.secrets.env -- docker compose -f compose.prod.yaml up -d --wait; then
-    echo "deploy: up --wait failed on $tag, so :prod stays on the earlier build; read the logs as in $runbook, section When it breaks, then fix forward or run scripts/deploy --rollback <earlier tag>" >&2
+    echo "deploy: up --wait failed on $tag, so :prod stays on the earlier build, but containers may already be on $tag; read the logs as in $runbook, section When it breaks, then fix forward or run $back" >&2
     return 1
   fi
   echo "deploy: stack is up on $tag"
   if ! curl -fsS http://127.0.0.1:8788/healthz; then
     echo >&2
-    echo "deploy: /healthz failed on $tag, so :prod stays on the earlier build; the stack is running $tag. Fix forward, or run scripts/deploy --rollback <earlier tag>, see $runbook, section Rollback" >&2
+    echo "deploy: /healthz failed on $tag, so :prod stays on the earlier build; the stack is running $tag. Fix forward, or run $back, see $runbook, section Rollback" >&2
     return 1
   fi
   echo
-  docker tag "brined-almanac:$tag" brined-almanac:prod || return 1
-  docker tag "brined-almanac-puller:$tag" brined-almanac-puller:prod || return 1
+  # Checks the tasks side (a taskchampion pull into a throwaway replica, or one skift read), so a
+  # wrong address or credential, or a build that cannot reach the tasks side at all, fails here
+  # instead of at the first filing.
+  if ! compose exec -T almanac brined-almanac sync-check; then
+    echo "deploy: tasks sync-check failed on $tag, so :prod stays on the earlier build; the stack is running $tag but cannot file tasks. Fix forward, or run $back, see $runbook" >&2
+    return 1
+  fi
+  # docker tag cannot move both at once; say which moved if the second fails.
+  if ! docker tag "brined-almanac:$tag" brined-almanac:prod; then
+    echo "deploy: docker tag failed, so neither :prod tag moved; the stack is running $tag" >&2
+    return 1
+  fi
+  if ! docker tag "brined-almanac-puller:$tag" brined-almanac-puller:prod; then
+    echo "deploy: brined-almanac:prod now points at $tag, but brined-almanac-puller:prod did not move; run docker tag brined-almanac-puller:$tag brined-almanac-puller:prod" >&2
+    return 1
+  fi
   echo "deploy: healthy, so brined-almanac:prod and brined-almanac-puller:prod now point at $tag"
 }
 
@@ -228,14 +254,6 @@ if [[ ! -e $STATE/host-state/picklelab.json ]]; then
 fi
 
 up_then_promote || exit 1
-
-# Checks the tasks side (a taskchampion pull into a throwaway replica, or one skift read), so a wrong
-# address or credential fails the deploy instead of the first filing. The stack is already up; the
-# failure leaves it running.
-if ! compose exec -T almanac brined-almanac sync-check; then
-  echo "deploy: tasks sync-check failed; the stack is up but cannot file tasks, see $runbook" >&2
-  exit 1
-fi
 
 # The stack is up and checked by now, so a failed install is reported last instead of cutting the deploy short.
 install_failed=0
