@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Runs scripts/restore with a stub docker on a temp PATH, so no store is touched. The stub appends
+# each call's argv to $TMP/calls.log, and each case checks the exit code, stderr and what reached
+# docker, in what order.
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+mkdir -p "$TMP/bin"
+LOG=$TMP/calls.log
+ALL=$TMP/all-calls.log
+
+# The stub's answers come from env vars: DB_ID is the running db's id (empty: no db running), RUNS,
+# MIG, FIRST (epoch) and FIRST_AT the restored store's facts, and DUMP_SEQ the run_seq the dump
+# carried. The facts query reports run_seq at now only when a setval call reached the stub this
+# run and SETVAL_NOOP is unset. STOP_FAIL, PSQL_FAIL and SETVAL_FAIL make that call fail.
+cat >"$TMP/bin/docker" <<STUB
+#!/usr/bin/env bash
+line="docker \$(printf '%s ' "\$@" | tr '\n' ' ')"
+echo "\$line" >>"$LOG"
+echo "\$line" >>"$ALL"
+case "\$line" in
+  *" stop almanac backup "*) [ -z "\${STOP_FAIL:-}" ] || { echo "stub: stop failed" >&2; exit 1; } ;;
+  *" ps -q --status running db "*) [ -z "\${DB_ID-db123}" ] || echo "\${DB_ID-db123}" ;;
+  *" psql "*" -q -1 "*)
+    cat >/dev/null
+    echo "RESULT-TABLE"
+    [ -z "\${PSQL_FAIL:-}" ] || { echo "stub: ERROR:  relation already exists" >&2; exit 3; } ;;
+  *"setval"*) [ -z "\${SETVAL_FAIL:-}" ] || { echo "stub: setval failed" >&2; exit 3; }; echo "RESULT-TABLE" ;;
+  *"select (select count(*) from runs)"*)
+    seq=\${DUMP_SEQ:-5}
+    if grep -q setval "$LOG" && [ -z "\${SETVAL_NOOP:-}" ]; then seq=\$(date +%s); fi
+    echo "\${RUNS:-3}|\$seq|\${MIG:-5}|\${FIRST:-$(($(date +%s) - 86400 * 400))}|\${FIRST_AT:-2025-11-01 00:00:00 UTC}" ;;
+esac
+exit 0
+STUB
+chmod +x "$TMP/bin/docker"
+export PATH="$TMP/bin:$PATH"
+
+STATE=$TMP/state
+mkdir -p "$STATE/backups"
+export BRINED_ALMANAC_STATE=$STATE
+
+# Dumps written on 2026-12-01; the volume was lost on 2026-12-09.
+D=$TMP/dumps
+mkdir -p "$D"
+trailer=$'--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict abc\n\n'
+printf 'CREATE TABLE runs ();\n%s' "$trailer" >"$D/almanac-2026-12-01.sql"
+printf 'CREATE TABLE runs ();\nALTER TABLE ONLY public.runs\n' >"$D/cut.sql"
+: >"$D/empty.sql"
+touch -d 2026-12-01T03:00:00 "$D"/*.sql
+GOOD=$D/almanac-2026-12-01.sql
+LOST=2026-12-09T08:00:00
+
+fails=0
+check() {
+  local name=$1 want=$2 got=$3
+  if [ "$want" = "$got" ]; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: want [$want] got [$got]"
+    fails=$((fails + 1))
+  fi
+}
+
+# run_restore args...: rc, stdout and stderr land in $rc, $TMP/out, $TMP/err.
+cwd=$TMP
+run_restore() {
+  : >"$LOG"
+  rm -f "$STATE"/backups/pinned-*
+  rc=0
+  (cd "$cwd" && "$here/restore" "$@") >"$TMP/out" 2>"$TMP/err" || rc=$?
+}
+called() { grep -c -- "$1" "$LOG" || true; }
+said() { grep -c -- "$1" "$TMP/$2" || true; }
+calls() { wc -l <"$LOG" | tr -d ' '; }
+lost() { run_restore lost-volume --lost-at "$LOST" "$@"; }
+
+# Arguments: refused with exit 2 before any docker call.
+run_restore
+check "no case: usage, no docker" "2 0" "$rc $(calls)"
+run_restore lost-volume "$GOOD"
+check "lost-volume without --lost-at: refused, no docker" "2 0" "$rc $(calls)"
+run_restore lost-volume --lost-at yesterday "$GOOD"
+check "lost-volume with an unparsed --lost-at: refused, no docker" "2 0" "$rc $(calls)"
+run_restore bad-migration --want-migration 5 "$GOOD"
+check "bad-migration without --rollback: refused, no docker" "2 0" "$rc $(calls)"
+run_restore bad-migration --rollback abc1234 "$GOOD"
+check "bad-migration without --want-migration: refused, no docker" "2 0" "$rc $(calls)"
+run_restore bad-migration --want-migration 5 --rollback prod "$GOOD"
+check "bad-migration --rollback prod: refused" "2 0" "$rc $(calls)"
+
+# dump-missing-or-empty: refused before anything is stopped or dropped.
+lost "$D/almanac-2026-11-99.sql"
+check "missing dump: refused before docker" "1 0 1" "$rc $(calls) $(said 'missing or empty' err)"
+lost "$D/empty.sql"
+check "empty dump: refused before docker" "1 0 1" "$rc $(calls) $(said 'missing or empty' err)"
+
+# dump-truncated: no trailer, refused before docker.
+lost "$D/cut.sql"
+check "truncated dump: refused before docker" "1 0 1" "$rc $(calls) $(said 'cut short' err)"
+
+# lost-at: a dump written at or after the loss is refused before docker.
+run_restore lost-volume --lost-at 2026-12-01T02:00:00 "$GOOD"
+check "dump newer than the loss: refused before docker" "1 0 1" "$rc $(calls) $(said 'not before the loss' err)"
+
+# The good path.
+lost "$GOOD"
+check "lost-volume good: exits 0" "0" "$rc"
+order=$(sed -n -e 's/.* stop almanac backup .*/stop/p' -e 's/.* ps -q --status running db .*/ps/p' -e 's/.* dropdb .*/drop/p' \
+  -e 's/.* createdb .*/create/p' -e 's/.* -q -1 .*/load/p' -e 's/.*setval.*/setval/p' -e 's/.*count(\*) from runs.*/facts/p' "$LOG" | tr '\n' ' ')
+check "lost-volume good: stop, ps, drop, create, load, setval, facts" "stop ps drop create load setval facts " "$order"
+check "lost-volume good: every call goes to compose.prod.yaml" "$(calls)" "$(called '^docker compose -f compose.prod.yaml ')"
+check "lost-volume good: psql runs with ON_ERROR_STOP" "3" "$(called 'psql -U almanac -d almanac -v ON_ERROR_STOP=1 ')"
+check "lost-volume good: pinned copy matches the dump" "0" "$(cmp -s "$GOOD" "$STATE/backups/pinned-almanac-2026-12-01.sql"; echo $?)"
+check "lost-volume good: psql's result tables are not shown" "0" "$(said RESULT-TABLE out)"
+check "lost-volume good: says ok and prints mise run deploy as the next command" "1 1 1" \
+  "$(said '^restore: ok' out) $(said '^  mise run deploy$' out) $(said 'mise run deploy -- --allow-pending' out)"
+check "lost-volume good: prints an orphan query per tracker" "1 1 1" \
+  "$(said 'almanac:KEY' out) $(said "'almanac-key:'||left(encode(sha256(convert_to(key,'UTF8')),'hex'),16)" out) $(said 'almanac_key.any: entry.after:2026-12-01' out)"
+
+# stop-first: a failed stop leaves the store alone.
+export STOP_FAIL=1
+lost "$GOOD"
+check "stop fails: refused, nothing dropped" "1 0" "$rc $(called dropdb)"
+unset STOP_FAIL
+
+# db-gone: almanac and backup are stopped, nothing is dropped, and it names deploy --db-only.
+export DB_ID=''
+lost "$GOOD"
+check "db not running: refused after the stop, nothing dropped" "1 1 0" "$rc $(called 'stop almanac backup') $(called dropdb)"
+check "db not running: names mise run deploy -- --db-only" "1" "$(said 'mise run deploy -- --db-only' err)"
+unset DB_ID
+
+# psql-error: non-zero exit, psql's stderr kept, no setval, no success.
+export PSQL_FAIL=1
+lost "$GOOD"
+check "psql fails: exit 1, no setval, no ok" "1 0 0" "$rc $(called setval) $(said '^restore: ok' out)"
+check "psql fails: psql's error reaches stderr" "1" "$(said 'relation already exists' err)"
+unset PSQL_FAIL
+
+# retry: a failed attempt after a good one reports no success from the earlier one.
+lost "$GOOD"
+check "retry: first attempt ok" "0" "$rc"
+export PSQL_FAIL=1
+lost "$GOOD"
+check "retry: failed second attempt exits 1, no ok" "1 0" "$rc $(said '^restore: ok' out)"
+unset PSQL_FAIL
+
+# setval-not-applied: a store whose run_seq stays at the dump's value is a STOP.
+export SETVAL_FAIL=1
+lost "$GOOD"
+check "setval fails: exit 1, no ok" "1 0" "$rc $(said '^restore: ok' out)"
+unset SETVAL_FAIL
+export SETVAL_NOOP=1
+lost "$GOOD"
+check "setval did not take: STOP" "1 1 0" "$rc $(said 'STOP: run_seq' err) $(said '^restore: ok' out)"
+unset SETVAL_NOOP
+check "setval is idempotent: greatest of the old value and now" "1" \
+  "$(lost "$GOOD"; called "setval('run_seq', greatest((select last_value from run_seq), extract(epoch from now())::bigint))")"
+
+# empty-restore: no runs is a STOP.
+export RUNS=0
+lost "$GOOD"
+check "no runs: STOP" "1 1" "$rc $(said 'STOP: the restored store holds no runs' err)"
+unset RUNS
+
+# lost-volume: a store whose first run started after the loss is a STOP.
+FIRST=$(($(date +%s) + 60))
+export FIRST
+lost "$GOOD"
+check "first run after the loss: STOP" "1 1" "$rc $(said 'STOP: the store.s first run started after the loss' err)"
+unset FIRST
+
+# bad-migration: a store past --want-migration is a STOP.
+export MIG=6
+run_restore bad-migration --want-migration 5 --rollback abc1234 "$GOOD"
+check "migration past want: STOP" "1 1 0" "$rc $(said 'STOP: the store is at migration 6, past 5' err) $(said '^restore: ok' out)"
+export MIG=5
+run_restore bad-migration --want-migration 5 --rollback abc1234 "$GOOD"
+check "migration at want: ok, prints the rollback" "0 1" "$rc $(said '^  mise run deploy -- --rollback abc1234 --allow-pending$' out)"
+unset MIG
+
+# A pinned dump is used as is, not pinned again.
+cp -p "$GOOD" "$D/pinned-almanac-2026-12-01.sql"
+lost "$D/pinned-almanac-2026-12-01.sql"
+check "pinned dump: restores, no second pin" "0 0" "$rc $(find "$STATE/backups" -name 'pinned-pinned-*' | wc -l | tr -d ' ')"
+
+# A relative dump path resolves from the caller's directory.
+cwd=$D
+lost almanac-2026-12-01.sql
+check "relative dump path: restores from the caller's directory" "0" "$rc"
+cwd=$TMP
+
+# BRINED_ALMANAC_COMPOSE_FILE and _PROJECT point every call elsewhere.
+export BRINED_ALMANAC_COMPOSE_FILE=other.yaml BRINED_ALMANAC_COMPOSE_PROJECT=proj
+lost "$GOOD"
+check "compose overrides: every call goes to them" "0 $(calls)" "$rc $(called '^docker compose -f other.yaml -p proj ')"
+unset BRINED_ALMANAC_COMPOSE_FILE BRINED_ALMANAC_COMPOSE_PROJECT
+
+# never-starts: across every case above, nothing reached up, start, restart or run.
+check "no case starts a container" "0" "$(grep -cE ' (up|start|restart|run) ' "$ALL" || true)"
+
+[ "$fails" -eq 0 ] || exit 1

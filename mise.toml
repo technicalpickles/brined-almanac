@@ -27,7 +27,7 @@ depends = ["test:portable", "test:macos"]
 
 [tasks."test:portable"]
 description = "Run the tests that need nothing macOS-specific (CI runs these on Linux)"
-run = "cargo test && puller/pull.test.sh && puller/fetch-report.test.sh && checks/puller-age.test.sh && checks/farmhand-age.test.sh && checks/almanac-awaiting.test.sh && checks/stack-health.test.sh && checks/collect.test.sh && scripts/fence-line.test.sh && scripts/fence-test.test.sh && scripts/check-forbidden.test.sh && scripts/farmhand-harvest.test.sh && scripts/budget-check.test.sh && scripts/farmhand-run.test.sh && scripts/install-farmhand.test.sh && scripts/almanac-gh.test.sh && scripts/github-app-token.test.sh && scripts/deploy.test.sh && scripts/deploy-compose.test.sh"
+run = "cargo test && puller/pull.test.sh && puller/fetch-report.test.sh && checks/puller-age.test.sh && checks/farmhand-age.test.sh && checks/almanac-awaiting.test.sh && checks/stack-health.test.sh && checks/collect.test.sh && scripts/fence-line.test.sh && scripts/fence-test.test.sh && scripts/check-forbidden.test.sh && scripts/farmhand-harvest.test.sh && scripts/budget-check.test.sh && scripts/farmhand-run.test.sh && scripts/install-farmhand.test.sh && scripts/almanac-gh.test.sh && scripts/github-app-token.test.sh && scripts/deploy.test.sh && scripts/deploy-compose.test.sh && scripts/restore.test.sh"
 
 [tasks."test:macos"]
 description = "Run the launchd installer test, which needs plutil"
