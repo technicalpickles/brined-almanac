@@ -125,7 +125,7 @@ async fn a_task_target_files_into_the_bare_project_with_the_imported_key_label()
     assert_eq!(patch["project"], "homelab.backup");
     assert_eq!(
         patch["ops"][0]["createNode"]["labels"],
-        json!(["almanac", IMPORTED_LABEL])
+        json!(["almanac", IMPORTED_LABEL, "untrusted-input"])
     );
 }
 
