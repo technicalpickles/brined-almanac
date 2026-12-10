@@ -463,6 +463,44 @@ async fn growing_events_on_an_issue_already_seen_are_not_a_new_delivery() {
     assert_eq!((again.unchanged, again.queued), (1, 0));
 }
 
+/// Issue #11: an issue first scanned under its threshold must still file once it crosses it.
+#[tokio::test]
+async fn an_issue_that_crosses_its_threshold_after_a_quiet_scan_files_exactly_once() {
+    let api = Api::serve(vec![]).await;
+    api.route(
+        &format!("/api/canonical/0/issues/{QUIET}/tags/"),
+        tagged("approval-timeout"),
+    );
+    api.route(
+        &format!("/api/canonical/0/issue-history/?issue={QUIET}"),
+        history(&["first_seen"]),
+    );
+    api.route(
+        &format!("/api/canonical/0/events/?issue={QUIET}"),
+        events(&["2026-10-30T15:54:40.045000Z"]),
+    );
+    let (fx, tracker) = (Fixture::new(), Arc::new(FakeTracker::default()));
+    let rt = runtime(&fx, &api, tracker.clone(), Mode::Live);
+
+    let mut queued = vec![];
+    for count in [2, 3, 4] {
+        api.route(
+            LIST,
+            json!({"next": null, "results": [listed(QUIET, count, false, false)]}),
+        );
+        queued.push(rt.backfill(None).await.unwrap().queued);
+        rt.settle().await.unwrap();
+    }
+
+    assert_eq!(queued, [0, 1, 0]);
+    let filed = tracker.filed.lock().unwrap();
+    assert_eq!(filed.len(), 1);
+    assert_eq!(
+        filed[0].2,
+        "Brent: brineworks/triage_apply approval-timeout (3 events)"
+    );
+}
+
 #[tokio::test]
 async fn a_regression_is_a_new_delivery_and_files_again() {
     let (fx, api) = (Fixture::new(), bugsink().await);
