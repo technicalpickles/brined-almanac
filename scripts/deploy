@@ -65,7 +65,8 @@ if [[ -z ${BRINED_ALMANAC_OP_TOKEN:-} ]]; then
   exec av inject +BRINED_ALMANAC_OP_TOKEN -- "$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")" ${args[@]+"${args[@]}"}
 fi
 
-cd "$(git rev-parse --show-toplevel)"
+# The repo is where this script lives, so deploy runs from any directory, as scripts/cutover does.
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # The project name comes from compose.prod.yaml; mise's dev COMPOSE_PROJECT_NAME would override it.
 unset COMPOSE_PROJECT_NAME

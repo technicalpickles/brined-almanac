@@ -408,6 +408,8 @@ docker rm -f ba-preview-db && docker network rm ba-preview && rm "$STATE/preview
    mise run deploy
    ```
 
+`scripts/deploy` finds the repo from its own path, so it runs from any directory.
+
 The task checks that `$STATE` has `prod.env`,
 `known_hosts`, and `transcripts/`, then fetches `tiers.toml` from the vault.
 It refuses while prod's `pending` table holds events: a binary with a different payload shape fails them, and their

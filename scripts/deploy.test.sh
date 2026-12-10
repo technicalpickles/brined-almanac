@@ -198,4 +198,23 @@ done
 run_deploy --rollback abc1234 --db-only
 check "rollback: refuses other options" "2" "$rc"
 
+# works from any cwd
+state
+cwd=/
+run_deploy
+check "from /: deploys and promotes" "0 1" "$rc $(called "^docker tag brined-almanac:$SHA brined-almanac:prod")"
+check "from /: builds read the repo's Containerfiles" "2" "$(called '^docker build -f ')"
+
+state
+cwd=$TMP
+unset BRINED_ALMANAC_OP_TOKEN
+run_deploy
+check "from outside the repo, no token: av re-execs it and it deploys" "0 1" "$rc $(called '^av inject +BRINED_ALMANAC_OP_TOKEN')"
+export BRINED_ALMANAC_OP_TOKEN=stub-token
+
+state
+cwd=$REPO/scripts
+run_deploy --rollback abc1234
+check "from scripts/: rollback works" "0" "$rc"
+
 [ "$fails" -eq 0 ] || exit 1
