@@ -414,16 +414,19 @@ It refuses while prod's `pending` table holds events: a binary with a different 
 delivery ids stay seen, so they never run
 ([steading-ai/almanac#10](https://github.com/steading-ai/almanac/issues/10)). Let them run on
 the current binary first, or pass `--allow-pending` when you know the payload
-shape did not change. It then builds both images with the short commit SHA and
-the `prod` tag, runs `docker compose up -d --wait` under one `op run`, and
-then runs `brined-almanac sync-check` in the almanac container. With
+shape did not change. It then builds both images under the short commit SHA
+only, runs `docker compose up -d --wait` under one `op run` with the stack on
+that SHA, and checks `/healthz`. Only after both pass does it move the `prod`
+tag of each image to the new build, so a build that fails to come up leaves
+`prod` on the last good one. Then it runs `brined-almanac sync-check` in the
+almanac container. With
 taskchampion, that pulls the server's whole history into a throwaway replica,
 so a wrong sync URL, client id or encryption secret fails the deploy instead
 of the first filing. It writes nothing to the server. An empty history also
 fails, because nothing was decrypted. With skift, it reads one page of nodes,
 so a wrong address, or a container whose traffic doesn't reach skift as the
 Mac's tailnet node, fails the deploy the same way. The stack stays up when it fails. Last, the
-task prints `ps` and the `/healthz` response.
+task prints `ps`.
 
 To run a verb against prod's store with prod's token:
 
@@ -482,21 +485,19 @@ afterwards: its old nodes should not be duplicated.
 ## Rollback
 
 Every deploy tags the images with the commit SHA, so an older build is already
-on the Mac. Find the SHA with `docker images brined-almanac`.
+on the Mac. Find the SHA with `docker images brined-almanac`, then run:
 
-1. Point `prod` at the older images:
+```sh
+mise run deploy -- --rollback <older sha>
+```
 
-   ```sh
-   docker tag brined-almanac:<older sha> brined-almanac:prod
-   docker tag brined-almanac-puller:<older sha> brined-almanac-puller:prod
-   ```
+It checks `prod.env` as a deploy does, refuses if either image for that SHA is
+missing, recreates the containers on it, checks `/healthz`, and then points the
+`prod` tags at it. It builds nothing and skips the pending-event check.
 
-2. Recreate the containers. This is the one hand-typed `up`, and it needs the
-   real secrets, so it goes through `op run`:
-
-   ```sh
-   av inject +BRINED_ALMANAC_OP_TOKEN -- sh -c 'OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN exec "$@"' sh op run --env-file prod.secrets.env -- env -u COMPOSE_PROJECT_NAME docker compose -f compose.prod.yaml up -d --wait
-   ```
+A deploy whose new build fails `up --wait` or `/healthz` leaves the `prod` tags
+on the earlier build, but the containers are already running the new one. Fix
+forward, or roll back to the earlier SHA as above.
 
 Migrations are forward-only. If the newer build ran a migration that the older
 build does not know, the rollback fails or misbehaves. In that case, restore
@@ -523,8 +524,7 @@ database fails on existing tables, so recreate the database first. This uses
    env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused docker compose -f compose.prod.yaml exec -T db psql -v ON_ERROR_STOP=1 -U almanac almanac < "$STATE/backups/almanac-<date>.sql"
    ```
 
-4. Retag the older images and recreate the containers through `op run`, as in
-   the two steps at the top of this section.
+4. Roll back to the older images with `mise run deploy -- --rollback <older sha>`, as at the top of this section.
 
 Never start the daemon on an empty store while issues or tasks filed by the
 old one exist. Restore the dump first. Run ids come from a Postgres sequence,

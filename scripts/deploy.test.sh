@@ -14,9 +14,9 @@ LOG=$TMP/calls.log
 
 cat >"$TMP/bin/docker" <<STUB
 #!/usr/bin/env bash
-printf 'docker %s\n' "\$*" >>"$LOG"
+printf 'docker %s [tag=%s]\n' "\$*" "\${BRINED_ALMANAC_TAG:-}" >>"$LOG"
 case "\$*" in
-  *"ps -q --status running db"*) ;;
+  *" up -d --wait"*) [ -z "\${UP_FAIL:-}" ] || exit 1 ;;
   "image inspect "*) [ -z "\${MISSING_IMAGE:-}" ] || [[ "\$*" != *"\$MISSING_IMAGE"* ]] || exit 1 ;;
 esac
 exit 0
@@ -75,6 +75,7 @@ git -C "$REPO" init -q -b main
 git -C "$REPO" add -A
 git -C "$REPO" commit -q -m fixture
 
+SHA=$(git -C "$REPO" rev-parse --short HEAD)
 STATE_DIR=$TMP/state
 export BRINED_ALMANAC_STATE=$STATE_DIR
 export BRINED_ALMANAC_OP_TOKEN=stub-token
@@ -135,5 +136,66 @@ for ok in 'ALMANAC_MODE=live' 'ALMANAC_MODE="live"' "ALMANAC_MODE='live'"; do
   run_deploy
   check "mode [$ok]: accepted, builds ran" "0 yes" "$rc $([ "$(called 'docker build')" = 2 ] && echo yes || echo no)"
 done
+
+# deploy-promote-after-healthy
+state
+run_deploy
+check "healthy: exits 0" "0" "$rc"
+check "healthy: builds under the sha only, never :prod" "2 0" "$(called "^docker build.* -t brined-almanac[a-z-]*:$SHA ") $(called '^docker build.*:prod')"
+check "healthy: up runs on the sha" "1" "$(called "^docker compose.* up -d --wait.*\[tag=$SHA\]")"
+check "healthy: both :prod tags move to the sha" "1 1" \
+  "$(called "^docker tag brined-almanac:$SHA brined-almanac:prod") $(called "^docker tag brined-almanac-puller:$SHA brined-almanac-puller:prod")"
+order=$(grep -n -e '^docker compose.* up -d --wait' -e '^curl .*healthz' -e '^docker tag ' "$LOG" | sed 's/^[0-9]*:\([a-z]*\) \([a-z]*\).*/\1-\2/' | tr '\n' ' ')
+check "healthy: up, then healthz, then the tags" "docker-compose curl- docker-tag docker-tag " "$order"
+
+state
+export HEALTHZ_FAIL=1
+run_deploy
+check "healthz fails: exit 1" "1" "$rc"
+check "healthz fails: :prod is not moved" "0" "$(called '^docker tag ')"
+check "healthz fails: says :prod stayed and how to go back" "1 1" "$(grep -c ':prod stays' "$TMP/err" || true) $(grep -c -e '--rollback' "$TMP/err" || true)"
+unset HEALTHZ_FAIL
+
+state
+export UP_FAIL=1
+run_deploy
+check "up --wait fails: exit 1, no healthz, :prod is not moved" "1 0 0" "$rc $(called '^curl ') $(called '^docker tag ')"
+unset UP_FAIL
+
+state
+run_deploy --db-only
+check "db-only: builds under the sha, moves nothing" "0 0" "$rc $(called '^docker tag ')"
+
+# --rollback
+state
+run_deploy --rollback abc1234
+check "rollback: exits 0 with no build and no pending query" "0 0 0" "$rc $(called '^docker build') $(called 'exec -T db psql')"
+check "rollback: up runs on the old tag" "1" "$(called '^docker compose.* up -d --wait.*\[tag=abc1234\]')"
+check "rollback: :prod moves to the old tag, after healthz" "1 1" \
+  "$(called '^docker tag brined-almanac:abc1234 brined-almanac:prod') $(called '^docker tag brined-almanac-puller:abc1234 brined-almanac-puller:prod')"
+
+state
+export MISSING_IMAGE=brined-almanac-puller:abc1234
+run_deploy --rollback abc1234
+check "rollback: a missing image refuses before up" "1 0 0" "$rc $(called ' up -d') $(called '^docker tag ')"
+unset MISSING_IMAGE
+
+state
+export HEALTHZ_FAIL=1
+run_deploy --rollback abc1234
+check "rollback: failing healthz leaves :prod alone" "1 0" "$rc $(called '^docker tag ')"
+unset HEALTHZ_FAIL
+
+state 'ALMANAC_MODE=dry-run'
+run_deploy --rollback abc1234
+check "rollback: the mode guard applies too" "1 0" "$rc $(called ' up -d')"
+
+state
+for bad in prod 'a b' '../x' '-x'; do
+  run_deploy --rollback "$bad"
+  check "rollback [$bad]: rejected before anything runs" "2 0" "$rc $(wc -l <"$LOG" | tr -d ' ')"
+done
+run_deploy --rollback abc1234 --db-only
+check "rollback: refuses other options" "2" "$rc"
 
 [ "$fails" -eq 0 ] || exit 1
