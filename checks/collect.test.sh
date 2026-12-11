@@ -223,6 +223,57 @@ mkcheck stale 0 'echo "STALE OK - fine"'
 run_collect
 check "check named stale: refused" "yes" "$([ "$rc" -ne 0 ] && [ ! -e "$OUT" ] && echo yes || echo no)"
 
+# Dead-man ping: after the report is written, collect pings DEADMAN_URL_FILE's URL when the
+# DEADMAN_CHECK check is ok, and the URL plus /fail when it is not. A stub curl records the calls.
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${@: -1}" >>"$CURL_LOG"
+[ -z "${CURL_FAIL:-}" ] || exit 7
+STUB
+chmod +x "$TMP/bin/curl"
+export CURL_LOG=$TMP/curl.log
+# deadman <gate status> [url file contents]: one collect run with a gate check and the URL file.
+deadman() {
+  reset
+  : >"$CURL_LOG"
+  mkcheck gate "$1" 'echo "GATE - x"'
+  conf "gate"
+  printf 'DEADMAN_CHECK=gate\nDEADMAN_URL_FILE=%s\n' "$TMP/deadman.url" >>"$TMP/mac.conf"
+  rm -f "$TMP/deadman.url"
+  [ $# -lt 2 ] || printf '%s\n' "$2" >"$TMP/deadman.url"
+  rc=0
+  PATH="$TMP/bin:$PATH" "$here/collect" "$TMP/mac.conf" >"$TMP/stdout" 2>"$TMP/stderr" || rc=$?
+}
+pings() { tr '\n' ' ' <"$CURL_LOG" | sed 's/ $//'; }
+
+deadman 0 https://hc.invalid/abc
+check "deadman, gate ok: pings the URL" "0 https://hc.invalid/abc" "$rc $(pings)"
+deadman 2 https://hc.invalid/abc
+check "deadman, gate critical: pings /fail" "0 https://hc.invalid/abc/fail" "$rc $(pings)"
+deadman 1 https://hc.invalid/abc
+check "deadman, gate warning: pings /fail" "0 https://hc.invalid/abc/fail" "$rc $(pings)"
+deadman 0
+check "deadman, URL file missing: no ping, run still ok, says so" "0  1" \
+  "$rc $(pings) $(grep -c 'deadman' "$TMP/stderr" || true)"
+CURL_FAIL=1 deadman 0 https://hc.invalid/abc
+check "deadman, ping fails: run still ok, report written, says so" "0 1 1" \
+  "$rc $([ -s "$OUT" ] && echo 1 || echo 0) $(grep -c 'deadman' "$TMP/stderr" || true)"
+reset
+: >"$CURL_LOG"
+mkcheck a 0 'echo "A OK - fine"'
+conf "a"
+PATH="$TMP/bin:$PATH" "$here/collect" "$TMP/mac.conf" >/dev/null 2>&1
+check "no DEADMAN_URL_FILE: no ping" "" "$(pings)"
+reset
+: >"$CURL_LOG"
+mkcheck a 0 'echo "A OK - fine"'
+conf "a"
+printf 'DEADMAN_CHECK=gate\nDEADMAN_URL_FILE=%s\n' "$TMP/deadman.url" >>"$TMP/mac.conf"
+printf 'https://hc.invalid/abc\n' >"$TMP/deadman.url"
+PATH="$TMP/bin:$PATH" "$here/collect" "$TMP/mac.conf" >/dev/null 2>&1
+check "DEADMAN_CHECK not among CHECKS: pings /fail" "https://hc.invalid/abc/fail" "$(pings)"
+
 if [ "$fails" -ne 0 ]; then
   echo "$fails case(s) failed" >&2
   exit 1

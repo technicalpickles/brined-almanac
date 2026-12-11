@@ -90,3 +90,22 @@ mkdir -p "$(dirname "$out_file")"
 jq -n --arg host "$HOST" --arg generated_at "$now" --argjson interval "$interval" --argjson checks "$checks" \
   '{host: $host, generated_at: $generated_at, interval_seconds: $interval, checks: $checks}' >"$tmp"
 mv -f "$tmp" "$out_file"
+
+# Dead-man ping. The report above only reaches anyone through almanac, which runs on the stack the
+# report is about, so a dead Docker engine or a dead Mac would go unreported. Outside that path,
+# ping a dead-man service (healthchecks.io's URL shape): the URL when DEADMAN_CHECK is ok, the URL
+# plus /fail when it is not. Missed pings alert too, which covers the Mac being off or asleep. The
+# URL is a secret, so it lives in a file and is never logged. A failed ping never fails the run.
+if [ -n "${DEADMAN_URL_FILE:-}" ]; then
+  url_file=$(abs "$DEADMAN_URL_FILE")
+  url=""
+  [ ! -r "$url_file" ] || url=$(tr -d '\r\n' <"$url_file")
+  if [ -z "$url" ]; then
+    echo "collect: deadman: $url_file is missing or empty, so no ping was sent" >&2
+  else
+    gate=$(jq -r --arg n "${DEADMAN_CHECK:-stack-health}" '[.[] | select(.name == $n)][0].status // "missing"' <<<"$checks")
+    [ "$gate" = 0 ] || url="$url/fail"
+    curl -fsS -m 10 --retry 2 -o /dev/null "$url" 2>/dev/null ||
+      echo "collect: deadman: ping failed (${DEADMAN_CHECK:-stack-health} status $gate)" >&2
+  fi
+fi
