@@ -14,7 +14,8 @@ LOG=$TMP/calls.log
 
 # The stub's answers come from env vars: DB_ID is the running db's container id (unset: no db
 # running), PENDING the pending count, PROD_ID the image id brined-almanac:prod points at, IMAGES
-# the "tag id" lines `docker images` prints, and UP_FAIL, SYNC_CHECK_FAIL, TAG_FAIL (a substring of
+# the "tag id" lines `docker images` prints, PULLER_IDS the same for brined-almanac-puller (unset:
+# every puller tag has PROD_ID, so the pairs match), and UP_FAIL, SYNC_CHECK_FAIL, TAG_FAIL (a substring of
 # the failing `docker tag` call) and MISSING_IMAGE make a call fail. `compose config` reads
 # prod.env naively, last line wins; scripts/deploy-compose.test.sh checks compose's own dialect.
 cat >"$TMP/bin/docker" <<STUB
@@ -29,6 +30,13 @@ case "\$*" in
   *" exec -T almanac brined-almanac sync-check") [ -z "\${SYNC_CHECK_FAIL:-}" ] || exit 1 ;;
   *" up -d --wait"*) [ -z "\${UP_FAIL:-}" ] || exit 1 ;;
   "image inspect --format {{.Id}} brined-almanac:prod") [ -n "\${PROD_ID:-}" ] || exit 1; echo "\$PROD_ID" ;;
+  "image inspect --format {{.Id}} brined-almanac-puller:"*)
+    if [ -n "\${PULLER_IDS:-}" ]; then
+      args="\$*"
+      printf '%s\n' "\$PULLER_IDS" | awk -v t="\${args##*puller:}" '\$1 == t { print \$2; found = 1 } END { exit !found }'
+    else
+      [ -n "\${PROD_ID:-}" ] || exit 1; echo "\$PROD_ID"
+    fi ;;
   "image inspect "*) [ -z "\${MISSING_IMAGE:-}" ] || [[ "\$*" != *"\$MISSING_IMAGE"* ]] || exit 1 ;;
   "images "*) [ -z "\${IMAGES:-}" ] || printf '%s\n' "\$IMAGES" ;;
   "tag "*) [ -z "\${TAG_FAIL:-}" ] || [[ "\$*" != *"\$TAG_FAIL"* ]] || exit 1 ;;
@@ -193,6 +201,31 @@ check "first tag fails: exit 1, says neither moved" "1 0 1" \
   "$rc $(called '^docker tag brined-almanac-puller') $(grep -c 'neither :prod tag moved' "$TMP/err" || true)"
 unset TAG_FAIL
 
+# A hand retag can leave a puller that is not :prod's; such a candidate is not offered.
+export IMAGES=$'prod sha256:old\nabc1234 sha256:old\ndef5678 sha256:old'
+export PULLER_IDS=$'prod p1\nabc1234 p2\ndef5678 p1'
+state
+export HEALTHZ_FAIL=1
+run_deploy
+check "puller mismatch: hint skips the sha whose puller differs from :prod's" "1 0" \
+  "$(grep -c -e '--rollback def5678' "$TMP/err" || true) $(grep -c -e '--rollback abc1234' "$TMP/err" || true)"
+export PULLER_IDS=$'prod p1\nabc1234 p2\ndef5678 p3'
+run_deploy
+check "puller mismatch: no sha matches both, so the hint says where to look" "1" "$(grep -c -e '--rollback <earlier sha' "$TMP/err" || true)"
+unset HEALTHZ_FAIL PULLER_IDS
+
+# On a rollback the :prod build is the newer one: name it as such, and offer no --rollback hint.
+export IMAGES=$'prod sha256:new\nzzz9999 sha256:new\nabc1234 sha256:old' PROD_ID=sha256:new
+for fail in HEALTHZ_FAIL UP_FAIL SYNC_CHECK_FAIL; do
+  state
+  export "$fail=1"
+  run_deploy --rollback abc1234
+  check "rollback, $fail: names the build rolled back from, with no hint" "1 1 0 0" \
+    "$rc $(grep -c 'so :prod stays on the build you rolled back from (zzz9999)' "$TMP/err" || true) $(grep -c -e '--rollback' "$TMP/err" || true) $(grep -c 'earlier build' "$TMP/err" || true)"
+  unset "$fail"
+done
+export PROD_ID=sha256:old
+
 unset PROD_ID IMAGES
 state
 export HEALTHZ_FAIL=1
@@ -203,6 +236,19 @@ unset HEALTHZ_FAIL
 state
 run_deploy --db-only
 check "db-only: builds under the sha, moves nothing" "0 0" "$rc $(called '^docker tag ')"
+
+# The tasks address is read from compose's config like the mode: refused with neither, before docker does anything else.
+for env in 'ALMANAC_MODE=live' $'ALMANAC_MODE=live\nSKIFT_ADDRESS=' $'ALMANAC_MODE=live\nTASKCHAMPION_SYNC_URL='; do
+  state
+  printf '%s\n' "$env" >"$STATE_DIR/prod.env"
+  run_deploy
+  check "address [${env//$'\n'/ }]: refused before docker, op and collect" "1 1 0" \
+    "$rc $(grep -c 'no TASKCHAMPION_SYNC_URL or SKIFT_ADDRESS' "$TMP/err" || true) $(acted)"
+done
+state
+printf '%s\n' 'ALMANAC_MODE=live' 'TASKCHAMPION_SYNC_URL=https://tc.invalid' >"$STATE_DIR/prod.env"
+run_deploy
+check "address: TASKCHAMPION_SYNC_URL alone passes" "0" "$rc"
 
 # pending-guard: a running db with pending events refuses deploy and rollback alike (almanac#10).
 export DB_ID=db123 PENDING=3

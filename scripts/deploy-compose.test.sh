@@ -26,20 +26,36 @@ check "tag unset: both images are :prod" "brined-almanac:prod brined-almanac-pul
 check "tag set: both images take it" "brined-almanac:abc1234 brined-almanac-puller:abc1234" "$(render BRINED_ALMANAC_TAG=abc1234)"
 
 # The mode guard asks compose what ALMANAC_MODE the almanac gets, so it agrees with compose's
-# env_file dialect. Runs the real deploy against the real compose file: --rollback skips the clean
-# tree check, and a stub op that refuses the tiers.toml fetch stops it right after the guard, so a
-# refusal names ALMANAC_MODE and a pass reaches the fetch.
+# env_file dialect, and so does the tasks-address check. Runs the real deploy against the real
+# compose file: --rollback skips the clean tree check, and a stub op that refuses the tiers.toml
+# fetch stops it right after the guards, so a refusal names ALMANAC_MODE or the tasks address and a
+# pass reaches the fetch. A docker shim lets only `compose ... config` through to the real docker;
+# any other call is logged and fails, so the test cannot touch the stack if the stub op ever stops
+# stopping the deploy first.
 mkdir -p "$tmp/bin" "$tmp/state/transcripts"
 : >"$tmp/state/known_hosts"
 printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/op"
-chmod +x "$tmp/bin/op"
+real_docker=$(command -v docker)
+cat >"$tmp/bin/docker" <<SHIM
+#!/bin/sh
+case "\$1 \$*" in
+  "compose "*" config "*) exec "$real_docker" "\$@" ;;
+esac
+echo "docker \$*" >>"$tmp/docker-refused.log"
+exit 97
+SHIM
+chmod +x "$tmp/bin/op" "$tmp/bin/docker"
+: >"$tmp/docker-refused.log"
+# mode_guard ENV [ADDRESS]: ENV is the prod.env body, ADDRESS the tasks-address line (default: a skift one).
 mode_guard() {
-  { printf '%b' "$1"; echo 'SKIFT_ADDRESS=http://skift.invalid'; } >"$tmp/state/prod.env"
+  { printf '%b' "$1"; printf '%b' "${2-SKIFT_ADDRESS=http://skift.invalid\n}"; } >"$tmp/state/prod.env"
   local err
   err=$(env -u BRINED_ALMANAC_TAG -u COMPOSE_PROJECT_NAME PATH="$tmp/bin:$PATH" BRINED_ALMANAC_STATE="$tmp/state" BRINED_ALMANAC_OP_TOKEN=stub \
     scripts/deploy --rollback abc1234 2>&1 >/dev/null || true)
   if [[ $err == *ALMANAC_MODE* ]]; then
     echo refused
+  elif [[ $err == *"no TASKCHAMPION_SYNC_URL or SKIFT_ADDRESS"* ]]; then
+    echo no-address
   elif [[ $err == *"could not fetch tiers.toml"* ]]; then
     echo passed
   else
@@ -57,5 +73,16 @@ for f in 'ALMANAC_MODE=live\n' 'export ALMANAC_MODE=live\n' 'ALMANAC_MODE = live
   'ALMANAC_MODE=dry-run\nALMANAC_MODE=live\n' 'ALMANAC_MODE=live\n#ALMANAC_MODE=dry\n'; do
   check "mode [$f]: passed" passed "$(mode_guard "$f")"
 done
+
+# The tasks address is whatever compose says the almanac gets, so any dialect it accepts passes.
+for a in 'SKIFT_ADDRESS=http://skift.invalid\n' 'export SKIFT_ADDRESS=http://skift.invalid\n' 'SKIFT_ADDRESS = "http://skift.invalid"\n' \
+  "TASKCHAMPION_SYNC_URL='http://tc.invalid' # sync\n" 'TASKCHAMPION_SYNC_URL=http://tc.invalid\r\n'; do
+  check "address [$a]: passed" passed "$(mode_guard 'ALMANAC_MODE=live\n' "$a")"
+done
+for a in '' 'SKIFT_ADDRESS=\n' 'SKIFT_ADDRESS=x\nSKIFT_ADDRESS=\n' '#SKIFT_ADDRESS=http://skift.invalid\n' 'TASKCHAMPION_SYNC_URL=""\n'; do
+  check "address [$a]: refused" no-address "$(mode_guard 'ALMANAC_MODE=live\n' "$a")"
+done
+
+check "the docker shim refused nothing: no docker call but compose config" "0" "$(wc -l <"$tmp/docker-refused.log" | tr -d ' ')"
 
 [ "$fails" -eq 0 ] || exit 1
