@@ -54,6 +54,8 @@ printf 'CREATE TABLE runs ();\nALTER TABLE ONLY public.runs\n' >"$D/cut.sql"
 # A dump that ends its own transaction, and one whose COPY rows and function body only look like it.
 printf 'CREATE TABLE runs ();\nCOMMIT;\nDROP TABLE runs;\n%s' "$trailer" >"$D/txn.sql"
 printf 'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\nEND;\n$$;\nCOPY public.t (a) FROM stdin;\ncommit message\nRollback\n\\.\n%s' "$trailer" >"$D/lookalike.sql"
+# A dollar tag that opens at column 1: BSD awk's substr(s, 0, 1) is the first character, not "".
+printf 'CREATE FUNCTION f() RETURNS void LANGUAGE sql AS\n$$\nCOMMIT;\n$$;\n%s' "$trailer" >"$D/lookalike-col1.sql"
 touch -d 2026-12-01T03:00:00 "$D"/*.sql
 GOOD=$D/almanac-2026-12-01.sql
 LOST=2026-12-09T08:00:00
@@ -81,6 +83,12 @@ called() { grep -c -- "$1" "$LOG" || true; }
 said() { grep -c -- "$1" "$TMP/$2" || true; }
 calls() { wc -l <"$LOG" | tr -d ' '; }
 lost() { run_restore lost-volume --lost-at "$LOST" "$@"; }
+# fixture NAME: a copy of tests/fixtures/restore/NAME.sql, dated before the loss.
+fixture() {
+  cp "$here/../tests/fixtures/restore/$1.sql" "$D/$1.sql"
+  touch -d 2026-12-01T03:00:00 "$D/$1.sql"
+  echo "$D/$1.sql"
+}
 
 # Arguments: refused with exit 2 before any docker call.
 run_restore
@@ -113,6 +121,16 @@ lost "$D/txn.sql"
 check "dump with its own COMMIT: refused before docker" "1 0 1" "$rc $(calls) $(said 'its own transaction' err)"
 lost "$D/lookalike.sql"
 check "COPY rows and a function body that start with COMMIT or BEGIN: restores" "0" "$rc"
+lost "$D/lookalike-col1.sql"
+check "a dollar body opened at column 1 holding a COMMIT line: restores" "0" "$rc"
+# Real pg_dump 17.11 output (tests/fixtures/restore). Only the large-object dump ends its own
+# transaction: pg_dump wraps large objects in BEGIN; and COMMIT;.
+for fx in comment-line-starts-commit comment-line-is-commit nested-dollar-quotes begin-atomic plpgsql-function dollar-in-identifier; do
+  lost "$(fixture $fx)"
+  check "pg_dump $fx: restores" "0" "$rc"
+done
+lost "$(fixture large-object)"
+check "pg_dump large-object: refused before docker" "1 0 1" "$rc $(calls) $(said 'its own transaction' err)"
 
 # pin-clobber: an existing pin with other bytes is refused before docker and left as it was.
 printf 'the only good copy\n' >"$STATE/backups/pinned-almanac-2026-12-01.sql"
@@ -122,8 +140,12 @@ check "existing pin with other bytes: refused before docker, names both files" "
   "$rc $(calls) $(said "$STATE/backups/pinned-almanac-2026-12-01.sql" err) $(said "$GOOD" err)"
 check "existing pin with other bytes: pin unchanged" "0" "$(cmp -s "$TMP/pin-before" "$STATE/backups/pinned-almanac-2026-12-01.sql"; echo $?)"
 cp -p "$GOOD" "$STATE/backups/pinned-almanac-2026-12-01.sql"
+inode() { stat -c %i "$1" 2>/dev/null || stat -f %i "$1"; }
+pin_inode=$(inode "$STATE/backups/pinned-almanac-2026-12-01.sql")
 KEEP_PINS=1 lost "$GOOD"
 check "existing pin with the same bytes: restores" "0" "$rc"
+check "existing pin with the same bytes: not copied again" "$pin_inode" \
+  "$(inode "$STATE/backups/pinned-almanac-2026-12-01.sql")"
 
 # lost-at: a dump written at or after the loss is refused before docker.
 run_restore lost-volume --lost-at 2026-12-01T02:00:00 "$GOOD"
