@@ -91,13 +91,31 @@ fi
 grep -qx -- '-- PostgreSQL database dump complete' < <(tail -n 8 "$dump") ||
   die "$dump has no '-- PostgreSQL database dump complete' line at its end, so it is cut short; pick another dump. Nothing was stopped or dropped"
 # psql -1 cannot hold a dump that ends its own transaction: a COMMIT inside it keeps what came
-# before when a later statement fails. pg_dump writes none, so outside COPY data and dollar-quoted
-# function bodies there should be none.
+# before when a later statement fails. pg_dump writes one only around large objects, which almanac
+# does not use. A transaction statement is a whole line that starts outside any string, quoted
+# name or dollar-quoted body, and COPY data is skipped. END; is left out: pg_dump ends a BEGIN
+# ATOMIC function body with END; at column 0. pg_dump sets standard_conforming_strings, so a
+# backslash never escapes a quote, and '' inside a string closes and reopens it.
 if awk '
   copy { if ($0 == "\\.") copy = 0; next }
-  /^COPY / { copy = 1; next }
-  { if (gsub(/\$[A-Za-z_]*\$/, "&") % 2) body = !body }
-  !body && toupper($0) ~ /^(BEGIN|COMMIT|ROLLBACK|START TRANSACTION)([ \t;]|$)/ { found = 1; exit }
+  quote == "" && toupper($0) ~ /^(BEGIN|COMMIT|ROLLBACK|ABORT|START TRANSACTION)([ \t][A-Z ,]*)?;[ \t]*$/ { found = 1; exit }
+  quote == "" && /^COPY / { copy = 1; next }
+  {
+    # quote is the open string delimiter: a single quote, a double quote, or a dollar tag.
+    n = length($0)
+    for (i = 1; i <= n; i++) {
+      c = substr($0, i, 1)
+      if (quote != "") {
+        if (substr($0, i, length(quote)) == quote) { i += length(quote) - 1; quote = "" }
+      } else if (c == "-" && substr($0, i + 1, 1) == "-") {
+        break
+      } else if (c == "\047" || c == "\"") {
+        quote = c
+      } else if (c == "$" && substr($0, i - 1, 1) !~ /[A-Za-z0-9_$]/ && match(substr($0, i), /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/)) {
+        quote = substr($0, i, RLENGTH); i += RLENGTH - 1
+      }
+    }
+  }
   END { exit !found }' "$dump"; then
   die "$dump holds its own transaction statement (BEGIN, COMMIT, ROLLBACK or START TRANSACTION), so a failed restore could keep part of it; use a pg_dump file. Nothing was stopped or dropped"
 fi
@@ -147,8 +165,9 @@ if [[ -z $(compose ps -q --status running db) ]]; then
 fi
 
 # Step 4. Through a temp name, so a cut-short copy never carries the pinned- name. cp -p keeps the
-# mtime, so the pinned copy passes step 1 on a retry.
-if [[ $pinned != "$dump" ]]; then
+# mtime, so the pinned copy passes step 1 on a retry. A pin that exists already holds the same bytes
+# (step 1 checked), and copying again would read a dump that backup may be rewriting.
+if [[ $pinned != "$dump" && ! -e $pinned ]]; then
   cp -p "$dump" "$STATE/backups/.pinned.tmp"
   mv "$STATE/backups/.pinned.tmp" "$pinned"
 fi

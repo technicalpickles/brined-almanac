@@ -962,10 +962,11 @@ It refuses before it stops or drops anything when:
 - the dump does not end with `-- PostgreSQL database dump complete`. A dump
   cut short before its post-data section restores without an error but with
   no primary keys;
-- the dump holds its own `BEGIN`, `COMMIT`, `ROLLBACK` or `START TRANSACTION`
-  line outside COPY data and function bodies. psql's single transaction
-  cannot hold a dump that ends its own, so a later error would leave a
-  partial store. pg_dump writes no such line;
+- the dump holds its own `BEGIN;`, `COMMIT;`, `ROLLBACK;`, `ABORT;` or
+  `START TRANSACTION;` statement on a line of its own, outside COPY data,
+  strings and function bodies. psql's single transaction cannot hold a dump
+  that ends its own, so a later error would leave a partial store. pg_dump
+  writes such lines only around large objects, which almanac does not use;
 - `pinned-<name>` already exists with other bytes. A retry with the original
   path must not replace the pinned copy, since `backup` may have dumped over
   the original since. Pass the `pinned-` file instead;
