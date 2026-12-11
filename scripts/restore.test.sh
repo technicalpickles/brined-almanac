@@ -54,6 +54,8 @@ printf 'CREATE TABLE runs ();\nALTER TABLE ONLY public.runs\n' >"$D/cut.sql"
 # A dump that ends its own transaction, and one whose COPY rows and function body only look like it.
 printf 'CREATE TABLE runs ();\nCOMMIT;\nDROP TABLE runs;\n%s' "$trailer" >"$D/txn.sql"
 printf 'CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$\nBEGIN\nEND;\n$$;\nCOPY public.t (a) FROM stdin;\ncommit message\nRollback\n\\.\n%s' "$trailer" >"$D/lookalike.sql"
+# A dollar tag that opens at column 1: BSD awk's substr(s, 0, 1) is the first character, not "".
+printf 'CREATE FUNCTION f() RETURNS void LANGUAGE sql AS\n$$\nCOMMIT;\n$$;\n%s' "$trailer" >"$D/lookalike-col1.sql"
 touch -d 2026-12-01T03:00:00 "$D"/*.sql
 GOOD=$D/almanac-2026-12-01.sql
 LOST=2026-12-09T08:00:00
@@ -119,6 +121,8 @@ lost "$D/txn.sql"
 check "dump with its own COMMIT: refused before docker" "1 0 1" "$rc $(calls) $(said 'its own transaction' err)"
 lost "$D/lookalike.sql"
 check "COPY rows and a function body that start with COMMIT or BEGIN: restores" "0" "$rc"
+lost "$D/lookalike-col1.sql"
+check "a dollar body opened at column 1 holding a COMMIT line: restores" "0" "$rc"
 # Real pg_dump 17.11 output (tests/fixtures/restore). Only the large-object dump ends its own
 # transaction: pg_dump wraps large objects in BEGIN; and COMMIT;.
 for fx in comment-line-starts-commit comment-line-is-commit nested-dollar-quotes begin-atomic plpgsql-function dollar-in-identifier; do

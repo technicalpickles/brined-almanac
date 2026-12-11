@@ -111,13 +111,13 @@ if awk '
         break
       } else if (c == "\047" || c == "\"") {
         quote = c
-      } else if (c == "$" && substr($0, i - 1, 1) !~ /[A-Za-z0-9_$]/ && match(substr($0, i), /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/)) {
+      } else if (c == "$" && (i == 1 || substr($0, i - 1, 1) !~ /[A-Za-z0-9_$]/) && match(substr($0, i), /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/)) {
         quote = substr($0, i, RLENGTH); i += RLENGTH - 1
       }
     }
   }
   END { exit !found }' "$dump"; then
-  die "$dump holds its own transaction statement (BEGIN, COMMIT, ROLLBACK or START TRANSACTION), so a failed restore could keep part of it; use a pg_dump file. Nothing was stopped or dropped"
+  die "$dump holds its own transaction statement (BEGIN, COMMIT, ROLLBACK, ABORT or START TRANSACTION), so a failed restore could keep part of it; use a pg_dump file. Nothing was stopped or dropped"
 fi
 
 if [[ $mode == lost-volume ]]; then
