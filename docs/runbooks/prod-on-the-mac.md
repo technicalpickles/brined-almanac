@@ -818,6 +818,52 @@ With the agent gone the report goes stale, and the next scan after 30 minutes
 files `host-state: no report from mac since ...`. Unload the agent only when
 you also mean to stop that.
 
+### When the stack itself is down
+
+Every alert above is filed by the almanac, which runs on the same OrbStack
+Docker engine it reports on. When that engine wedges (the Docker API stops
+answering while `orbctl status` still says Running), the collector still runs
+and marks `stack-health` critical, but nothing files it. That happened twice
+on 2026-12-10 and 2026-12-11 (brined-almanac#96), with prod down and no alert.
+
+So the collector also pings a dead-man check at healthchecks.io after every
+run: the check's URL when `stack-health` is ok, and the URL plus `/fail` when
+it is not. A `/fail` ping alerts at once. Missed pings alert after the grace
+period, which also covers the Mac being asleep, offline or off, and the
+LaunchAgent not running. healthchecks.io sends the alert by email.
+
+Set it up once:
+
+1. In healthchecks.io, create a check with period 5 minutes and grace 10
+   minutes, and copy its ping URL.
+2. Save it where the collector reads it, readable only by you:
+
+   ```sh
+   umask 077
+   pbpaste > "$STATE/deadman.url"
+   ```
+
+3. Run the collector once by hand (below) and confirm the check shows a
+   ping. Nothing else needs reloading: the collector reads `mac.conf` and the
+   URL file on every run.
+
+The URL is a secret, because anyone holding it can mark the check up or down,
+so it lives in its own file and the collector never logs it. Without the file
+the collector skips the ping and writes a `deadman:` line to
+`$STATE/host-state.log`. A failed ping writes a line there too, and never
+fails the run.
+
+When the email arrives, check the engine first:
+
+```sh
+curl -s -m 10 --unix-socket ~/.orbstack/run/docker.sock http://localhost/_ping
+```
+
+A timeout there is the wedge. Before restarting, save evidence for an
+upstream report: copy `~/.orbstack/log/` aside. Then restart with
+`orbctl stop && orbctl start`; prod's containers come back on their own, and
+`curl -s http://127.0.0.1:8788/healthz` should answer within a minute.
+
 ### picklelab's report
 
 picklelab runs its own collector, which writes `/var/lib/host-state/picklelab.json`
