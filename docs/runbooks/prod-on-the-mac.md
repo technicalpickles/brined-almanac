@@ -639,8 +639,9 @@ times `PULL_INTERVAL_MINUTES`. That means one of three things:
   the daemon crash-loops and `mise run prod -- check` cannot run. A missing
   variable named there means `prod.env` or the `taskchampion` item in
   1Password is incomplete. A missing `TASKCHAMPION_SYNC_URL` with the secrets
-  present fails the same way. `scripts/deploy` refuses a `prod.env` with
-  neither `TASKCHAMPION_SYNC_URL` nor `SKIFT_ADDRESS` before building.
+  present fails the same way. `scripts/deploy` refuses a `prod.env` that gives
+  the almanac neither `TASKCHAMPION_SYNC_URL` nor `SKIFT_ADDRESS` (as compose
+  reads the file) before building.
 - If `mise run deploy` fails on a `:?` message, you ran `up` by hand. Use
   `mise run deploy`.
 

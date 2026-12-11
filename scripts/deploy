@@ -99,12 +99,6 @@ if ((${#missing[@]})); then
   echo "deploy: missing in $STATE: ${missing[*]}; see $runbook" >&2
   exit 1
 fi
-if ! grep -qE '^(TASKCHAMPION_SYNC_URL|SKIFT_ADDRESS)=.' "$STATE/prod.env"; then
-  echo "deploy: $STATE/prod.env has no TASKCHAMPION_SYNC_URL= or SKIFT_ADDRESS= line with a value; see $runbook" >&2
-  exit 1
-fi
-echo "deploy: state dir ok ($STATE)"
-
 # ps and exec interpolate the whole file, so the :? guards need values; neither recreates containers.
 compose() {
   BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused \
@@ -130,6 +124,14 @@ if [[ $mode != live ]]; then
   echo "deploy: ALMANAC_MODE in $STATE/prod.env is ${shown}, not exactly \"live\"; almanac would run as a dry run and file nothing. prod.env is the only place compose reads it from; see $runbook" >&2
   exit 1
 fi
+
+# The tasks side needs an address. The same config answers, so this reads prod.env in compose's
+# dialect too; a grep for NAME= would refuse an `export` line or a quoted value that compose accepts.
+if ! jq -e '.services.almanac.environment | ((.TASKCHAMPION_SYNC_URL // "") != "") or ((.SKIFT_ADDRESS // "") != "")' <<<"$config" >/dev/null; then
+  echo "deploy: $STATE/prod.env gives the almanac no TASKCHAMPION_SYNC_URL or SKIFT_ADDRESS with a value; see $runbook" >&2
+  exit 1
+fi
+echo "deploy: state dir ok ($STATE)"
 
 # --db-only starts no almanac, so it skips all of this.
 if ((!db_only)); then
@@ -158,38 +160,52 @@ if ((!db_only)); then
 fi
 
 # An event the running binary admitted but has not run yet fails under a binary with a different
-# payload shape, and its delivery id stays seen, so it never runs (ivy/almanac#10). A rollback swaps
+# payload shape, and its delivery id stays seen, so it never runs (steading-ai/almanac#10). A rollback swaps
 # the binary too, so it checks the same way.
 if [[ -n $(compose ps -q --status running db 2>/dev/null) ]]; then
   pending=$(compose exec -T db psql -U almanac -d almanac -tAc 'select count(*) from pending')
   if [[ $pending != 0 && $allow_pending == 0 ]]; then
-    echo "deploy: $pending event(s) wait in prod's pending table; let them run on the current binary first, or pass --allow-pending to go on anyway (ivy/almanac#10)" >&2
+    echo "deploy: $pending event(s) wait in prod's pending table; let them run on the current binary first, or pass --allow-pending to go on anyway (steading-ai/almanac#10)" >&2
     exit 1
   fi
   echo "deploy: $pending pending event(s) in prod"
 fi
 
 # Brings the stack up on :$tag, checks it, and only then moves :prod. A failed `up --wait`, /healthz
-# or sync-check leaves :prod where it was, but the containers may be on :$tag by then, so each
-# failure names the build :prod is on as the way back.
+# or sync-check leaves :prod where it was, but the containers may be on :$tag by then. A deploy
+# names the build :prod is on as the way back. A rollback names it as the build rolled back from
+# and offers no --rollback hint: that build is the newer one, not a place to go back to.
 up_then_promote() {
   # errexit is off in here, because the caller tests the function, so each step checks itself.
-  local prod_id earlier back
+  local prod_id puller_prod_id earlier cand stays back
   prod_id=$(docker image inspect --format '{{.Id}}' brined-almanac:prod 2>/dev/null)
-  if [[ -n $prod_id ]]; then
-    earlier=$(docker images --no-trunc --format '{{.Tag}} {{.ID}}' brined-almanac |
-      awk -v id="$prod_id" -v cur="$tag" '$2 == id && $1 != "prod" && $1 != cur { print $1; exit }')
+  puller_prod_id=$(docker image inspect --format '{{.Id}}' brined-almanac-puller:prod 2>/dev/null)
+  if [[ -n $prod_id && -n $puller_prod_id ]]; then
+    # A candidate must match :prod on both images, so a hand retag of one cannot bring back a mismatched pair.
+    while read -r cand; do
+      if [[ $(docker image inspect --format '{{.Id}}' "brined-almanac-puller:$cand" 2>/dev/null) == "$puller_prod_id" ]]; then
+        earlier=$cand
+        break
+      fi
+    done < <(docker images --no-trunc --format '{{.Tag}} {{.ID}}' brined-almanac |
+      awk -v id="$prod_id" -v cur="$tag" '$2 == id && $1 != "prod" && $1 != cur { print $1 }')
   fi
-  back="scripts/deploy --rollback ${earlier:-<earlier sha, from docker images brined-almanac>}"
+  if [[ -n $rollback ]]; then
+    stays="the build you rolled back from${earlier:+ ($earlier)}"
+    back="Fix forward"
+  else
+    stays="the earlier build"
+    back="Fix forward, or run scripts/deploy --rollback ${earlier:-<earlier sha, from docker images brined-almanac>}"
+  fi
   if ! OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN \
     op run --env-file prod.secrets.env -- docker compose -f compose.prod.yaml up -d --wait; then
-    echo "deploy: up --wait failed on $tag, so :prod stays on the earlier build, but containers may already be on $tag; read the logs as in $runbook, section When it breaks, then fix forward or run $back" >&2
+    echo "deploy: up --wait failed on $tag, so :prod stays on $stays, but containers may already be on $tag; read the logs as in $runbook, section When it breaks. $back" >&2
     return 1
   fi
   echo "deploy: stack is up on $tag"
   if ! curl -fsS http://127.0.0.1:8788/healthz; then
     echo >&2
-    echo "deploy: /healthz failed on $tag, so :prod stays on the earlier build; the stack is running $tag. Fix forward, or run $back, see $runbook, section Rollback" >&2
+    echo "deploy: /healthz failed on $tag, so :prod stays on $stays; the stack is running $tag. $back, see $runbook, section Rollback" >&2
     return 1
   fi
   echo
@@ -197,7 +213,7 @@ up_then_promote() {
   # wrong address or credential, or a build that cannot reach the tasks side at all, fails here
   # instead of at the first filing.
   if ! compose exec -T almanac brined-almanac sync-check; then
-    echo "deploy: tasks sync-check failed on $tag, so :prod stays on the earlier build; the stack is running $tag but cannot file tasks. Fix forward, or run $back, see $runbook" >&2
+    echo "deploy: tasks sync-check failed on $tag, so :prod stays on $stays; the stack is running $tag but cannot file tasks. $back, see $runbook" >&2
     return 1
   fi
   # docker tag cannot move both at once; say which moved if the second fails.
