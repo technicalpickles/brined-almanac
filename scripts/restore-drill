@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+# Rehearse docs/runbooks/prod-on-the-mac.md, section Restore a dump, on a throwaway compose project:
+# a lost pgdata volume, then a bad migration. Runs the runbook's own commands (mise run deploy,
+# scripts/restore), checks the store after each, and removes every container, volume, image tag and
+# file it made. The almanac runs live, and files to a stand-in skift.
+#
+#   mise run restore:drill
+#
+# deploy refuses a dirty tree, so commit first. It needs Docker and a few minutes once the image
+# layers are cached. The migration is simulated: a version 900 row and a renamed column.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+unset COMPOSE_PROJECT_NAME
+
+project=brined-almanac-drill-$$
+work=$(mktemp -d)
+state=$work/state
+port=18788
+while nc -z 127.0.0.1 "$port" 2>/dev/null; do port=$((port + 1)); done
+export BRINED_ALMANAC_COMPOSE_PROJECT=$project BRINED_ALMANAC_COMPOSE_FILE=compose.throwaway.yaml \
+  BRINED_ALMANAC_PORT=$port BRINED_ALMANAC_STATE=$state
+
+# OrbStack pauses its VM when the Mac sleeps, which would fail a step for no reason of its own.
+if command -v caffeinate >/dev/null; then caffeinate -di -w $$ & fi
+
+log() { echo "drill: $*"; }
+fail() {
+  echo "drill: FAILED: $*" >&2
+  exit 1
+}
+check() {
+  [[ $2 == "$3" ]] || fail "$1: want [$2] got [$3]"
+  log "ok: $1"
+}
+compose() {
+  timeout 120 env BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused \
+    BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused \
+    docker compose --progress quiet -f "$BRINED_ALMANAC_COMPOSE_FILE" -p "$project" "$@"
+}
+sql() { compose exec -T db psql -U almanac -d almanac -v ON_ERROR_STOP=1 -tAc "$1"; }
+
+# What prod is running and where :prod points, to show at the end that neither moved.
+prod_facts() {
+  timeout 60 docker ps -a --no-trunc --filter label=com.docker.compose.project=brined-almanac-prod --format '{{.ID}} {{.Names}} {{.Image}}' | sort
+  timeout 60 docker volume ls -q --filter label=com.docker.compose.project=brined-almanac-prod | sort
+  timeout 60 docker image inspect --format '{{.Id}}' brined-almanac:prod brined-almanac-puller:prod 2>/dev/null || true
+}
+drill_images() {
+  timeout 60 docker images --format '{{.Repository}}:{{.Tag}}' --filter "reference=brined-almanac*:$project-*"
+}
+leftovers() {
+  timeout 60 docker ps -aq --filter "label=com.docker.compose.project=$project"
+  timeout 60 docker volume ls -q --filter "label=com.docker.compose.project=$project"
+  timeout 60 docker network ls -q --filter "label=com.docker.compose.project=$project"
+  drill_images
+}
+
+cleanup() {
+  local rc=$? image
+  trap - EXIT
+  set +e
+  if ((rc)); then
+    echo "drill: the last almanac log lines, before teardown:" >&2
+    compose logs --tail 15 almanac >&2
+  fi
+  log "teardown: containers, volumes and network of $project"
+  compose down -v --remove-orphans
+  while read -r image; do
+    [[ -z $image ]] || timeout 60 docker rmi "$image"
+  done < <(drill_images)
+  rm -rf "${work:?}"
+  local left
+  left=$(leftovers)
+  if [[ -n $left || -e $work ]]; then
+    echo "drill: teardown left these behind: $left" >&2
+    rc=1
+  else
+    log "teardown: no container, volume, network, image tag or file of $project is left"
+  fi
+  if [[ $(prod_facts) == "$prod_before" ]]; then
+    log "prod: same containers, volumes and :prod images as before the drill"
+  else
+    echo "drill: prod's containers, volumes or :prod images changed during the drill; check whether a deploy ran" >&2
+    rc=1
+  fi
+  ((rc)) || log "PASSED"
+  exit "$rc"
+}
+
+prod_before=$(prod_facts)
+trap cleanup EXIT
+
+# expect RC PATTERN cmd...: runs a runbook command, which must exit RC and print PATTERN.
+expect() {
+  local want=$1 pattern=$2 rc=0
+  shift 2
+  log "run: $*"
+  "$@" >"$work/out" 2>&1 || rc=$?
+  if [[ $rc != "$want" ]] || ! grep -qF -- "$pattern" "$work/out"; then
+    cat "$work/out" >&2
+    fail "exit $rc, want $want with \"$pattern\""
+  fi
+  log "ok: exit $rc, $(grep -F -- "$pattern" "$work/out" | tail -n 1)"
+}
+# wait_for WHAT cmd...: up to two minutes.
+wait_for() {
+  local what=$1
+  shift
+  for _ in $(seq 60); do
+    if "$@"; then return 0; fi
+    sleep 2
+  done
+  fail "timed out waiting for $what"
+}
+sql_is() { [[ $(sql "$2" 2>/dev/null) == "$1" ]]; }
+
+# One line per table: its name, row count and a hash of its rows.
+store_facts() {
+  local table
+  while read -r table; do
+    echo "$table $(sql "select count(*), md5(coalesce(string_agg(t::text, chr(10) order by t::text), '')) from public.\"$table\" t")"
+  done < <(sql "select tablename from pg_tables where schemaname = 'public' order by 1")
+}
+running() { compose ps --status running --services | sort | paste -sd ' ' -; }
+
+# backup dumps when it starts. Prints nothing; the dump is $dump.
+dump=$state/backups/almanac-$(date -u +%F).sql
+take_backup() {
+  touch "$work/mark"
+  sleep 1
+  compose restart backup
+  wait_for "backup's dump" test "$dump" -nt "$work/mark"
+}
+# A host-state report with one check that has been critical for an hour, so the next scan files it.
+report() {
+  local now since
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  since=$(date -u -r $(($(date +%s) - 3600)) +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)
+  jq -n --arg now "$now" --arg since "$since" --arg name "$1" \
+    '{host: "picklelab", generated_at: $now, interval_seconds: 300, checks: [{name: $name, status: 2, since: $since, output: "DRILL CRITICAL - synthetic"}]}' \
+    >"$state/host-state/picklelab.json"
+}
+run_of() { sql "select id from runs where payload::text like '%$1%'"; }
+has_run() { [[ -n $(run_of "$1" 2>/dev/null) ]]; }
+
+mkdir -p "$state/transcripts" "$state/host-state" "$state/backups"
+: >"$state/known_hosts"
+echo '# A drill has no private repositories.' >"$state/tiers.toml"
+printf '%s\n' ALMANAC_MODE=live SKIFT_ADDRESS=http://skift:8080 PULL_HOST=picklelab.invalid PULL_USER=drill >"$state/prod.env"
+
+log "== seed: $project on port $port"
+expect 0 "is healthy on $project-old" mise run deploy -- --tag "$project-old"
+# With no reports yet, the first scan files "no report" for each host.
+wait_for "the first scan to file" sql_is t "select count(*) > 0 and bool_and(status = 'applied') from outbox"
+log "seeded: $(sql 'select count(*) from runs') runs, $(sql 'select count(*) from outbox') filed"
+
+log "== case 1: lost volume"
+compose stop almanac
+take_backup
+want=$(store_facts)
+last_seq=$(sql 'select last_value from run_seq')
+report filed-after-dump
+compose start almanac
+wait_for "a filing after the dump" has_run filed-after-dump
+lost_run=$(run_of filed-after-dump)
+log "filed $lost_run after the dump, which the restored store will not know"
+sleep 2
+compose rm -sf db
+timeout 60 docker volume rm "${project}_pgdata"
+lost_at=$(date +%Y-%m-%dT%H:%M:%S)
+sleep 1
+
+expect 1 "db is not running" scripts/restore lost-volume --lost-at "$lost_at" "$dump"
+check "after the refusal, almanac, backup and db are stopped" "puller skift" "$(running)"
+expect 0 "db is up" mise run deploy -- --db-only
+check "deploy --db-only starts db and neither almanac nor backup" "db puller skift" "$(running)"
+check "the new volume's store is empty" 0 "$(sql "select count(*) from pg_tables where schemaname = 'public'")"
+
+# The gate, on a store that restores cleanly and is still wrong.
+awk '/^COPY / { print; copy = 1; next } copy && $0 == "\\." { copy = 0 } !copy' "$dump" >"$work/no-runs.sql"
+touch -r "$dump" "$work/no-runs.sql"
+expect 1 "STOP: the restored store holds no runs" scripts/restore lost-volume --lost-at "$lost_at" "$work/no-runs.sql"
+check "after a STOP, almanac and backup stay stopped" "db puller skift" "$(running)"
+
+expect 0 "restore: ok" scripts/restore lost-volume --lost-at "$lost_at" "$dump"
+check "every table matches the store at the dump" "$want" "$(store_facts)"
+seq_now=$(sql 'select last_value from run_seq')
+((seq_now > last_seq && seq_now >= $(date +%s) - 600)) || fail "run_seq is $seq_now, was $last_seq"
+log "ok: run_seq moved from $last_seq to $seq_now"
+
+expect 0 "is healthy on $project-" mise run deploy
+check "the whole stack runs" "almanac backup db puller skift" "$(running)"
+wait_for "the lost finding to file again" has_run filed-after-dump
+new_run=$(run_of filed-after-dump)
+[[ $new_run != "$lost_run" ]] || fail "the restored store reused run id $lost_run"
+log "ok: the lost finding files again as $new_run, not as $lost_run"
+
+# The runbook's last step. A pin left behind makes the next restore of a same-day dump refuse.
+rm "$state/backups/pinned-$(basename "$dump")" "$state/backups/pinned-no-runs.sql"
+
+log "== case 2: bad migration"
+store_migration='select max(version) from _sqlx_migrations where version < 20000000000000'
+good_migration=$(sql "$store_migration")
+# An event that waits across the dump, so the rollback meets a pending row as the runbook says.
+compose stop almanac
+sql "insert into pending (almanac, workflow, key, payload, subjects)
+  select almanac, workflow, 'drill-pending', payload, '{}' from runs where id = '$new_run'" >/dev/null
+pinned=$state/backups/pinned-pre-migration-$(date +%F).sql
+compose exec -T db pg_dump -U almanac almanac >"$state/backups/.pinned.tmp"
+mv "$state/backups/.pinned.tmp" "$pinned"
+want=$(store_facts)
+
+expect 1 "1 event(s) wait in throwaway project $project's pending table" mise run deploy -- --tag "$project-new"
+expect 0 "is healthy on $project-new" mise run deploy -- --tag "$project-new" --allow-pending
+sql "insert into _sqlx_migrations (version, description, success, checksum, execution_time) values (900, 'drill', true, '', 0);
+  alter table runs rename column payload to payload_v900" >/dev/null
+take_backup
+
+expect 1 "STOP: the store is at migration 900, past $good_migration" \
+  scripts/restore bad-migration --want-migration "$good_migration" --rollback "$project-old" "$dump"
+expect 0 "restore: ok" scripts/restore bad-migration --want-migration "$good_migration" --rollback "$project-old" "$pinned"
+check "every table matches the store before the migration" "$want" "$(store_facts)"
+expect 1 "1 event(s) wait" mise run deploy -- --rollback "$project-old"
+expect 0 "rolled back to $project-old" mise run deploy -- --rollback "$project-old" --allow-pending
+check "almanac runs the older build" "brined-almanac:$project-old" \
+  "$(timeout 60 docker inspect --format '{{.Config.Image}}' "$(compose ps -q almanac)")"
+check "the store stays at the older build's migration" "$good_migration" "$(sql "$store_migration")"
+wait_for "the older build to run the pending event" sql_is "0 finished" \
+  "select (select count(*) from pending)||' '||status from runs where key = 'drill-pending'"
+log "ok: the older build ran the pending event from the dump"

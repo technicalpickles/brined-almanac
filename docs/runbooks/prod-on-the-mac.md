@@ -1045,8 +1045,12 @@ with exit 1 and a line that says what to do next.
   dumps whatever store it finds, so a dump written after the loss can hold
   the store almanac rebuilt on the new volume.
 - **Bad migration.** Take `pinned-pre-migration-<date>.sql` if you took one,
-  else the newest `almanac-<date>.sql` dated before the bad deploy. `backup`
+  else the newest `almanac-<date>.sql` written before the bad deploy. `backup`
   dumped again once the new build had migrated.
+
+Go by the time each file was written, which `ls -l "$STATE/backups"` shows in
+local time. The date in an `almanac-<date>.sql` name is in UTC. A dump written
+on the evening of December 11 in New York is `almanac-2026-12-12.sql`.
 
 #### Run it
 
@@ -1175,7 +1179,30 @@ almanac -d almanac -tAc '<sql>'`, with the prefix from
 [the gotchas](#gotchas-for-hand-typed-compose-commands). Each item filed
 since the dump whose key is not in the list is an orphan, duplicated or not.
 Close it, or keep it open by hand if the finding still holds. Once the stack
-is healthy, delete the `pinned-` copy the script names.
+is healthy, delete the `pinned-` copy the script names. If it stays, the next
+restore of a dump with the same name refuses.
+
+#### Rehearse it
+
+```sh
+mise run restore:drill
+```
+
+`scripts/restore-drill` runs both cases through the commands above, on a
+[throwaway project](#deploy-to-a-throwaway-project) with its own store. It
+takes a few minutes and needs a clean tree. It checks these things:
+
+- Every table in the restored store matches the store at the dump.
+- The gate stops a store with no runs, and a store past `--want-migration`.
+- A finding filed after the dump files again under a new run id.
+- The older build runs an event that was pending in the dump.
+
+The bad migration is simulated: the drill adds a migration row and renames a
+column. Run the drill after you change `scripts/deploy`, `scripts/restore` or
+`compose.prod.yaml`. It prints `PASSED` only after its containers, volumes,
+network and image tags are gone and prod's are unchanged.
+
+First full pass, 2026-12-11: both cases restored and came back healthy.
 
 ## First deploy, 2026-11
 
