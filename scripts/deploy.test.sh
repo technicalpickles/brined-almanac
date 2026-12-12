@@ -25,6 +25,20 @@ case "\$*" in
   *" config --format json almanac")
     grep -E '^[A-Z_]+=' "\$BRINED_ALMANAC_STATE/prod.env" |
       jq -Rn '[inputs | capture("^(?<k>[A-Z_]+)=(?<v>.*)\$") | {(.k): .v}] | add // {} | {services: {almanac: {environment: .}}}' ;;
+  *" config --format json")
+    # A throwaway's whole config, as compose renders compose.throwaway.yaml.
+    args=" \$*"
+    project=\${args##* -p }
+    project=\${project%% *}
+    jq -n --arg p "\$project" --arg port "\$BRINED_ALMANAC_PORT" --arg s "\$BRINED_ALMANAC_STATE" '{
+      name: \$p,
+      services: {
+        skift: {},
+        almanac: {
+          environment: {SKIFT_ADDRESS: "http://skift:8080"},
+          ports: [{host_ip: "127.0.0.1", published: \$port}],
+          volumes: [{type: "bind", source: (\$s + "/transcripts")}]}},
+      volumes: {pgdata: {name: (\$p + "_pgdata")}}}' ;;
   *" ps -q --status running db") [ -z "\${DB_ID:-}" ] || echo "\$DB_ID" ;;
   *" exec -T db psql "*) echo "\${PENDING:-0}" ;;
   *" exec -T almanac brined-almanac sync-check") [ -z "\${SYNC_CHECK_FAIL:-}" ] || exit 1 ;;
@@ -325,5 +339,97 @@ state
 cwd=$REPO/scripts
 run_deploy --rollback abc1234
 check "from scripts/: rollback works" "0" "$rc"
+
+# Throwaway runs. HOME moves so the checks against prod's state dir have one to look at.
+cwd=$REPO
+: >"$REPO/compose.throwaway.yaml"
+git -C "$REPO" add -A
+git -C "$REPO" commit -q -m throwaway
+SHA=$(git -C "$REPO" rev-parse --short HEAD)
+export HOME=$TMP/home
+PROD_STATE=$HOME/.local/share/brined-almanac
+mkdir -p "$PROD_STATE/transcripts"
+unset BRINED_ALMANAC_OP_TOKEN
+
+# throwaway [NAME=VALUE | NAME]... -- [deploy args...]: a complete throwaway setup, changed by
+# the overrides; a bare NAME unsets it.
+throwaway() {
+  export BRINED_ALMANAC_COMPOSE_PROJECT=drill BRINED_ALMANAC_COMPOSE_FILE=compose.throwaway.yaml \
+    BRINED_ALMANAC_PORT=18788 BRINED_ALMANAC_STATE=$STATE_DIR
+  while [ "$1" != -- ]; do
+    case $1 in
+      *=*) export "${1?}" ;;
+      *) unset "$1" ;;
+    esac
+    shift
+  done
+  shift
+  run_deploy "$@"
+  unset BRINED_ALMANAC_COMPOSE_PROJECT BRINED_ALMANAC_COMPOSE_FILE BRINED_ALMANAC_PORT
+  export BRINED_ALMANAC_STATE=$STATE_DIR
+}
+throwaway_state() {
+  state
+  echo '# none' >"$STATE_DIR/tiers.toml"
+}
+
+throwaway_state
+export PROD_ID=sha256:old IMAGES=$'prod sha256:old\nabc1234 sha256:old'
+throwaway --
+check "throwaway: deploys with no av, op, collector or LaunchAgent" "0 0 0 0 0" \
+  "$rc $(called '^av ') $(called '^op ') $(called '^collect ') $(called '^install-host-state')"
+check "throwaway: moves no tag, and never names a :prod image" "0 0" "$(called '^docker tag ') $(called ':prod')"
+check "throwaway: builds both images under the project's own tag" "2 2" \
+  "$(called '^docker build ') $(called "^docker build .* -t brined-almanac[a-z-]*:drill-$SHA ")"
+check "throwaway: every compose call names its file and project" "0" \
+  "$(grep '^docker compose ' "$LOG" | grep -vc '^docker compose -f compose.throwaway.yaml -p drill ' || true)"
+check "throwaway: healthz on its own port, sync-check still runs" "1 0 1" \
+  "$(called '^curl .*127.0.0.1:18788/healthz') $(called ':8788') $(called 'sync-check')"
+check "throwaway: the state dir's tiers.toml is left alone" "# none" "$(cat "$STATE_DIR/tiers.toml")"
+
+throwaway -- --db-only
+check "throwaway --db-only: starts db alone in the project" "0 1 0" \
+  "$rc $(called '^docker compose -f compose.throwaway.yaml -p drill up -d --wait db ') $(called 'sync-check')"
+
+throwaway -- --rollback drill-old --allow-pending
+check "throwaway --rollback: up on the old tag, no build, no tag moved" "0 1 0 0" \
+  "$rc $(called '^docker compose .* -p drill up -d --wait.*\[tag=drill-old\]') $(called '^docker build') $(called '^docker tag ')"
+
+export HEALTHZ_FAIL=1
+throwaway --
+check "throwaway, healthz fails: exit 1, and offers no prod sha to roll back to" "1 0" "$rc $(grep -c 'abc1234' "$TMP/err" || true)"
+unset HEALTHZ_FAIL PROD_ID IMAGES
+
+# Each half-configured run is refused before anything runs: no docker, av, op or curl call.
+ln -s "$PROD_STATE" "$TMP/link-to-prod"
+mkdir -p "$PROD_STATE/nested"
+refused() {
+  local name=$1 says=$2
+  shift 2
+  throwaway "$@"
+  check "throwaway refused: $name" "1 0 1" "$rc $(wc -l <"$LOG" | tr -d ' ') $(grep -c -- "$says" "$TMP/err" || true)"
+}
+refused "no project" "would use prod's project" BRINED_ALMANAC_COMPOSE_PROJECT --
+refused "an empty project" "would use prod's project" BRINED_ALMANAC_COMPOSE_PROJECT= --
+refused "prod's project" "is prod's project" BRINED_ALMANAC_COMPOSE_PROJECT=brined-almanac-prod --
+refused "no compose file" "would use compose.prod.yaml" BRINED_ALMANAC_COMPOSE_FILE --
+refused "prod's compose file" "is compose.prod.yaml" BRINED_ALMANAC_COMPOSE_FILE=./compose.prod.yaml --
+refused "no port" "not a port" BRINED_ALMANAC_PORT --
+refused "prod's port" "prod's port" BRINED_ALMANAC_PORT=8788 --
+refused "no state dir" "would use prod's state dir" BRINED_ALMANAC_STATE --
+refused "prod's state dir" "is prod's state dir" "BRINED_ALMANAC_STATE=$PROD_STATE" --
+refused "a dir inside prod's state dir" "or inside it" "BRINED_ALMANAC_STATE=$PROD_STATE/nested" --
+refused "a symlink to prod's state dir" "is prod's state dir" "BRINED_ALMANAC_STATE=$TMP/link-to-prod" --
+refused "a tag that a prod build could have" "could overwrite a prod build" -- --tag abc1234
+refused "only a port set" "would use prod's project" BRINED_ALMANAC_COMPOSE_PROJECT BRINED_ALMANAC_COMPOSE_FILE BRINED_ALMANAC_STATE --
+refused "--rollback with prod's state dir" "is prod's state dir" "BRINED_ALMANAC_STATE=$PROD_STATE" -- --rollback abc1234
+rm "$STATE_DIR/tiers.toml"
+ln -s "$PROD_STATE/tiers.toml" "$STATE_DIR/tiers.toml"
+refused "a symlink in the state dir" "tiers.toml is a symlink" --
+
+state
+throwaway --
+check "throwaway: a state dir without tiers.toml is refused before docker" "1 0 1" \
+  "$rc $(wc -l <"$LOG" | tr -d ' ') $(grep -c 'missing in .*: tiers.toml' "$TMP/err" || true)"
 
 [ "$fails" -eq 0 ] || exit 1

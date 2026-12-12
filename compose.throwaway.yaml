@@ -1,0 +1,65 @@
+# A throwaway copy of the prod stack, for a restore drill. Never prod: scripts/deploy and
+# scripts/restore use it only when BRINED_ALMANAC_COMPOSE_FILE names it, and deploy then refuses
+# prod's project, state dir and port. See docs/runbooks/prod-on-the-mac.md, section Deploy to a
+# throwaway project.
+#
+# Each service extends compose.prod.yaml, so the drill runs prod's definition. What differs here is
+# what would reach outside the project.
+name: brined-almanac-throwaway
+services:
+  db:
+    extends: { file: compose.prod.yaml, service: db }
+
+  almanac:
+    extends: { file: compose.prod.yaml, service: almanac }
+    ports: !override
+      - "127.0.0.1:${BRINED_ALMANAC_PORT:?set it to a free port}:8788"
+    # The daemon runs live on placeholder tokens. This stops its GitHub calls in the container.
+    extra_hosts:
+      - "api.github.com:127.0.0.1"
+    depends_on:
+      skift:
+        condition: service_healthy
+
+  # Stands in for a finished pull: prod's healthcheck wants a fresh .last-pull, and there is no
+  # picklelab to pull from. deploy's one-off fetch-report.sh run still uses the real script.
+  puller:
+    extends: { file: compose.prod.yaml, service: puller }
+    entrypoint: ["sh", "-c", "while :; do date +%s >/transcripts/.last-pull; sleep 60; done"]
+
+  backup:
+    extends: { file: compose.prod.yaml, service: backup }
+
+  # A skift that answers {} to every call, which is enough for sync-check and for a filing.
+  skift:
+    image: postgres:17-alpine
+    entrypoint: ["nc", "-lk", "-p", "8080", "-e", "/usr/local/bin/answer"]
+    configs:
+      - source: answer
+        target: /usr/local/bin/answer
+        mode: 0555
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8080"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+configs:
+  answer:
+    content: |
+      #!/bin/sh
+      length=0
+      while IFS= read -r line; do
+        line=$$(printf '%s' "$$line" | tr -d '\r')
+        [ -n "$$line" ] || break
+        case $$line in
+          [Cc]ontent-[Ll]ength:*) length=$$(printf '%s' "$${line#*:}" | tr -d ' ') ;;
+        esac
+      done
+      head -c "$$length" >/dev/null
+      printf 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}'
+
+volumes:
+  pgdata:
+  taskchampion:
+  bugsink:

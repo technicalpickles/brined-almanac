@@ -6,6 +6,15 @@
 # brined-almanac-puller:prod move to it only after `up --wait`, /healthz and sync-check pass, so a
 # build that fails to come up leaves :prod on the last good one. --rollback SHA brings an earlier
 # build back the same way.
+#
+# A throwaway run (a restore drill) sets all four of these, and deploy refuses when any is missing
+# or still points at prod. Setting one of the first three is what makes the run a throwaway:
+#   BRINED_ALMANAC_COMPOSE_PROJECT  its compose project, as in scripts/restore
+#   BRINED_ALMANAC_COMPOSE_FILE     its compose file, such as compose.throwaway.yaml
+#   BRINED_ALMANAC_PORT             the loopback port its almanac listens on
+#   BRINED_ALMANAC_STATE            its state dir, an absolute path outside prod's
+# It calls neither av nor op, tags its images <project>-<sha>, never moves :prod, and skips the
+# host-state collector and its LaunchAgent.
 set -euo pipefail
 
 runbook=docs/runbooks/prod-on-the-mac.md
@@ -56,7 +65,14 @@ if [[ -n $tag && ( ! $tag =~ $tag_pattern || $tag == prod ) ]]; then
   exit 2
 fi
 
-if [[ -z ${BRINED_ALMANAC_OP_TOKEN:-} ]]; then
+throwaway=0
+target=prod
+# Set but empty counts too: it is a throwaway run that lost a value, not a prod deploy.
+if [[ -n ${BRINED_ALMANAC_COMPOSE_PROJECT+x}${BRINED_ALMANAC_COMPOSE_FILE+x}${BRINED_ALMANAC_PORT+x} ]]; then
+  throwaway=1
+fi
+
+if ((!throwaway)) && [[ -z ${BRINED_ALMANAC_OP_TOKEN:-} ]]; then
   if [[ -n ${BRINED_ALMANAC_AV_REEXEC:-} ]]; then
     echo "deploy: av inject ran but set no BRINED_ALMANAC_OP_TOKEN" >&2
     exit 1
@@ -71,6 +87,68 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # The project name comes from compose.prod.yaml; mise's dev COMPOSE_PROJECT_NAME would override it.
 unset COMPOSE_PROJECT_NAME
 
+compose_args=(-f compose.prod.yaml)
+port=8788
+
+refuse_throwaway() {
+  echo "deploy: this is a throwaway run, because BRINED_ALMANAC_COMPOSE_PROJECT, _COMPOSE_FILE or _PORT is set, but $*. Nothing was built or started; see $runbook, section Deploy to a throwaway project" >&2
+  exit 1
+}
+
+if ((throwaway)); then
+  prod_state=$HOME/.local/share/brined-almanac
+  project=${BRINED_ALMANAC_COMPOSE_PROJECT:-}
+  file=${BRINED_ALMANAC_COMPOSE_FILE:-}
+  port=${BRINED_ALMANAC_PORT:-}
+  state=${BRINED_ALMANAC_STATE:-}
+
+  [[ -n $project ]] || refuse_throwaway "BRINED_ALMANAC_COMPOSE_PROJECT is not, so it would use prod's project"
+  [[ $project =~ ^[a-z0-9][a-z0-9_-]{0,62}$ ]] || refuse_throwaway "\"$project\" is not a compose project name"
+  [[ $project != brined-almanac-prod ]] || refuse_throwaway "BRINED_ALMANAC_COMPOSE_PROJECT is prod's project, $project"
+  [[ -n $file ]] || refuse_throwaway "BRINED_ALMANAC_COMPOSE_FILE is not, so it would use compose.prod.yaml"
+  [[ -f $file ]] || refuse_throwaway "there is no compose file $file"
+  [[ ! $file -ef compose.prod.yaml ]] || refuse_throwaway "BRINED_ALMANAC_COMPOSE_FILE is compose.prod.yaml"
+  [[ $port =~ ^[1-9][0-9]{3,4}$ && $port -ge 1024 && $port -le 65535 ]] || refuse_throwaway "BRINED_ALMANAC_PORT is \"$port\", not a port from 1024 to 65535"
+  ((port != 8788)) || refuse_throwaway "BRINED_ALMANAC_PORT is prod's port, 8788"
+  [[ -n $state ]] || refuse_throwaway "BRINED_ALMANAC_STATE is not, so it would use prod's state dir"
+  [[ $state == /* && -d $state ]] || refuse_throwaway "BRINED_ALMANAC_STATE is \"$state\", not the absolute path of a directory"
+  state=$(cd "$state" && pwd -P)
+  # -ef compares inodes, so a symlink or another letter case cannot hide prod's dir.
+  dir=$state
+  while :; do
+    [[ ! $dir -ef $prod_state ]] || refuse_throwaway "BRINED_ALMANAC_STATE is prod's state dir or inside it: $state"
+    [[ $dir != / ]] || break
+    dir=$(dirname "$dir")
+  done
+  for f in prod.env known_hosts transcripts tiers.toml host-state backups; do
+    [[ ! -L $state/$f ]] || refuse_throwaway "$state/$f is a symlink, so it could lead to prod's copy"
+  done
+  if [[ -n $tag && $tag != "$project"-* ]]; then
+    refuse_throwaway "--tag $tag could overwrite a prod build's image; start it with $project-"
+  fi
+
+  target="throwaway project $project"
+  compose_args=(-f "$file" -p "$project")
+  export BRINED_ALMANAC_STATE=$state BRINED_ALMANAC_PORT=$port
+  # Placeholders, whatever the caller's shell holds. The daemon parses the DSN at startup.
+  unset BRINED_ALMANAC_OP_TOKEN OP_SERVICE_ACCOUNT_TOKEN
+  export BRINED_ALMANAC_GITHUB_TOKEN=placeholder BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=placeholder \
+    BRINED_ALMANAC_PULLER_KEY=placeholder BRINED_ALMANAC_REPORT_KEY='' \
+    BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=00000000-0000-0000-0000-000000000000 \
+    BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=placeholder \
+    BRINED_ALMANAC_BUGSINK_DSN=http://placeholder@bugsink.invalid/1 BRINED_ALMANAC_BUGSINK_API_TOKEN=placeholder
+  echo "deploy: throwaway run: project $project, $file, port $port"
+fi
+
+# Runs a command with the stack's secrets: prod's from 1Password, a throwaway's placeholders from above.
+with_secrets() {
+  if ((throwaway)); then
+    "$@"
+  else
+    OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN op run --env-file prod.secrets.env -- "$@"
+  fi
+}
+
 # A rollback builds nothing, so the tree it runs from does not matter.
 if [[ -n $rollback ]]; then
   tag=$rollback
@@ -81,8 +159,12 @@ else
     exit 1
   fi
   branch=$(git rev-parse --abbrev-ref HEAD)
-  [[ $branch == main ]] || echo "deploy: warning, deploying from branch $branch, not main" >&2
-  tag=${tag:-$(git rev-parse --short HEAD)}
+  if ((throwaway)); then
+    tag=${tag:-$project-$(git rev-parse --short HEAD)}
+  else
+    [[ $branch == main ]] || echo "deploy: warning, deploying from branch $branch, not main" >&2
+    tag=${tag:-$(git rev-parse --short HEAD)}
+  fi
   echo "deploy: tree clean on $branch, tag $tag"
 fi
 # compose.prod.yaml takes both image tags from this, so every compose command below that starts a
@@ -92,7 +174,10 @@ export BRINED_ALMANAC_TAG=$tag
 STATE=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}
 export BRINED_ALMANAC_STATE=$STATE
 missing=()
-for f in prod.env known_hosts transcripts; do
+needed=(prod.env known_hosts transcripts)
+# Nothing fetches a throwaway's tiers.toml, and Docker would create a missing one as a directory.
+((!throwaway)) || needed+=(tiers.toml)
+for f in "${needed[@]}"; do
   [[ -e $STATE/$f ]] || missing+=("$f")
 done
 if ((${#missing[@]})); then
@@ -103,7 +188,7 @@ fi
 compose() {
   BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused \
     BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused \
-    docker compose -f compose.prod.yaml "$@"
+    docker compose "${compose_args[@]}" "$@"
 }
 
 # Almanac runs live only for exactly ALMANAC_MODE=live; any other value, a typo or a case change
@@ -114,7 +199,7 @@ if ! command -v jq >/dev/null; then
   exit 1
 fi
 if ! config=$(compose config --format json almanac); then
-  echo "deploy: docker compose could not read compose.prod.yaml with $STATE/prod.env (see above), so ALMANAC_MODE is unknown; see $runbook" >&2
+  echo "deploy: docker compose could not read ${compose_args[1]} with $STATE/prod.env (see above), so ALMANAC_MODE is unknown; see $runbook" >&2
   exit 1
 fi
 mode=$(jq -r '.services.almanac.environment.ALMANAC_MODE // empty' <<<"$config")
@@ -133,6 +218,27 @@ if ! jq -e '.services.almanac.environment | ((.TASKCHAMPION_SYNC_URL // "") != "
 fi
 echo "deploy: state dir ok ($STATE)"
 
+# The settings above can be right while the compose file still names something of prod's, or a copied
+# prod.env still names the real tasks side, which a live daemon would file to. So check what compose
+# would start.
+if ((throwaway)); then
+  if ! rendered=$(compose config --format json) || ! problems=$(jq -r \
+    --arg project "$project" --arg state "$STATE/" --arg port "$port" '
+      (.services | keys) as $services
+      | (if .name != $project then "the project is \(.name)" else empty end),
+        ([.services[].ports[]? | "\(.host_ip):\(.published)"] | if . != ["127.0.0.1:" + $port] then "it publishes \(join(", ")), not only 127.0.0.1:\($port)" else empty end),
+        (.services | to_entries[] | select(.value.container_name) | "service \(.key) has a fixed container name"),
+        (.services | to_entries[] | .key as $s | .value.volumes[]? | select(.type == "bind" and (.source | startswith($state) | not)) | "service \($s) mounts \(.source), outside the state dir"),
+        ((.volumes // {})[] | select(.external or (.name | startswith($project + "_") | not)) | "volume \(.name) is not the project'"'"'s own"),
+        ((.networks // {})[] | select(.external or (.name | startswith($project + "_") | not)) | "network \(.name) is not the project'"'"'s own"),
+        (.services.almanac.environment | to_entries[] | select((.key == "SKIFT_ADDRESS" or .key == "TASKCHAMPION_SYNC_URL") and (.value // "") != "")
+          | .key as $k | (.value | capture("^https?://(?<h>[a-z0-9-]+)(:[0-9]+)?(/.*)?$").h // "") as $h
+          | select(any($services[]; . == $h) | not) | "\($k) is not a service in the compose file, so the daemon would file to it")' <<<"$rendered"); then
+    refuse_throwaway "its compose file could not be checked"
+  fi
+  [[ -z $problems ]] || refuse_throwaway "$(paste -sd ';' - <<<"$problems" | sed 's/;/; /g')"
+fi
+
 # --db-only starts no almanac, so it skips all of this.
 if ((!db_only)); then
   for f in checks/collect checks/hosts/mac.conf; do
@@ -148,11 +254,14 @@ fi
 # The private tier declarations live in the vault, not the repo; compose mounts this copy.
 # --db-only starts no almanac, so it skips the fetch.
 if ((!db_only)); then
-  if ! (umask 077; OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN op document get tiers.toml --vault brined-almanac --out-file "$STATE/tiers.toml" --force); then
+  if ((throwaway)); then
+    echo "deploy: using the tiers.toml in $STATE"
+  elif ! (umask 077; OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN op document get tiers.toml --vault brined-almanac --out-file "$STATE/tiers.toml" --force); then
     echo "deploy: could not fetch tiers.toml from the brined-almanac vault; see $runbook" >&2
     exit 1
+  else
+    echo "deploy: fetched tiers.toml"
   fi
-  echo "deploy: fetched tiers.toml"
   # The daemon reads tiers once at startup and compose recreates a container only when its config
   # changes, so the file's hash goes into the config: a vault edit then recreates the daemon.
   BRINED_ALMANAC_TIERS_SHA256=$(shasum -a 256 "$STATE/tiers.toml")
@@ -165,10 +274,10 @@ fi
 if [[ -n $(compose ps -q --status running db 2>/dev/null) ]]; then
   pending=$(compose exec -T db psql -U almanac -d almanac -tAc 'select count(*) from pending')
   if [[ $pending != 0 && $allow_pending == 0 ]]; then
-    echo "deploy: $pending event(s) wait in prod's pending table; let them run on the current binary first, or pass --allow-pending to go on anyway (steading-ai/almanac#10)" >&2
+    echo "deploy: $pending event(s) wait in $target's pending table; let them run on the current binary first, or pass --allow-pending to go on anyway (steading-ai/almanac#10)" >&2
     exit 1
   fi
-  echo "deploy: $pending pending event(s) in prod"
+  echo "deploy: $pending pending event(s) in $target"
 fi
 
 # Brings the stack up on :$tag, checks it, and only then moves :prod. A failed `up --wait`, /healthz
@@ -178,9 +287,12 @@ fi
 up_then_promote() {
   # errexit is off in here, because the caller tests the function, so each step checks itself.
   local prod_id puller_prod_id earlier cand stays back
-  prod_id=$(docker image inspect --format '{{.Id}}' brined-almanac:prod 2>/dev/null)
-  puller_prod_id=$(docker image inspect --format '{{.Id}}' brined-almanac-puller:prod 2>/dev/null)
-  if [[ -n $prod_id && -n $puller_prod_id ]]; then
+  # :prod says nothing about a throwaway, so that run gets no sha in its hint.
+  if ((!throwaway)); then
+    prod_id=$(docker image inspect --format '{{.Id}}' brined-almanac:prod 2>/dev/null)
+    puller_prod_id=$(docker image inspect --format '{{.Id}}' brined-almanac-puller:prod 2>/dev/null)
+  fi
+  if [[ -n ${prod_id:-} && -n ${puller_prod_id:-} ]]; then
     # A candidate must match :prod on both images, so a hand retag of one cannot bring back a mismatched pair.
     while read -r cand; do
       if [[ $(docker image inspect --format '{{.Id}}' "brined-almanac-puller:$cand" 2>/dev/null) == "$puller_prod_id" ]]; then
@@ -190,20 +302,22 @@ up_then_promote() {
     done < <(docker images --no-trunc --format '{{.Tag}} {{.ID}}' brined-almanac |
       awk -v id="$prod_id" -v cur="$tag" '$2 == id && $1 != "prod" && $1 != cur { print $1 }')
   fi
-  if [[ -n $rollback ]]; then
+  if ((throwaway)); then
+    stays="prod's build, which this run never moves"
+    back="Fix it and run this again, or tear the project down"
+  elif [[ -n $rollback ]]; then
     stays="the build you rolled back from${earlier:+ ($earlier)}"
     back="Fix forward"
   else
     stays="the earlier build"
     back="Fix forward, or run scripts/deploy --rollback ${earlier:-<earlier sha, from docker images brined-almanac>}"
   fi
-  if ! OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN \
-    op run --env-file prod.secrets.env -- docker compose -f compose.prod.yaml up -d --wait; then
+  if ! with_secrets docker compose "${compose_args[@]}" up -d --wait; then
     echo "deploy: up --wait failed on $tag, so :prod stays on $stays, but containers may already be on $tag; read the logs as in $runbook, section When it breaks. $back" >&2
     return 1
   fi
   echo "deploy: stack is up on $tag"
-  if ! curl -fsS http://127.0.0.1:8788/healthz; then
+  if ! curl -fsS "http://127.0.0.1:$port/healthz"; then
     echo >&2
     echo "deploy: /healthz failed on $tag, so :prod stays on $stays; the stack is running $tag. $back, see $runbook, section Rollback" >&2
     return 1
@@ -215,6 +329,10 @@ up_then_promote() {
   if ! compose exec -T almanac brined-almanac sync-check; then
     echo "deploy: tasks sync-check failed on $tag, so :prod stays on $stays; the stack is running $tag but cannot file tasks. $back, see $runbook" >&2
     return 1
+  fi
+  if ((throwaway)); then
+    echo "deploy: $target is healthy on $tag; no :prod tag moved"
+    return 0
   fi
   # docker tag cannot move both at once; say which moved if the second fails.
   if ! docker tag "brined-almanac:$tag" brined-almanac:prod; then
@@ -247,7 +365,7 @@ echo "deploy: built brined-almanac:$tag and brined-almanac-puller:$tag"
 if ((db_only)); then
   BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused \
     BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused \
-    docker compose -f compose.prod.yaml up -d --wait db
+    docker compose "${compose_args[@]}" up -d --wait db
   echo "deploy: db is up; run mise run deploy for the rest"
   exit 0
 fi
@@ -255,7 +373,8 @@ fi
 # The almanac's first scan runs at startup. With no report yet it files "no report from mac" once,
 # under a key that never files again, so a report must exist before up. It runs after the builds,
 # so a long build cannot age a critical in it past the filing threshold before that scan.
-if ! checks/collect checks/hosts/mac.conf; then
+# A throwaway skips it: the checks read prod, and its daemon files to a stand-in.
+if ((!throwaway)) && ! checks/collect checks/hosts/mac.conf; then
   echo "deploy: no host-state report could be written, and going on would file a false \"no report\" task; see $runbook, section Host state" >&2
   exit 1
 fi
@@ -263,8 +382,7 @@ fi
 # The same race for picklelab: the first scan can run before the puller's first fetch, and a
 # declared host with no report files "no report from picklelab" at once. The one-off run uses the
 # real env, key and mounts. fetch-report.sh always exits 0, so a missing report only warns.
-OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN \
-  op run --env-file prod.secrets.env -- docker compose -f compose.prod.yaml run --rm --no-deps --entrypoint /usr/local/bin/fetch-report.sh puller
+with_secrets docker compose "${compose_args[@]}" run --rm --no-deps --entrypoint /usr/local/bin/fetch-report.sh puller
 if [[ ! -e $STATE/host-state/picklelab.json ]]; then
   echo "deploy: no picklelab report was fetched, so a \"no report from picklelab\" task will be filed; see $runbook, section Host state" >&2
 fi
@@ -273,7 +391,7 @@ up_then_promote || exit 1
 
 # The stack is up and checked by now, so a failed install is reported last instead of cutting the deploy short.
 install_failed=0
-scripts/install-host-state || install_failed=1
+((throwaway)) || scripts/install-host-state || install_failed=1
 
 compose ps
 
