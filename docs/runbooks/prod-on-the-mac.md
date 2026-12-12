@@ -821,10 +821,14 @@ you also mean to stop that.
 ### When the stack itself is down
 
 Every alert above is filed by the almanac, which runs on the same OrbStack
-Docker engine it reports on. When that engine wedges (the Docker API stops
-answering while `orbctl status` still says Running), the collector still runs
-and marks `stack-health` critical, but nothing files it. That happened twice
-on 2026-12-10 and 2026-12-11 (brined-almanac#96), with prod down and no alert.
+Docker engine it reports on. OrbStack pauses that engine when the Mac sleeps
+(`power.pause_in_sleep: true`) and resumes it only when the Mac wakes fully,
+with the display on. In between, macOS spends most of its time in DarkWake: the
+display is off, but background tasks and remote sessions still run. The Docker
+API hangs during DarkWake while `orbctl status` still says Running. The
+collector still runs and marks `stack-health` critical, but nothing files it.
+Prod was paused this way for most of 2026-12-10 and 2026-12-11 with no alert
+(brined-almanac#97).
 
 So the collector also pings a dead-man check at healthchecks.io after every
 run: the check's URL when `stack-health` is ok, and the URL plus `/fail` when
@@ -859,10 +863,42 @@ When the email arrives, check the engine first:
 curl -s -m 10 --unix-socket ~/.orbstack/run/docker.sock http://localhost/_ping
 ```
 
-A timeout there is the wedge. Before restarting, save evidence for an
-upstream report: copy `~/.orbstack/log/` aside. Then restart with
-`orbctl stop && orbctl start`; prod's containers come back on their own, and
-`curl -s http://127.0.0.1:8788/healthz` should answer within a minute.
+If it answers `OK`, the engine is fine, so look at the containers. If it times
+out, wake the Mac:
+
+```sh
+caffeinate -u -t 20
+```
+
+That command turns the display on, which resumes the engine without a restart.
+Run the `_ping` check again, then check prod:
+
+```sh
+curl -s -m 10 http://127.0.0.1:8788/healthz
+```
+
+If both answer, a sleep pause was the cause. OrbStack's log has the times, in
+local time. A last line of `msg=sleep` means that the engine is paused now:
+
+```sh
+grep -E 'msg=(sleep|wake)$' ~/.orbstack/log/vmgr.log | tail -4
+```
+
+The engine pauses again the next time the Mac sleeps. To keep the Mac awake
+while you work, run `caffeinate -i` in another terminal after the Mac is fully
+awake. It has no effect if you start it in DarkWake, and it doesn't stop the
+sleep that closing the lid causes.
+
+Restart OrbStack only if `_ping` still times out after the wake. First copy
+`~/.orbstack/log/` aside as evidence for an upstream report. The restart stops
+every container and machine on the engine, not only prod:
+
+```sh
+orbctl stop && orbctl start
+```
+
+Prod's containers come back on their own, and `/healthz` should answer within a
+minute.
 
 ### picklelab's report
 
