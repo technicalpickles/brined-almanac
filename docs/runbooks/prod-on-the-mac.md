@@ -536,6 +536,44 @@ finding that gets one files nothing.
 Do not run plain `mise run deploy` (without `--rollback`) to roll back. It rebuilds from the current commit
 and moves `prod` back.
 
+## Deploy to a throwaway project
+
+`scripts/deploy` can run against a compose project that is not prod, for a
+restore drill. It builds real images and starts the real stack, live, but
+calls neither `av` nor `op`. Set the variables in a script, not on the command
+line:
+
+| Variable                         | Value for a throwaway run                                             |
+| -------------------------------- | --------------------------------------------------------------------- |
+| `BRINED_ALMANAC_COMPOSE_PROJECT` | Its project name. Not `brined-almanac-prod`.                          |
+| `BRINED_ALMANAC_COMPOSE_FILE`    | `compose.throwaway.yaml`, or another compose file. Not prod's.        |
+| `BRINED_ALMANAC_PORT`            | A free loopback port. Not 8788.                                       |
+| `BRINED_ALMANAC_STATE`           | The absolute path of its state dir. Not prod's, and not inside prod's |
+
+If any of the first three is set, even to an empty value, the run is a
+throwaway, and deploy refuses unless all four are set and none is prod's.
+`scripts/restore` reads the same project, file and state dir.
+
+The state dir needs `prod.env`, `known_hosts`, `transcripts/` and
+`tiers.toml`. Write them new, because deploy refuses a symlink there. Set `ALMANAC_MODE=live` and `SKIFT_ADDRESS=http://skift:8080` in
+`prod.env`. `compose.throwaway.yaml` runs a stand-in skift at that address.
+
+Before it builds, deploy reads the config that compose would start. It refuses
+a port, a bind mount, a volume or a network that is not the project's own. It
+also refuses a `SKIFT_ADDRESS` or `TASKCHAMPION_SYNC_URL` whose host is not a
+service in the compose file, because a live daemon files there.
+
+A throwaway run differs from a prod deploy in these ways:
+
+- The secrets are placeholders.
+- The images are tagged `<project>-<sha>`. `--tag` must start with
+  `<project>-`, so a build never replaces a prod build's image.
+- No `prod` tag moves. `--rollback` still works, with any tag on the Mac.
+- It skips `checks/collect` and the LaunchAgent install.
+
+The check compares against `~/.local/share/brined-almanac`. If prod's state
+dir ever moves, change `prod_state` in `scripts/deploy` too.
+
 ## Rotation
 
 - **GitHub token.** Edit the `token` field of `github-token` in

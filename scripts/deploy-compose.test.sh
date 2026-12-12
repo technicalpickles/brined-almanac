@@ -85,4 +85,46 @@ done
 
 check "the docker shim refused nothing: no docker call but compose config" "0" "$(wc -l <"$tmp/docker-refused.log" | tr -d ' ')"
 
+# A throwaway deploy checks what compose would start. These run the real deploy on the real
+# compose.throwaway.yaml and on edited copies, through the same shim. --rollback builds nothing,
+# and a run that passes the check stops at "no image", which the shim answers.
+printf '# none\n' >"$tmp/state/tiers.toml"
+good=$(cat compose.throwaway.yaml)
+# throwaway_guard COMPOSE ADDRESS: COMPOSE is the compose file's text, ADDRESS the tasks-address line.
+throwaway_guard() {
+  printf '%s\n' "$1" | sed "s|file: compose.prod.yaml|file: $PWD/compose.prod.yaml|" >"$tmp/compose.yaml"
+  printf 'ALMANAC_MODE=live\n%b' "$2" >"$tmp/state/prod.env"
+  local err
+  err=$(env -u BRINED_ALMANAC_TAG -u BRINED_ALMANAC_OP_TOKEN PATH="$tmp/bin:$PATH" BRINED_ALMANAC_STATE="$tmp/state" \
+    BRINED_ALMANAC_COMPOSE_FILE="$tmp/compose.yaml" BRINED_ALMANAC_COMPOSE_PROJECT=drill BRINED_ALMANAC_PORT=18788 \
+    scripts/deploy --rollback drill-old 2>&1 >/dev/null || true)
+  if [[ $err == *"no image brined-almanac:drill-old"* ]]; then
+    echo passed
+  elif [[ $err == *"this is a throwaway run"* ]]; then
+    sed -n 's/.* is set, but \(.*\)\. Nothing was built.*/\1/p' <<<"$err"
+  else
+    echo "other: $err"
+  fi
+}
+skift='SKIFT_ADDRESS=http://skift:8080\n'
+check "throwaway: compose.throwaway.yaml passes" passed "$(throwaway_guard "$good" "$skift")"
+# shellcheck disable=SC2016
+check "throwaway: prod's port is refused" "it publishes 127.0.0.1:8788, not only 127.0.0.1:18788" \
+  "$(throwaway_guard "${good/'${BRINED_ALMANAC_PORT:?set it to a free port}'/8788}" "$skift")"
+check "throwaway: prod's volume is refused" "volume brined-almanac-prod_pgdata is not the project's own" \
+  "$(throwaway_guard "${good/$'\n  pgdata:\n'/$'\n  pgdata: { name: brined-almanac-prod_pgdata }\n'}" "$skift")"
+check "throwaway: a mount outside the state dir is refused" "service backup mounts /prod-state/backups, outside the state dir" \
+  "$(throwaway_guard "${good/'service: backup }'/$'service: backup }\n    volumes: !override ["/prod-state/backups:/backups"]'}" "$skift")"
+for a in 'SKIFT_ADDRESS=https://skift.example.net\n' 'SKIFT_ADDRESS=http://skift:80@example.net\n' 'SKIFT_ADDRESS=/run/skift.sock\n'; do
+  check "throwaway: a tasks side outside the project [$a] is refused" \
+    "SKIFT_ADDRESS is not a service in the compose file, so the daemon would file to it" "$(throwaway_guard "$good" "$a")"
+done
+check "throwaway: a taskchampion server outside the project is refused" \
+  "TASKCHAMPION_SYNC_URL is not a service in the compose file, so the daemon would file to it" \
+  "$(throwaway_guard "$good" 'TASKCHAMPION_SYNC_URL=https://tc.example.net\n')"
+# A service added to prod must reach the throwaway, or a drill stops matching prod.
+services() { sed -n '/^services:/,/^[a-z]/s/^  \([a-z][a-z-]*\):$/\1/p' "$1" | grep -vx skift | sort | paste -sd ' ' -; }
+check "throwaway: has every service prod has" "$(services compose.prod.yaml)" "$(services compose.throwaway.yaml)"
+check "throwaway: the service list was read" "almanac backup db puller" "$(services compose.prod.yaml)"
+
 [ "$fails" -eq 0 ] || exit 1
