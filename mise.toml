@@ -41,6 +41,10 @@ run = "scripts/image-smoke"
 description = "Build both images and start or update the prod stack; --db-only for the first deploy"
 run = "scripts/deploy"
 
+[tasks."restore:drill"]
+description = "Rehearse restoring a dump on a throwaway compose project, never prod"
+run = "scripts/restore-drill"
+
 [tasks.cutover]
 description = "Resolve in prod Bugsink what GitHub already closed: mise run cutover [-- --apply]"
 run = "scripts/cutover"
