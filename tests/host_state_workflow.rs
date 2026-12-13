@@ -285,6 +285,7 @@ enum Truth {
     Status(i64),
     Invalid,
     Silent,
+    Missing,
 }
 
 /// What a replay did to the tracker: each task filed, by outage, and whether it is still open.
@@ -373,6 +374,9 @@ fn replay(minutes: i64, truth: impl Fn(i64) -> Truth, restarts: &[i64]) -> Track
                         .unwrap();
                 }
                 Truth::Silent => {}
+                Truth::Missing => {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
         }
         if m % 15 == 7 && m > 15 {
@@ -613,6 +617,35 @@ fn a_collector_that_stutters_back_closes_nothing_until_it_settles() {
     assert_eq!((settling.filed(), settling.open()), (2, 2));
     let settled = replay(480, stutter, &[]);
     assert_eq!((settled.filed(), settled.open()), (2, 0));
+}
+
+fn missing(from: i64, to: i64) -> impl Fn(i64) -> Truth {
+    move |m| {
+        if (from..to).contains(&m) {
+            Truth::Missing
+        } else {
+            Truth::Status(0)
+        }
+    }
+}
+
+#[test]
+fn a_report_file_missing_for_hours_files_once() {
+    let tracked = replay(300, missing(60, 240), &[]);
+    assert_eq!((tracked.filed(), tracked.open()), (1, 1));
+}
+
+#[test]
+fn a_report_file_missing_twice_in_a_day_files_and_closes_both() {
+    let twice = |m| {
+        if (60..120).contains(&m) || (240..300).contains(&m) {
+            Truth::Missing
+        } else {
+            Truth::Status(0)
+        }
+    };
+    let tracked = replay(480, twice, &[]);
+    assert_eq!((tracked.filed(), tracked.open()), (2, 0));
 }
 
 #[test]

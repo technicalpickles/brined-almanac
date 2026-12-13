@@ -292,6 +292,7 @@ type truth struct {
 	status  int
 	invalid bool
 	silent  bool
+	missing bool
 }
 
 func status(s int) truth { return truth{status: s} }
@@ -321,6 +322,10 @@ func tasksFiled(t *testing.T, minutes int, at func(m int) truth) int {
 					t.Fatal(err)
 				}
 			case truth.silent:
+			case truth.missing:
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
 			default:
 				since := at_
 				if last != nil && last.status == truth.status {
@@ -461,6 +466,30 @@ func TestACollectorThatStopsTwiceInADayFilesTwice(t *testing.T) {
 	got := tasksFiled(t, 480, func(m int) truth {
 		if within(m, 60, 120) || within(m, 240, 300) {
 			return truth{silent: true}
+		}
+		return status(0)
+	})
+	if got != 2 {
+		t.Fatal(got)
+	}
+}
+
+func TestAReportFileMissingForHoursFilesOnce(t *testing.T) {
+	got := tasksFiled(t, 300, func(m int) truth {
+		if within(m, 60, 240) {
+			return truth{missing: true}
+		}
+		return status(0)
+	})
+	if got != 1 {
+		t.Fatal(got)
+	}
+}
+
+func TestAReportFileMissingTwiceInADayFilesTwice(t *testing.T) {
+	got := tasksFiled(t, 480, func(m int) truth {
+		if within(m, 60, 120) || within(m, 240, 300) {
+			return truth{missing: true}
 		}
 		return status(0)
 	})
