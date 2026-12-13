@@ -62,7 +62,7 @@ services:
     env_file: ${BRINED_ALMANAC_STATE:-${HOME}/.local/share/brined-almanac}/prod.env
     environment:
       PULLER_KEY: "${BRINED_ALMANAC_PULLER_KEY:?run `mise run deploy`, which resolves it through op run}"
-      # Optional: without it the puller skips the host-state fetch and almanac files picklelab/stale/missing.
+      # Optional: without it the puller skips the host-state fetch and almanac files picklelab/stale/<UTC minute>.
       REPORT_KEY: "${BRINED_ALMANAC_REPORT_KEY:-}"
     tmpfs:
       # Owner and mode are explicit: the default mount is 1777 on create but root 755 after a

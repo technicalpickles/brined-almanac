@@ -275,7 +275,8 @@ type CheckFinding struct {
 }
 
 // StaleFinding's Since, for a missing report, is the scan that found it missing, which Episodes
-// keeps at the first such scan of the outage, so each outage gets its own key.
+// keeps at the first such scan of the outage, so each outage gets its own key. Episodes is in
+// memory, so a restart or a scan gap over RecoveryHold mid-outage gives the same outage a new key.
 type StaleFinding struct {
 	Host   string
 	Since  time.Time
