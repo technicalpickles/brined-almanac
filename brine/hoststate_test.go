@@ -657,3 +657,47 @@ func TestARestartMidFlapFilesOnce(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestALiveBackfillBesideTheDaemonFilesAMissingOutageOnce(t *testing.T) {
+	healthy := `{"host":"mac","generated_at":"2026-11-10T15:00:00Z","interval_seconds":300,"checks":[{"name":"c","status":0,"since":"2026-11-10T10:00:00Z","output":""}]}`
+	dir := dirWith(t, map[string]string{"mac.json": healthy})
+	path := filepath.Join(t.TempDir(), "episodes.json")
+	daemon := &brine.HostReports{Dir: dir, Episodes: path, Live: true}
+	if got := keys(daemon.Scan(hosts(t), now)); len(got) != 0 {
+		t.Fatal(got)
+	}
+	if err := os.Remove(filepath.Join(dir, "mac.json")); err != nil {
+		t.Fatal(err)
+	}
+	// `mise run prod -- backfill` in the same container, between two daemon scans.
+	backfill := &brine.HostReports{Dir: dir, Episodes: path, Live: true}
+	want := []string{"mac/stale/2026-11-10T15:05Z"}
+	if got := keys(backfill.Scan(hosts(t), now.Add(5*time.Minute))); !slices.Equal(got, want) {
+		t.Fatal("backfill", got)
+	}
+	if got := keys(daemon.Scan(hosts(t), now.Add(15*time.Minute))); !slices.Equal(got, want) {
+		t.Fatal("daemon", got)
+	}
+	restarted := &brine.HostReports{Dir: dir, Episodes: path, Live: true}
+	if got := keys(restarted.Scan(hosts(t), now.Add(30*time.Minute))); !slices.Equal(got, want) {
+		t.Fatal("the daemon's write lost the backfill's outage", got)
+	}
+}
+
+func TestAnEpisodesFileThatCannotBeReplacedStillFilesOncePerProcess(t *testing.T) {
+	state := t.TempDir()
+	path := filepath.Join(state, "episodes.json")
+	if err := os.WriteFile(path, []byte(`{"outages":{},"current":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(state, "episodes.next"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reports := &brine.HostReports{Dir: t.TempDir(), Episodes: path, Live: true}
+	want := []string{"mac/stale/2026-11-10T15:00Z"}
+	for _, minutes := range []time.Duration{0, 15, 30} {
+		if got := keys(reports.Scan(hosts(t), now.Add(minutes*time.Minute))); !slices.Equal(got, want) {
+			t.Fatal("the file still holds no outage, but this process remembers one", minutes, got)
+		}
+	}
+}

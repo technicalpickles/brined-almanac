@@ -1014,3 +1014,47 @@ fn a_restart_mid_recovery_closes_when_it_would_have_without_one() {
         after(replay(480, silent(60, 120), &[]))
     );
 }
+
+#[test]
+fn a_live_backfill_beside_the_daemon_files_a_missing_outage_once() {
+    let reports = dir_with(&[(
+        "mac.json",
+        &report("2026-11-10T15:00:00Z", 0, "2026-11-10T10:00:00Z"),
+    )]);
+    let (_state, path) = episodes_file();
+    let daemon = HostReports::new(Some(reports.path().to_path_buf()), path.clone(), true);
+    assert_eq!(missing_report_keys(&daemon, NOW), Vec::<String>::new());
+    std::fs::remove_file(reports.path().join("mac.json")).unwrap();
+    // `mise run prod -- backfill` in the same container, between two daemon scans.
+    let backfill = HostReports::new(Some(reports.path().to_path_buf()), path.clone(), true);
+    assert_eq!(
+        missing_report_keys(&backfill, NOW + Duration::minutes(5)),
+        ["mac/stale/2026-11-10T15:05Z"]
+    );
+    assert_eq!(
+        missing_report_keys(&daemon, NOW + Duration::minutes(15)),
+        ["mac/stale/2026-11-10T15:05Z"]
+    );
+    let restarted = HostReports::new(Some(reports.path().to_path_buf()), path, true);
+    assert_eq!(
+        missing_report_keys(&restarted, NOW + Duration::minutes(30)),
+        ["mac/stale/2026-11-10T15:05Z"],
+        "the daemon's write kept the backfill's outage"
+    );
+}
+
+#[test]
+fn an_episodes_file_that_cannot_be_replaced_still_files_once_per_process() {
+    let reports = dir_with(&[]);
+    let (state, path) = episodes_file();
+    std::fs::write(&path, r#"{"outages":{},"current":{}}"#).unwrap();
+    std::fs::create_dir(state.path().join("episodes.next")).unwrap();
+    let live = HostReports::new(Some(reports.path().to_path_buf()), path, true);
+    for minutes in [0, 15, 30] {
+        assert_eq!(
+            missing_report_keys(&live, NOW + Duration::minutes(minutes)),
+            ["mac/stale/2026-11-10T15:00Z"],
+            "the file still holds no outage, but this process remembers one"
+        );
+    }
+}
