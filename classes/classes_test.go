@@ -69,6 +69,7 @@ func TestClassifyMapsEachTableTextToItsClass(t *testing.T) {
 func TestEarlierRowsBeatLaterOnes(t *testing.T) {
 	check(t, []tc{
 		{"MCP error -32001: Request timed out", "mcp-timeout"},
+		{"MCP error -32001: Approval timed out", "mcp-timeout"},
 		{"Approval timed out after 30s", "approval-timeout"},
 		{"Skipped due to queued user message: Tool x not found", "queued-skip"},
 		{"provider_error: Search failed (HTTP 429)", "provider-error"},

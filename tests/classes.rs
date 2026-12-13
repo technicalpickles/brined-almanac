@@ -88,6 +88,7 @@ fn classify_maps_each_table_text_to_its_class() {
 fn earlier_rows_beat_later_ones() {
     let cases = [
         ("MCP error -32001: Request timed out", "mcp-timeout"),
+        ("MCP error -32001: Approval timed out", "mcp-timeout"),
         ("Approval timed out after 30s", "approval-timeout"),
         (
             "Skipped due to queued user message: Tool x not found",
