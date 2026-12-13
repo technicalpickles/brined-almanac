@@ -260,9 +260,11 @@ pub enum Finding {
         since: OffsetDateTime,
         output: String,
     },
+    /// A missing report's `since` is the scan that found it missing, which `Episodes` keeps at
+    /// the first such scan of the outage, so each outage gets its own key.
     Stale {
         host: String,
-        since: Option<OffsetDateTime>,
+        since: OffsetDateTime,
         reason: String,
     },
 }
@@ -286,10 +288,7 @@ impl Finding {
             Finding::Check {
                 host, check, since, ..
             } => format!("{host}/{check}/{}", iso_minute(*since)),
-            Finding::Stale { host, since, .. } => match since {
-                Some(since) => format!("{host}/stale/{}", iso_minute(*since)),
-                None => format!("{host}/stale/missing"),
-            },
+            Finding::Stale { host, since, .. } => format!("{host}/stale/{}", iso_minute(*since)),
         }
     }
 
@@ -306,10 +305,9 @@ impl Finding {
         }
     }
 
-    fn since_mut(&mut self) -> Option<&mut OffsetDateTime> {
+    fn since_mut(&mut self) -> &mut OffsetDateTime {
         match self {
-            Finding::Check { since, .. } => Some(since),
-            Finding::Stale { since, .. } => since.as_mut(),
+            Finding::Check { since, .. } | Finding::Stale { since, .. } => since,
         }
     }
 
@@ -341,15 +339,10 @@ impl Finding {
                 status.name(),
                 utc_minute(*since)
             ),
-            Finding::Stale { host, since, .. } => match since {
-                Some(since) => {
-                    format!(
-                        "host-state: no report from {host} since {}",
-                        utc_minute(*since)
-                    )
-                }
-                None => format!("host-state: no report from {host}"),
-            },
+            Finding::Stale { host, since, .. } => format!(
+                "host-state: no report from {host} since {}",
+                utc_minute(*since)
+            ),
         }
     }
 
@@ -432,11 +425,11 @@ pub fn candidates(
         }]
     };
     match read {
-        Read::Missing => stale(None, format!("no report file for {}", host.name)),
-        Read::Invalid { modified, error } => stale(Some(*modified), error.clone()),
+        Read::Missing => stale(now, format!("no report file for {}", host.name)),
+        Read::Invalid { modified, error } => stale(*modified, error.clone()),
         Read::Report(_) if is_old_report(read, now) && !old_report_may_file => vec![],
         Read::Report(report) if is_old_report(read, now) => stale(
-            Some(report.generated_at),
+            report.generated_at,
             format!(
                 "last report for {} was generated {}",
                 host.name,
@@ -480,9 +473,7 @@ impl Episodes {
             .retain(|_, episode| now - episode.last_seen <= RECOVERY_HOLD);
         for finding in findings {
             let id = finding.episode();
-            let Some(since) = finding.since_mut() else {
-                continue;
-            };
+            let since = finding.since_mut();
             let episode = self.outages.entry(id).or_insert(Episode {
                 start: *since,
                 last_seen: now,

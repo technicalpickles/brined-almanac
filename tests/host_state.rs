@@ -244,7 +244,7 @@ fn a_stale_report_files_stale_and_no_checks() {
     assert_eq!(found.len(), 1);
     assert!(matches!(
         found[0],
-        Finding::Stale { since: Some(s), .. } if s == generated
+        Finding::Stale { since: s, .. } if s == generated
     ));
     assert_eq!(found[0].key(), "mac/stale/2026-11-10T14:29Z");
 }
@@ -292,8 +292,8 @@ fn only_a_recent_earlier_scan_is_trusted() {
 fn a_missing_report_is_stale() {
     let found = findings(&mac(), &Read::Missing, NOW, true);
     assert_eq!(found.len(), 1);
-    assert!(matches!(found[0], Finding::Stale { since: None, .. }));
-    assert_eq!(found[0].key(), "mac/stale/missing");
+    assert!(matches!(found[0], Finding::Stale { since, .. } if since == NOW));
+    assert_eq!(found[0].key(), "mac/stale/2026-11-10T15:00Z");
 }
 
 #[test]

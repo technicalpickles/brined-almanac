@@ -274,10 +274,11 @@ type CheckFinding struct {
 	Output string
 }
 
-// StaleFinding has a nil Since when no report file exists.
+// StaleFinding's Since, for a missing report, is the scan that found it missing, which Episodes
+// keeps at the first such scan of the outage, so each outage gets its own key.
 type StaleFinding struct {
 	Host   string
-	Since  *time.Time
+	Since  time.Time
 	Reason string
 }
 
@@ -291,10 +292,7 @@ func (f *CheckFinding) Key() string {
 }
 
 func (f *StaleFinding) Key() string {
-	if f.Since == nil {
-		return f.Host + "/stale/missing"
-	}
-	return fmt.Sprintf("%s/stale/%s", f.Host, IsoMinute(*f.Since))
+	return fmt.Sprintf("%s/stale/%s", f.Host, IsoMinute(f.Since))
 }
 
 // episode is what stays the same across one outage, whatever its since.
@@ -304,7 +302,7 @@ func (f *CheckFinding) episode() string {
 func (f *StaleFinding) episode() string { return f.Host + "/stale" }
 
 func (f *CheckFinding) sinceRef() *time.Time { return &f.Since }
-func (f *StaleFinding) sinceRef() *time.Time { return f.Since }
+func (f *StaleFinding) sinceRef() *time.Time { return &f.Since }
 
 // IsDue reports whether it has been failing long enough to file. A stale finding files at once.
 func (f *CheckFinding) IsDue(now time.Time) bool {
@@ -327,10 +325,7 @@ func (f *CheckFinding) Title() string {
 }
 
 func (f *StaleFinding) Title() string {
-	if f.Since == nil {
-		return "host-state: no report from " + f.Host
-	}
-	return fmt.Sprintf("host-state: no report from %s since %s", f.Host, utcMinute(*f.Since))
+	return fmt.Sprintf("host-state: no report from %s since %s", f.Host, utcMinute(f.Since))
 }
 
 func (f *CheckFinding) Body() string {
@@ -371,22 +366,21 @@ func Findings(host Host, read Read, now time.Time, oldReportMayFile bool) []Find
 // toward an outage. oldReportMayFile is false when an old report should file nothing for now;
 // missing and invalid reports file regardless.
 func Candidates(host Host, read Read, now time.Time, oldReportMayFile bool) []Finding {
-	stale := func(since *time.Time, reason string) []Finding {
+	stale := func(since time.Time, reason string) []Finding {
 		return []Finding{&StaleFinding{Host: host.Name, Since: since, Reason: reason}}
 	}
 	switch r := read.(type) {
 	case ReadMissing:
-		return stale(nil, "no report file for "+host.Name)
+		return stale(now, "no report file for "+host.Name)
 	case ReadInvalid:
-		since := r.Modified
-		return stale(&since, r.Error)
+		return stale(r.Modified, r.Error)
 	case ReadReport:
 		if IsOldReport(read, now) {
 			if !oldReportMayFile {
 				return nil
 			}
 			generated := r.Report.GeneratedAt
-			return stale(&generated, fmt.Sprintf("last report for %s was generated %s", host.Name, utcMinute(generated)))
+			return stale(generated, fmt.Sprintf("last report for %s was generated %s", host.Name, utcMinute(generated)))
 		}
 		var out []Finding
 		for _, c := range r.Report.Checks {
@@ -417,9 +411,6 @@ func (e *Episodes) ContinueOutages(findings []Finding, now time.Time) {
 	}
 	for _, f := range findings {
 		since := f.sinceRef()
-		if since == nil {
-			continue
-		}
 		id := f.episode()
 		span, ok := e.spans[id]
 		if !ok {

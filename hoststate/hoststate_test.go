@@ -275,7 +275,7 @@ func TestAStaleReportFilesStaleAndNoChecks(t *testing.T) {
 		t.Fatalf("%d findings", len(found))
 	}
 	stale, ok := found[0].(*hoststate.StaleFinding)
-	if !ok || stale.Since == nil || !stale.Since.Equal(generated) {
+	if !ok || !stale.Since.Equal(generated) {
 		t.Fatalf("%+v", found[0])
 	}
 	wantKey(t, found[0], "mac/stale/2026-11-10T14:29Z")
@@ -324,10 +324,10 @@ func TestAMissingReportIsStale(t *testing.T) {
 		t.Fatalf("%d findings", len(found))
 	}
 	stale, ok := found[0].(*hoststate.StaleFinding)
-	if !ok || stale.Since != nil {
+	if !ok || !stale.Since.Equal(now) {
 		t.Fatalf("%+v", found[0])
 	}
-	wantKey(t, found[0], "mac/stale/missing")
+	wantKey(t, found[0], "mac/stale/2026-11-10T15:00Z")
 }
 
 func TestAnInvalidReportIsStaleWithTheError(t *testing.T) {

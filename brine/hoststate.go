@@ -302,9 +302,7 @@ func payloadOf(host hoststate.Host, finding hoststate.Finding) json.RawMessage {
 		payload["status"] = f.Status.String()
 		payload["since"] = hoststate.IsoMinute(f.Since)
 	case *hoststate.StaleFinding:
-		if f.Since != nil {
-			payload["since"] = hoststate.IsoMinute(*f.Since)
-		}
+		payload["since"] = hoststate.IsoMinute(f.Since)
 	}
 	out, err := json.Marshal(payload)
 	if err != nil {

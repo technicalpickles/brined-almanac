@@ -976,7 +976,7 @@ The "no command" probe in `fence-test` prints the report.
 `REPORT_KEY` is optional in `compose.prod.yaml`, so the `unused` placeholder
 lists in `mise.toml`, this runbook, and `scripts/deploy` do not include it.
 Without the key the puller logs `REPORT_KEY is empty, skipping`, the
-transcript pass runs as usual, and the next scan files `picklelab/stale/missing`.
+transcript pass runs as usual, and the next scan files `picklelab/stale/<UTC minute>`.
 
 What a stale picklelab means. The same finding, `no report from picklelab
 since ...`, covers four causes. Check them in this order:

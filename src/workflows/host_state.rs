@@ -90,7 +90,7 @@ pub fn scan_findings(
                     "stale",
                     None,
                     None,
-                    since.map(iso_minute),
+                    Some(iso_minute(*since)),
                     format!("{}.stale", host.name),
                 ),
             };
@@ -156,9 +156,9 @@ pub fn scan_findings(
 
 observed! {
     /// One host-state finding. `body` carries a check's output line, which the host wrote, so it
-    /// is tainted. `since` is `YYYY-MM-DDTHH:MMZ`, and a stale finding may have none. `outage` is
-    /// `<host>.<check>` or `<host>.stale`, the same for every outage of one check, so a recovery
-    /// can close what each of them filed.
+    /// is tainted. `since` is `YYYY-MM-DDTHH:MMZ`. A stale event filed before missing reports had
+    /// one may have none. `outage` is `<host>.<check>` or `<host>.stale`, the same for every
+    /// outage of one check, so a recovery can close what each of them filed.
     pub struct HostFinding {
         pub kind: Slug,
         pub project: Slug,

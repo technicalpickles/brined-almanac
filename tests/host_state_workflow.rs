@@ -87,7 +87,7 @@ fn a_declared_host_with_no_file_scans_to_stale() {
     let dir = dir_with(&[]);
     let found = scan(dir.path());
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "mac/stale/missing");
+    assert_eq!(found[0].0, "mac/stale/2026-11-10T15:00Z");
     assert_eq!(found[0].1["kind"], "stale");
 }
 
@@ -149,7 +149,14 @@ fn policy_files_one_task_to_the_project() {
 #[test]
 fn a_stale_event_files_the_stale_title() {
     let dir = dir_with(&[]);
-    let payload = scan(dir.path()).remove(0).1;
+    let mut payload = scan(dir.path()).remove(0).1;
+    let event = HostFinding::from_json(&payload).unwrap();
+    assert_eq!(
+        title_of(&policy(&facts(&event))),
+        "host-state: no report from mac since 2026-11-10 15:00Z"
+    );
+    // A stale event filed before missing reports had a since still parses and files.
+    payload["since"] = Value::Null;
     let event = HostFinding::from_json(&payload).unwrap();
     assert_eq!(
         title_of(&policy(&facts(&event))),
@@ -247,7 +254,7 @@ fn a_missing_report_files_with_no_previous_scan() {
     let dir = dir_with(&[]);
     let found = scan_after(dir.path(), None);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "mac/stale/missing");
+    assert_eq!(found[0].0, "mac/stale/2026-11-10T15:00Z");
 }
 
 #[test]

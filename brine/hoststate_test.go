@@ -133,7 +133,7 @@ func TestAHealthyReportScansToNothing(t *testing.T) {
 
 func TestADeclaredHostWithNoFileScansToStale(t *testing.T) {
 	found := wantOne(t, scan(t, dirWith(t, nil)))
-	if found.DeliveryID != "mac/stale/missing" || field(t, found, "kind") != "stale" {
+	if found.DeliveryID != "mac/stale/2026-11-10T15:00Z" || field(t, found, "kind") != "stale" {
 		t.Fatalf("%s %s", found.DeliveryID, found.Payload)
 	}
 }
@@ -276,7 +276,7 @@ func TestAStaleReportAfterAScanLaterThanNowFilesNothing(t *testing.T) {
 }
 
 func TestAMissingReportFilesWithNoPreviousScan(t *testing.T) {
-	if found := wantOne(t, scanAfter(t, dirWith(t, nil), nil)); found.DeliveryID != "mac/stale/missing" {
+	if found := wantOne(t, scanAfter(t, dirWith(t, nil), nil)); found.DeliveryID != "mac/stale/2026-11-10T15:00Z" {
 		t.Fatal(found.DeliveryID)
 	}
 }

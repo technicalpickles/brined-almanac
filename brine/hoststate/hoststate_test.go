@@ -60,6 +60,21 @@ func scanned(t *testing.T, files map[string]string) json.RawMessage {
 	return found[0].Payload
 }
 
+// withoutSince is payload as a stale event filed before missing reports had a since.
+func withoutSince(t *testing.T, payload json.RawMessage) json.RawMessage {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["since"] = nil
+	out, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func walk(t *testing.T, payload json.RawMessage) (engine.Ended, effect.File) {
 	t.Helper()
 	w, err := hoststate.New()
@@ -126,17 +141,19 @@ func TestTheModelDeclaresWhatRustDoes(t *testing.T) {
 func TestEveryEndingHasAWorldThatReachesIt(t *testing.T) {
 	stale := strings.Replace(critical(t), `"generated_at": "2026-11-10T15:00:00Z"`, `"generated_at": "2026-11-10T14:29:00Z"`, 1)
 	worlds := map[string]struct {
-		files map[string]string
-		title string
-		body  string
+		files   map[string]string
+		title   string
+		body    string
+		noSince bool
 	}{
 		"file/check": {map[string]string{"mac.json": critical(t)},
 			(&rules.CheckFinding{Host: "mac", Check: "gh-auth", Status: rules.StatusCritical, Since: time.Date(2026, 11, 10, 14, 50, 0, 0, time.UTC)}).Title(),
-			"GH CRITICAL - gh auth status timed out after 20s\nstatus: critical\nsince: 2026-11-10T14:50:00Z"},
+			"GH CRITICAL - gh auth status timed out after 20s\nstatus: critical\nsince: 2026-11-10T14:50:00Z", false},
 		"file/stale_since": {map[string]string{"mac.json": stale},
 			"host-state: no report from mac since 2026-11-10 14:29Z",
-			"last report for mac was generated 2026-11-10 14:29Z"},
-		"file/stale": {nil, "host-state: no report from mac", "no report file for mac"},
+			"last report for mac was generated 2026-11-10 14:29Z", false},
+		// A missing report now files with a since; only an event stored before that has none.
+		"file/stale": {nil, "host-state: no report from mac", "no report file for mac", true},
 	}
 	var endings []string
 	for _, e := range hoststate.Model.Endings() {
@@ -151,7 +168,11 @@ func TestEveryEndingHasAWorldThatReachesIt(t *testing.T) {
 			t.Fatalf("no world for %s", end)
 		}
 		t.Run(end, func(t *testing.T) {
-			ended, file := walk(t, scanned(t, world.files))
+			payload := scanned(t, world.files)
+			if world.noSince {
+				payload = withoutSince(t, payload)
+			}
+			ended, file := walk(t, payload)
 			if got := ended.Step + "/" + ended.Rule; got != end {
 				t.Errorf("ended at %s", got)
 			}
