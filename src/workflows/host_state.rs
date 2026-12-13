@@ -12,20 +12,74 @@ use crate::host_state::{
 };
 use crate::routing::Project;
 
-/// The directory `HOST_STATE_REPORTS` names, or none when it is unset or empty, plus when this
-/// process last scanned and the outages it saw. Always provided, because almanac checks a scan's
-/// providers at startup.
+/// The directory `HOST_STATE_REPORTS` names, or none when it is unset or empty, and the file the
+/// outages are kept in, plus when this process last scanned and the outages it saw. Always
+/// provided, because almanac checks a scan's providers at startup.
 pub struct HostReports {
     pub dir: Option<PathBuf>,
-    memory: Mutex<(Option<OffsetDateTime>, Episodes)>,
+    pub episodes: PathBuf,
+    /// A dry run reads the episodes file and never writes it.
+    pub live: bool,
+    memory: Mutex<Memory>,
+}
+
+#[derive(Default)]
+struct Memory {
+    previous: Option<OffsetDateTime>,
+    /// None until the first scan reads the episodes file.
+    episodes: Option<Episodes>,
+}
+
+/// The episodes `path` holds. A file that is missing, unreadable or garbled starts empty and says
+/// so, since the cost is one more filing of an outage that was already open, never a lost one.
+fn load_episodes(path: &Path) -> Episodes {
+    let why = match Episodes::load(path) {
+        Ok(Some(episodes)) => return episodes,
+        Ok(None) => format!("there is no episodes file at {} yet", path.display()),
+        Err(error) => format!("the episodes file is unusable ({error})"),
+    };
+    eprintln!(
+        "host-state: {why}, so this run remembers no outage; one that was already filed may file once more"
+    );
+    Episodes::default()
 }
 
 impl HostReports {
-    pub fn new(dir: Option<PathBuf>) -> Self {
+    pub fn new(dir: Option<PathBuf>, episodes: PathBuf, live: bool) -> Self {
         Self {
             dir,
-            memory: Mutex::new((None, Episodes::default())),
+            episodes,
+            live,
+            memory: Mutex::new(Memory::default()),
         }
+    }
+
+    /// One scan at `now`, as `scan_findings` with this process's previous scan and outages. The
+    /// first scan reads the episodes file, and a live scan writes it back. A failed write still
+    /// returns every finding.
+    pub fn scan(&self, hosts: &Hosts, now: OffsetDateTime) -> Vec<(String, Value)> {
+        let mut memory = self
+            .memory
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let memory = &mut *memory;
+        let previous = memory.previous.replace(now);
+        let Some(dir) = &self.dir else {
+            eprintln!("host-state: HOST_STATE_REPORTS is not set, skipping");
+            return vec![];
+        };
+        let episodes = memory
+            .episodes
+            .get_or_insert_with(|| load_episodes(&self.episodes));
+        let found = scan_findings(hosts, dir, now, previous, episodes);
+        if self.live
+            && let Err(error) = episodes.save(&self.episodes)
+        {
+            eprintln!(
+                "host-state: cannot save the episodes ({error}); after a restart an open outage may file once more"
+            );
+        }
+        found
     }
 }
 
@@ -228,20 +282,10 @@ impl Event for HostFinding {
 
 #[scan]
 pub async fn scan(scanner: &Scanner) -> Result<Vec<Scanned<HostFinding>>, StepError> {
-    let now = OffsetDateTime::now_utc();
     let reports = scanner.get::<HostReports>()?;
-    let mut memory = reports
-        .memory
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (previous_scan, episodes) = &mut *memory;
-    let previous = previous_scan.replace(now);
-    let Some(dir) = &reports.dir else {
-        eprintln!("host-state: HOST_STATE_REPORTS is not set, skipping");
-        return Ok(vec![]);
-    };
     let hosts = scanner.get::<Hosts>()?;
-    Ok(scan_findings(&hosts, dir, now, previous, episodes)
+    Ok(reports
+        .scan(&hosts, OffsetDateTime::now_utc())
         .into_iter()
         .map(|(delivery_id, payload)| Scanned::new(delivery_id, payload))
         .collect())

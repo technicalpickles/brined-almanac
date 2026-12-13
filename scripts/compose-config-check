@@ -35,6 +35,7 @@ jq -e '
   and .services.almanac.environment.BUGSINK_DSN == "d"
   and .services.almanac.environment.BUGSINK_API_TOKEN == "t"
   and ([.services.almanac.volumes[] | select(.target == "/var/lib/brined-almanac/bugsink")] | length == 1)
+  and ([.services.almanac.volumes[] | select(.target == "/var/lib/brined-almanac/host-state")] | length == 1 and .[0].type == "volume" and .[0].read_only != true)
   and .services.almanac.environment.LOCAL_TIERS == "/etc/brined-almanac/tiers.toml"
   and ([.services.almanac.volumes[] | select(.target == "/etc/brined-almanac/tiers.toml")] | length == 1 and .[0].read_only == true)
   and .services.almanac.environment.LOCAL_TIERS_SHA256 == "h"

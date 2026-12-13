@@ -55,6 +55,7 @@ func credentials(addr string) map[string]string {
 		"TASKCHAMPION_ENCRYPTION_SECRET": "dummy-secret",
 		"TASKCHAMPION_REPLICA_DIR":       "/nonexistent/replica",
 		"HOST_STATE_REPORTS":             "/nonexistent/reports",
+		"HOST_STATE_EPISODES":            "/nonexistent/episodes.json",
 		"BRENT_TRANSCRIPTS":              "/nonexistent/transcripts",
 		"LOCAL_TIERS":                    "/nonexistent/tiers",
 	}

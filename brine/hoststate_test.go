@@ -1,11 +1,13 @@
 package brine_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -236,7 +238,7 @@ func TestTheFilingTargetsTheProjectAndSplitsTheSince(t *testing.T) {
 
 func TestTheReportsDirIsEmptyWhenUnsetOrEmpty(t *testing.T) {
 	unset := func(string) string { return "" }
-	if dir := brine.HostReportsFrom(unset).Dir; dir != "" {
+	if dir := brine.HostReportsFrom(unset, true).Dir; dir != "" {
 		t.Errorf("unset: %q", dir)
 	}
 	set := func(name string) string {
@@ -245,8 +247,24 @@ func TestTheReportsDirIsEmptyWhenUnsetOrEmpty(t *testing.T) {
 		}
 		return ""
 	}
-	if dir := brine.HostReportsFrom(set).Dir; dir != "/host-state" {
+	if dir := brine.HostReportsFrom(set, true).Dir; dir != "/host-state" {
 		t.Errorf("set: %q", dir)
+	}
+}
+
+func TestTheEpisodesFileDefaultsWhenUnsetOrEmpty(t *testing.T) {
+	unset := brine.HostReportsFrom(func(string) string { return "" }, true)
+	if unset.Episodes != "/var/lib/brined-almanac/host-state/episodes.json" || !unset.Live {
+		t.Errorf("unset: %q %v", unset.Episodes, unset.Live)
+	}
+	set := brine.HostReportsFrom(func(name string) string {
+		if name == "HOST_STATE_EPISODES" {
+			return "/elsewhere/episodes.json"
+		}
+		return ""
+	}, false)
+	if set.Episodes != "/elsewhere/episodes.json" || set.Live {
+		t.Errorf("set: %q %v", set.Episodes, set.Live)
 	}
 }
 
@@ -301,17 +319,28 @@ func status(s int) truth { return truth{status: s} }
 // every 5 minutes as checks/collect does and a scan every 15, and counts the tasks filed.
 func tasksFiled(t *testing.T, minutes int, at func(m int) truth) int {
 	t.Helper()
+	return replay(t, minutes, at)
+}
+
+// replay is tasksFiled with almanac restarting at each minute in restarts. A restart keeps only
+// what the episodes file holds.
+func replay(t *testing.T, minutes int, at func(m int) truth, restarts ...int) int {
+	t.Helper()
 	start := time.Date(2026, 11, 11, 8, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
 	path := filepath.Join(dir, "mac.json")
+	state := filepath.Join(t.TempDir(), "episodes.json")
 	var last *struct {
 		status int
 		since  time.Time
 	}
-	episodes := &hoststate.Episodes{}
+	reports := &brine.HostReports{Dir: dir, Episodes: state, Live: true}
 	filed := map[string]bool{}
 	for m := range minutes {
 		at_ := start.Add(time.Duration(m) * time.Minute)
+		if slices.Contains(restarts, m) {
+			reports = &brine.HostReports{Dir: dir, Episodes: state, Live: true}
+		}
 		if m%5 == 0 {
 			switch truth := at(m); {
 			case truth.invalid:
@@ -343,8 +372,7 @@ func tasksFiled(t *testing.T, minutes int, at func(m int) truth) int {
 			}
 		}
 		if m%15 == 7 && m > 15 {
-			previous := at_.Add(-15 * time.Minute)
-			for _, found := range brine.ScanFindings(hosts(t), dir, at_, &previous, episodes) {
+			for _, found := range reports.Scan(hosts(t), at_) {
 				filed[found.DeliveryID] = true
 			}
 		}
@@ -501,15 +529,15 @@ func TestAReportFileMissingTwiceInADayFilesTwice(t *testing.T) {
 func TestAReportFileMissingAcrossARestartFilesOnce(t *testing.T) {
 	start := time.Date(2026, 11, 11, 8, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
+	state := filepath.Join(t.TempDir(), "episodes.json")
 	filed := map[string]bool{}
-	episodes := &hoststate.Episodes{}
+	reports := &brine.HostReports{Dir: dir, Episodes: state, Live: true}
 	for m := 67; m < 240; m += 15 {
 		if m == 157 {
-			episodes = &hoststate.Episodes{} // almanac restarts
+			reports = &brine.HostReports{Dir: dir, Episodes: state, Live: true} // almanac restarts
 		}
 		at := start.Add(time.Duration(m) * time.Minute)
-		previous := at.Add(-15 * time.Minute)
-		for _, found := range brine.ScanFindings(hosts(t), dir, at, &previous, episodes) {
+		for _, found := range reports.Scan(hosts(t), at) {
 			filed[found.DeliveryID] = true
 		}
 	}
@@ -532,5 +560,100 @@ func TestAReportFileMissingAcrossALongScanGapFilesOnce(t *testing.T) {
 	}
 	if len(filed) != 1 {
 		t.Fatal(filed)
+	}
+}
+
+func keys(found []workflow.Found) []string {
+	var out []string
+	for _, f := range found {
+		out = append(out, f.DeliveryID)
+	}
+	return out
+}
+
+func TestADryRunReadsTheEpisodesFileAndNeverWritesIt(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "episodes.json")
+	before, err := os.ReadFile("../tests/fixtures/host_state/episodes.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, before, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dry := &brine.HostReports{Dir: dir, Episodes: path}
+	if got := keys(dry.Scan(hosts(t), now)); !slices.Equal(got, []string{"mac/stale/2026-11-10T13:30Z"}) {
+		t.Fatal(got)
+	}
+	if after, _ := os.ReadFile(path); !bytes.Equal(after, before) {
+		t.Fatalf("a dry run rewrote the file: %s", after)
+	}
+	fresh := filepath.Join(t.TempDir(), "episodes.json")
+	if got := (&brine.HostReports{Dir: dir, Episodes: fresh}).Scan(hosts(t), now); len(got) != 1 {
+		t.Fatal(keys(got))
+	}
+	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
+		t.Fatalf("a dry run wrote %s: %v", fresh, err)
+	}
+}
+
+func TestTheEpisodesFileIsTheRustFormat(t *testing.T) {
+	reports := &brine.HostReports{Dir: t.TempDir(), Episodes: "../tests/fixtures/host_state/episodes.json"}
+	if got := keys(reports.Scan(hosts(t), now)); !slices.Equal(got, []string{"mac/stale/2026-11-10T13:30Z"}) {
+		t.Fatalf("the fixture's outage started 13:30 and was last seen 14:45, so it continues: %v", got)
+	}
+}
+
+func TestAGarbledEpisodesFileStillFilesAndIsReplaced(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "episodes.json")
+	if err := os.WriteFile(path, []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"mac/stale/2026-11-10T15:00Z"}
+	if got := keys((&brine.HostReports{Dir: dir, Episodes: path, Live: true}).Scan(hosts(t), now)); !slices.Equal(got, want) {
+		t.Fatal(got)
+	}
+	restarted := &brine.HostReports{Dir: dir, Episodes: path, Live: true}
+	if got := keys(restarted.Scan(hosts(t), now.Add(15*time.Minute))); !slices.Equal(got, want) {
+		t.Fatal(got)
+	}
+}
+
+func TestAnUnwritableEpisodesFileStillFilesAndKeepsTheKeyInMemory(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reports := &brine.HostReports{Dir: t.TempDir(), Episodes: filepath.Join(blocker, "episodes.json"), Live: true}
+	want := []string{"mac/stale/2026-11-10T15:00Z"}
+	for _, at := range []time.Time{now, now.Add(15 * time.Minute)} {
+		if got := keys(reports.Scan(hosts(t), at)); !slices.Equal(got, want) {
+			t.Fatal(at, got)
+		}
+	}
+}
+
+func TestASecondMissingOutageAfterARestartFilesAgain(t *testing.T) {
+	got := replay(t, 480, func(m int) truth {
+		if within(m, 60, 120) || within(m, 240, 300) {
+			return truth{missing: true}
+		}
+		return status(0)
+	}, 200)
+	if got != 2 {
+		t.Fatal(got)
+	}
+}
+
+func TestARestartMidFlapFilesOnce(t *testing.T) {
+	got := replay(t, 540, func(m int) truth {
+		if m >= 30 && m%40 < 30 {
+			return status(2)
+		}
+		return status(0)
+	}, 155)
+	if got != 1 {
+		t.Fatal(got)
 	}
 }

@@ -4,6 +4,7 @@
 package hoststate
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -275,8 +276,7 @@ type CheckFinding struct {
 }
 
 // StaleFinding's Since, for a missing report, is the scan that found it missing, which Episodes
-// keeps at the first such scan of the outage, so each outage gets its own key. Episodes is in
-// memory, so a restart or a scan gap over RecoveryHold mid-outage gives the same outage a new key.
+// keeps at the first such scan of the outage, so each outage gets its own key.
 type StaleFinding struct {
 	Host   string
 	Since  time.Time
@@ -397,16 +397,93 @@ func Candidates(host Host, read Read, now time.Time, oldReportMayFile bool) []Fi
 type episodeSpan struct{ start, lastSeen time.Time }
 
 // Episodes holds the outages recent scans saw, so that a finding back within RecoveryHold keeps
-// its first since, and with it its key. It lives in memory, so a restart mid-flap files once more.
-type Episodes struct{ spans map[string]episodeSpan }
+// its first since, and with it its key, plus when each host's reports turned current. A host's
+// stale outage outlives the hold until a scan sees its reports current, so a long gap between
+// scans (the Mac asleep) does not split it. Save and LoadEpisodes carry it across a restart.
+type Episodes struct {
+	spans   map[string]episodeSpan
+	current map[string]time.Time
+}
 
-// ContinueOutages rewrites each finding's since to the start of the outage it continues.
+// savedEpisodes is the file Save writes, the same as the Rust side's.
+type savedEpisodes struct {
+	Outages map[string]savedSpan `json:"outages"`
+	Current map[string]time.Time `json:"current"`
+}
+
+type savedSpan struct {
+	Start    time.Time `json:"start"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+// LoadEpisodes reads what Save wrote, or nil when there is no file yet.
+func LoadEpisodes(path string) (*Episodes, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var saved savedEpisodes
+	if err := dec.Decode(&saved); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("%s: trailing data", path)
+	}
+	if saved.Outages == nil || saved.Current == nil {
+		return nil, fmt.Errorf("%s: needs both outages and current", path)
+	}
+	e := &Episodes{spans: map[string]episodeSpan{}, current: map[string]time.Time{}}
+	for id, span := range saved.Outages {
+		if span.Start.IsZero() || span.LastSeen.IsZero() {
+			return nil, fmt.Errorf("%s: outage %s needs start and last_seen", path, id)
+		}
+		e.spans[id] = episodeSpan{start: span.Start.UTC(), lastSeen: span.LastSeen.UTC()}
+	}
+	for host, since := range saved.Current {
+		e.current[host] = since.UTC()
+	}
+	return e, nil
+}
+
+// Save writes beside the file and renames over it, so a crash leaves the old state or the new.
+func (e *Episodes) Save(path string) error {
+	saved := savedEpisodes{Outages: map[string]savedSpan{}, Current: map[string]time.Time{}}
+	for id, span := range e.spans {
+		saved.Outages[id] = savedSpan{Start: span.start.UTC(), LastSeen: span.lastSeen.UTC()}
+	}
+	for host, since := range e.current {
+		saved.Current[host] = since.UTC()
+	}
+	data, err := json.Marshal(saved)
+	if err != nil {
+		return err
+	}
+	next := strings.TrimSuffix(path, filepath.Ext(path)) + ".next"
+	if err := os.WriteFile(next, data, 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	if err := os.Rename(next, path); err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	return nil
+}
+
+// ContinueOutages rewrites each finding's since to the start of the outage it continues. An
+// outage ends once no scan has seen it for RecoveryHold, except a host's stale outage, which also
+// waits for a scan to see that host's reports current.
 func (e *Episodes) ContinueOutages(findings []Finding, now time.Time) {
 	if e.spans == nil {
 		e.spans = map[string]episodeSpan{}
 	}
 	for id, span := range e.spans {
-		if now.Sub(span.lastSeen) > RecoveryHold {
+		host, stale := strings.CutSuffix(id, "/stale")
+		_, current := e.current[host]
+		if now.Sub(span.lastSeen) > RecoveryHold && (!stale || current) {
 			delete(e.spans, id)
 		}
 	}
@@ -420,5 +497,20 @@ func (e *Episodes) ContinueOutages(findings []Finding, now time.Time) {
 		span.lastSeen = now
 		e.spans[id] = span
 		*since = span.start
+	}
+}
+
+// NoteRead records whether host's reports are current, and since when, so a stale outage of it
+// can end. The Rust side does this in resumed.
+func (e *Episodes) NoteRead(host string, read Read, now time.Time) {
+	if _, ok := read.(ReadReport); !ok || IsOldReport(read, now) {
+		delete(e.current, host)
+		return
+	}
+	if e.current == nil {
+		e.current = map[string]time.Time{}
+	}
+	if _, ok := e.current[host]; !ok {
+		e.current[host] = now
 	}
 }

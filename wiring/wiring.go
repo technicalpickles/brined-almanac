@@ -259,7 +259,7 @@ func Providers(env Env, switches runtime.Switches) (*providers.Set, error) {
 	set := providers.New()
 	providers.Provide(set, loaded)
 	providers.Provide(set, hosts)
-	providers.Provide(set, brine.HostReportsFrom(func(name string) string { value, _ := env(name); return value }))
+	providers.Provide(set, brine.HostReportsFrom(func(name string) string { value, _ := env(name); return value }, live))
 	providers.Provide(set, AlertsClientFrom(env))
 	providers.Provide(set, client)
 	providers.Provide(set, reader)

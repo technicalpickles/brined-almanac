@@ -209,6 +209,8 @@ copy_seen() {
 
 6. **Keep the Bugsink cursor.** `BUGSINK_CURSOR` is a file, not the store. Mount the same volume or copy the file. A missing cursor resends history. Bugsink drops a repeated event id, and both sides derive it the same way, so this wastes work but should not duplicate, as long as Bugsink still keeps the old events (inferred).
 
+   Keep the host-state episodes file the same way. `HOST_STATE_EPISODES` is a file in the `episodes` volume, and both sides read and write one format (each side's tests load `tests/fixtures/host_state/episodes.json`). A missing file files each open outage once more.
+
 7. **Start Go live.** This is the point of no return. Rust stays stopped. Go defaults to a read-only dry run (porting-plan row 13, [ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so start it with `ALMANAC_MODE=live` and `ALMANAC_READ_ONLY=0`, with `DATABASE_URL` pointed at the Go store and `ALMANAC_CONFIG=almanac.go.toml`. No Go prod stack exists yet, so the command depends on the stack Go's prod ends up in.
 
 ### Read-only queries Josh runs for the sizes

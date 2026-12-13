@@ -63,3 +63,4 @@ volumes:
   pgdata:
   taskchampion:
   bugsink:
+  episodes:

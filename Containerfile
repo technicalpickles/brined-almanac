@@ -20,8 +20,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -r -u 10001 almanac \
-    && mkdir -p /var/lib/brined-almanac/taskchampion /var/lib/brined-almanac/bugsink \
-    && chown almanac /var/lib/brined-almanac/taskchampion /var/lib/brined-almanac/bugsink
+    && mkdir -p /var/lib/brined-almanac/taskchampion /var/lib/brined-almanac/bugsink /var/lib/brined-almanac/host-state \
+    && chown almanac /var/lib/brined-almanac/taskchampion /var/lib/brined-almanac/bugsink /var/lib/brined-almanac/host-state
 
 COPY --from=build /src/target/release/brined-almanac /usr/local/bin/
 
