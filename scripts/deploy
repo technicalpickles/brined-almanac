@@ -340,6 +340,10 @@ save_daemon_logs() {
   return 0
 }
 
+# with_secrets goes through op only in prod, so only prod's waiting lines name it.
+via_op=
+((throwaway)) || via_op="op and "
+
 # Brings the stack up on :$tag, checks it, and only then moves :prod. A failed `up --wait`, /healthz
 # or sync-check leaves :prod where it was, but the containers may be on :$tag by then. A deploy
 # names the build :prod is on as the way back. A rollback names it as the build rolled back from
@@ -373,7 +377,7 @@ up_then_promote() {
     back="Fix forward, or run scripts/deploy --rollback ${earlier:-<earlier sha, from docker images brined-almanac>}"
   fi
   save_daemon_logs
-  waiting "op and docker compose up --wait, until every service is healthy"
+  waiting "${via_op}docker compose up --wait, until every service is healthy"
   if ! with_secrets docker compose "${compose_args[@]}" up -d --wait; then
     echo "deploy: up --wait failed on $tag, so :prod stays on $stays, but containers may already be on $tag; read the logs as in $runbook, section When it breaks. $back" >&2
     return 1
@@ -450,7 +454,7 @@ fi
 # The same race for picklelab: the first scan can run before the puller's first fetch, and a
 # declared host with no report files "no report from picklelab" at once. The one-off run uses the
 # real env, key and mounts. fetch-report.sh always exits 0, so a missing report only warns.
-waiting "op and the puller's first fetch from picklelab"
+waiting "${via_op}the puller's first fetch from picklelab"
 with_secrets docker compose "${compose_args[@]}" run --rm --no-deps --entrypoint /usr/local/bin/fetch-report.sh puller
 if [[ ! -e $STATE/host-state/picklelab.json ]]; then
   echo "deploy: no picklelab report was fetched, so a \"no report from picklelab\" task will be filed; see $runbook, section Host state" >&2
