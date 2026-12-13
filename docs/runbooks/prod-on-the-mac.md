@@ -806,7 +806,11 @@ The scan keeps the outages it has seen in the `episodes` volume, at
 `/var/lib/brined-almanac/host-state/episodes.json` (`HOST_STATE_EPISODES`),
 and rewrites that file after every live scan. It is what keeps one outage on
 one task across a restart, a redeploy, or the Mac sleeping through scans. A
-dry run reads it and never writes it. When the file is missing, unreadable or
+dry run reads it and never writes it. Each scan first takes up a save by
+another live run, so a live `mise run prod -- backfill` beside the daemon keeps
+an outage on one task too. Two live host-state scans that overlap (milliseconds
+apart) still both start from the same file: an outage that begins between
+them can file under two minutes, and the later save keeps only its own. When the file is missing, unreadable or
 garbled, the almanac logs `host-state: ... so this run remembers no outage`
 once and starts empty. When it cannot write the file, it logs
 `host-state: cannot save the episodes` on every scan. Either way every finding

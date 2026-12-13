@@ -414,16 +414,16 @@ pub fn alerts_client_from(lookup: impl Fn(&str) -> Option<String>) -> AlertsClie
 
 const DEFAULT_EPISODES: &str = "/var/lib/brined-almanac/host-state/episodes.json";
 
-/// The directory for `HOST_STATE_REPORTS`, and the file for `HOST_STATE_EPISODES`, which only a
-/// live run writes. An empty value is unset, as in `choose`.
-pub fn host_reports_from(lookup: impl Fn(&str) -> Option<String>, live: bool) -> HostReports {
+/// The directory for `HOST_STATE_REPORTS`, and the file for `HOST_STATE_EPISODES`. An empty value
+/// is unset, as in `choose`. It never writes the file until `live` is set.
+pub fn host_reports_from(lookup: impl Fn(&str) -> Option<String>) -> HostReports {
     let lookup = |key: &str| lookup(key).filter(|value| !value.is_empty());
     HostReports::new(
         lookup("HOST_STATE_REPORTS").map(PathBuf::from),
         PathBuf::from(
             lookup("HOST_STATE_EPISODES").unwrap_or_else(|| DEFAULT_EPISODES.to_string()),
         ),
-        live,
+        false,
     )
 }
 
@@ -483,10 +483,12 @@ pub fn all(_config: &Config) -> Providers {
         bugsink_client_from(|key| env::var(key).ok(), live).unwrap_or_else(|err| panic!("{err}"));
     let reader =
         bugsink_reader_from(|key| env::var(key).ok(), live).unwrap_or_else(|err| panic!("{err}"));
+    let mut host_reports = host_reports_from(|key| env::var(key).ok());
+    host_reports.live = live;
     Providers::new()
         .provide::<Tiers>(Arc::new(tiers))
         .provide::<Hosts>(Arc::new(hosts))
-        .provide::<HostReports>(Arc::new(host_reports_from(|key| env::var(key).ok(), live)))
+        .provide::<HostReports>(Arc::new(host_reports))
         .provide::<AlertsClient>(Arc::new(alerts_client_from(|key| env::var(key).ok())))
         .provide::<BugsinkClient>(Arc::new(bugsink))
         .provide::<BugsinkReader>(Arc::new(reader))

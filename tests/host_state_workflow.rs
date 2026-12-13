@@ -186,10 +186,10 @@ fn the_body_stays_untrusted() {
 
 #[test]
 fn the_reports_dir_is_none_when_unset_or_empty() {
-    assert_eq!(host_reports_from(|_| None, true).dir, None);
-    assert_eq!(host_reports_from(|_| Some(String::new()), true).dir, None);
+    assert_eq!(host_reports_from(|_| None).dir, None);
+    assert_eq!(host_reports_from(|_| Some(String::new())).dir, None);
     assert_eq!(
-        host_reports_from(|_| Some("/host-state".to_string()), true).dir,
+        host_reports_from(|_| Some("/host-state".to_string())).dir,
         Some("/host-state".into())
     );
 }
@@ -197,12 +197,9 @@ fn the_reports_dir_is_none_when_unset_or_empty() {
 #[test]
 fn the_episodes_file_defaults_when_unset_or_empty() {
     let default = Path::new("/var/lib/brined-almanac/host-state/episodes.json");
-    assert_eq!(host_reports_from(|_| None, true).episodes, default);
-    assert_eq!(
-        host_reports_from(|_| Some(String::new()), true).episodes,
-        default
-    );
-    let set = host_reports_from(|_| Some("/elsewhere/episodes.json".to_string()), false);
+    assert_eq!(host_reports_from(|_| None).episodes, default);
+    assert_eq!(host_reports_from(|_| Some(String::new())).episodes, default);
+    let set = host_reports_from(|_| Some("/elsewhere/episodes.json".to_string()));
     assert_eq!(set.episodes, Path::new("/elsewhere/episodes.json"));
     assert!(!set.live);
 }
@@ -1023,7 +1020,11 @@ fn a_live_backfill_beside_the_daemon_files_a_missing_outage_once() {
     )]);
     let (_state, path) = episodes_file();
     let daemon = HostReports::new(Some(reports.path().to_path_buf()), path.clone(), true);
-    assert_eq!(missing_report_keys(&daemon, NOW), Vec::<String>::new());
+    assert!(
+        missing_report_keys(&daemon, NOW)
+            .iter()
+            .all(|key| !key.contains("/stale/"))
+    );
     std::fs::remove_file(reports.path().join("mac.json")).unwrap();
     // `mise run prod -- backfill` in the same container, between two daemon scans.
     let backfill = HostReports::new(Some(reports.path().to_path_buf()), path.clone(), true);

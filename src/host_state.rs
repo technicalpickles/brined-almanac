@@ -489,15 +489,10 @@ fn rfc3339(t: OffsetDateTime) -> String {
 }
 
 impl Episodes {
-    /// Reads what `save` wrote, or `None` when there is no file yet.
-    pub fn load(path: &Path) -> Result<Option<Episodes>, String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("reading {}: {e}", path.display())),
-        };
+    /// Parses what `save` wrote to `path`.
+    pub fn parse(text: &str, path: &Path) -> Result<Episodes, String> {
         let saved: SavedEpisodes =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            serde_json::from_str(text).map_err(|e| format!("{}: {e}", path.display()))?;
         let at = |field: &str, text: &str| {
             parse_time(field, text).map_err(|e| format!("{}: {e}", path.display()))
         };
@@ -513,11 +508,12 @@ impl Episodes {
             let since = at("current", &since)?;
             episodes.current.insert(host, since);
         }
-        Ok(Some(episodes))
+        Ok(episodes)
     }
 
-    /// Writes beside the file and renames over it, so a crash leaves the old state or the new.
-    pub fn save(&self, path: &Path) -> Result<(), String> {
+    /// Writes beside the file and renames over it, so a crash leaves the old state or the new, and
+    /// returns what it wrote.
+    pub fn save(&self, path: &Path) -> Result<String, String> {
         let saved = SavedEpisodes {
             outages: self
                 .outages
@@ -539,8 +535,9 @@ impl Episodes {
         let text = serde_json::to_string(&saved).expect("the state always serializes");
         let failed = |e: std::io::Error| format!("writing {}: {e}", path.display());
         let next = path.with_extension("next");
-        std::fs::write(&next, text).map_err(failed)?;
-        std::fs::rename(&next, path).map_err(failed)
+        std::fs::write(&next, &text).map_err(failed)?;
+        std::fs::rename(&next, path).map_err(failed)?;
+        Ok(text)
     }
 
     /// Rewrites each finding's `since` to the start of the outage it continues. An outage ends

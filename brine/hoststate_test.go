@@ -695,8 +695,8 @@ func TestAnEpisodesFileThatCannotBeReplacedStillFilesOncePerProcess(t *testing.T
 	}
 	reports := &brine.HostReports{Dir: t.TempDir(), Episodes: path, Live: true}
 	want := []string{"mac/stale/2026-11-10T15:00Z"}
-	for _, minutes := range []time.Duration{0, 15, 30} {
-		if got := keys(reports.Scan(hosts(t), now.Add(minutes*time.Minute))); !slices.Equal(got, want) {
+	for _, minutes := range []int{0, 15, 30} {
+		if got := keys(reports.Scan(hosts(t), now.Add(time.Duration(minutes)*time.Minute))); !slices.Equal(got, want) {
 			t.Fatal("the file still holds no outage, but this process remembers one", minutes, got)
 		}
 	}

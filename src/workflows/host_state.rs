@@ -28,20 +28,48 @@ struct Memory {
     previous: Option<OffsetDateTime>,
     /// None until the first scan reads the episodes file.
     episodes: Option<Episodes>,
+    /// The episodes file as this process last read or wrote it.
+    file: Option<String>,
 }
 
-/// The episodes `path` holds. A file that is missing, unreadable or garbled starts empty and says
-/// so, since the cost is one more filing of an outage that was already open, never a lost one.
-fn load_episodes(path: &Path) -> Episodes {
-    let why = match Episodes::load(path) {
-        Ok(Some(episodes)) => return episodes,
-        Ok(None) => format!("there is no episodes file at {} yet", path.display()),
-        Err(error) => format!("the episodes file is unusable ({error})"),
-    };
-    eprintln!(
-        "host-state: {why}, so this run remembers no outage; one that was already filed may file once more"
-    );
-    Episodes::default()
+impl Memory {
+    /// The outages to scan with. A file that differs from the one this process last read or
+    /// wrote is another live run's save (a `backfill` beside the daemon), so it replaces what
+    /// this process remembers. Any other file, including a stale one this process failed to
+    /// replace, leaves the memory alone. On the first scan a file that is missing, unreadable or
+    /// garbled starts empty and says so, since the cost is one more filing of an outage that was
+    /// already open, never a lost one.
+    fn refresh(&mut self, path: &Path) -> &mut Episodes {
+        let why = match std::fs::read_to_string(path) {
+            Ok(text) if self.file.as_ref() == Some(&text) => None,
+            Ok(text) => {
+                let parsed = Episodes::parse(&text, path);
+                self.file = Some(text);
+                match parsed {
+                    Ok(episodes) => {
+                        self.episodes = Some(episodes);
+                        None
+                    }
+                    Err(error) => Some(format!("the episodes file is unusable ({error})")),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(format!(
+                "there is no episodes file at {} yet",
+                path.display()
+            )),
+            Err(e) => Some(format!(
+                "the episodes file is unusable (reading {}: {e})",
+                path.display()
+            )),
+        };
+        self.episodes.get_or_insert_with(|| {
+            eprintln!(
+                "host-state: {}, so this run remembers no outage; one that was already filed may file once more",
+                why.unwrap_or_default()
+            );
+            Episodes::default()
+        })
+    }
 }
 
 impl HostReports {
@@ -54,30 +82,27 @@ impl HostReports {
         }
     }
 
-    /// One scan at `now`, as `scan_findings` with this process's previous scan and outages. The
-    /// first scan reads the episodes file, and a live scan writes it back. A failed write still
-    /// returns every finding.
+    /// One scan at `now`, as `scan_findings` with this process's previous scan and outages, or
+    /// nothing when `dir` is none. Each scan first takes up another live run's save of the
+    /// episodes file, and a live scan writes it back. A failed write still returns every finding.
     pub fn scan(&self, hosts: &Hosts, now: OffsetDateTime) -> Vec<(String, Value)> {
         let mut memory = self
             .memory
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let memory = &mut *memory;
         let previous = memory.previous.replace(now);
         let Some(dir) = &self.dir else {
-            eprintln!("host-state: HOST_STATE_REPORTS is not set, skipping");
             return vec![];
         };
-        let episodes = memory
-            .episodes
-            .get_or_insert_with(|| load_episodes(&self.episodes));
+        let episodes = memory.refresh(&self.episodes);
         let found = scan_findings(hosts, dir, now, previous, episodes);
-        if self.live
-            && let Err(error) = episodes.save(&self.episodes)
-        {
-            eprintln!(
-                "host-state: cannot save the episodes ({error}); after a restart an open outage may file once more"
-            );
+        if self.live {
+            match episodes.save(&self.episodes) {
+                Ok(text) => memory.file = Some(text),
+                Err(error) => eprintln!(
+                    "host-state: cannot save the episodes ({error}); after a restart an open outage may file once more"
+                ),
+            }
         }
         found
     }
@@ -283,6 +308,10 @@ impl Event for HostFinding {
 #[scan]
 pub async fn scan(scanner: &Scanner) -> Result<Vec<Scanned<HostFinding>>, StepError> {
     let reports = scanner.get::<HostReports>()?;
+    if reports.dir.is_none() {
+        eprintln!("host-state: HOST_STATE_REPORTS is not set, skipping");
+        return Ok(vec![]);
+    }
     let hosts = scanner.get::<Hosts>()?;
     Ok(reports
         .scan(&hosts, OffsetDateTime::now_utc())

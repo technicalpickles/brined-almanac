@@ -399,7 +399,7 @@ type episodeSpan struct{ start, lastSeen time.Time }
 // Episodes holds the outages recent scans saw, so that a finding back within RecoveryHold keeps
 // its first since, and with it its key, plus when each host's reports turned current. A host's
 // stale outage outlives the hold until a scan sees its reports current, so a long gap between
-// scans (the Mac asleep) does not split it. Save and LoadEpisodes carry it across a restart.
+// scans (the Mac asleep) does not split it. Save and ParseEpisodes carry it across a restart.
 type Episodes struct {
 	spans   map[string]episodeSpan
 	current map[string]time.Time
@@ -416,15 +416,8 @@ type savedSpan struct {
 	LastSeen time.Time `json:"last_seen"`
 }
 
-// LoadEpisodes reads what Save wrote, or nil when there is no file yet.
-func LoadEpisodes(path string) (*Episodes, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", path, err)
-	}
+// ParseEpisodes parses what Save wrote to path.
+func ParseEpisodes(path string, data []byte) (*Episodes, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var saved savedEpisodes
@@ -450,8 +443,9 @@ func LoadEpisodes(path string) (*Episodes, error) {
 	return e, nil
 }
 
-// Save writes beside the file and renames over it, so a crash leaves the old state or the new.
-func (e *Episodes) Save(path string) error {
+// Save writes beside the file and renames over it, so a crash leaves the old state or the new, and
+// returns what it wrote.
+func (e *Episodes) Save(path string) ([]byte, error) {
 	saved := savedEpisodes{Outages: map[string]savedSpan{}, Current: map[string]time.Time{}}
 	for id, span := range e.spans {
 		saved.Outages[id] = savedSpan{Start: span.start.UTC(), LastSeen: span.lastSeen.UTC()}
@@ -461,16 +455,16 @@ func (e *Episodes) Save(path string) error {
 	}
 	data, err := json.Marshal(saved)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	next := strings.TrimSuffix(path, filepath.Ext(path)) + ".next"
 	if err := os.WriteFile(next, data, 0o644); err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
+		return nil, fmt.Errorf("writing %s: %w", path, err)
 	}
 	if err := os.Rename(next, path); err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
+		return nil, fmt.Errorf("writing %s: %w", path, err)
 	}
-	return nil
+	return data, nil
 }
 
 // ContinueOutages rewrites each finding's since to the start of the outage it continues. An
