@@ -16,7 +16,9 @@ LOG=$TMP/calls.log
 # running), PENDING the pending count, PROD_ID the image id brined-almanac:prod points at, IMAGES
 # the "tag id" lines `docker images` prints, PULLER_IDS the same for brined-almanac-puller (unset:
 # every puller tag has PROD_ID, so the pairs match), and UP_FAIL, SYNC_CHECK_FAIL, TAG_FAIL (a substring of
-# the failing `docker tag` call) and MISSING_IMAGE make a call fail. `compose config` reads
+# the failing `docker tag` call), MISSING_IMAGE and BUILD_EXIT (the status `docker build` exits with)
+# make a call fail. LOGS is what `compose logs` prints, LOGS_FAIL fails it and LOGS_HANG stops it
+# answering; AV_ASKS makes av ask a question on stderr and read the answer from stdin. `compose config` reads
 # prod.env naively, last line wins; scripts/deploy-compose.test.sh checks compose's own dialect.
 cat >"$TMP/bin/docker" <<STUB
 #!/usr/bin/env bash
@@ -42,6 +44,11 @@ case "\$*" in
   *" ps -q --status running db") [ -z "\${DB_ID:-}" ] || echo "\$DB_ID" ;;
   *" exec -T db psql "*) echo "\${PENDING:-0}" ;;
   *" exec -T almanac brined-almanac sync-check") [ -z "\${SYNC_CHECK_FAIL:-}" ] || exit 1 ;;
+  *" logs --no-color --timestamps")
+    [ -z "\${LOGS_HANG:-}" ] || exec sleep 30
+    [ -z "\${LOGS:-}" ] || printf '%s\n' "\$LOGS"
+    [ -z "\${LOGS_FAIL:-}" ] || exit 1 ;;
+  "build "*) exit "\${BUILD_EXIT:-0}" ;;
   *" up -d --wait"*) [ -z "\${UP_FAIL:-}" ] || exit 1 ;;
   "image inspect --format {{.Id}} brined-almanac:prod") [ -n "\${PROD_ID:-}" ] || exit 1; echo "\$PROD_ID" ;;
   "image inspect --format {{.Id}} brined-almanac-puller:"*)
@@ -86,6 +93,11 @@ STUB
 cat >"$TMP/bin/av" <<STUB
 #!/usr/bin/env bash
 printf 'av %s\n' "\$*" >>"$LOG"
+if [ -n "\${AV_ASKS:-}" ]; then
+  printf 'av: approve? ' >&2
+  read -r answer
+  printf 'av answered %s\n' "\$answer" >>"$LOG"
+fi
 name=\${2#+}
 shift 3
 export "\$name=stub-token"
@@ -116,6 +128,10 @@ STATE_DIR=$TMP/state
 export BRINED_ALMANAC_STATE=$STATE_DIR
 export BRINED_ALMANAC_OP_TOKEN=stub-token
 export PATH="$TMP/bin:$PATH"
+# deploy logs under HOME, so the real one is never touched.
+export HOME=$TMP/home
+mkdir -p "$HOME"
+unset BRINED_ALMANAC_DEPLOY_LOG
 
 # state [mode-line]: a state dir whose prod.env carries the given lines (default: live).
 state() {
@@ -340,13 +356,113 @@ cwd=$REPO/scripts
 run_deploy --rollback abc1234
 check "from scripts/: rollback works" "0" "$rc"
 
-# Throwaway runs. HOME moves so the checks against prod's state dir have one to look at.
+# The deploy log: kept by default, mode 0600, both streams, and each stream still where it was.
+export PROD_ID=sha256:old IMAGES=$'prod sha256:old\nabc1234 sha256:old'
+LOG_DIR=$HOME/.local/state/brined-almanac/deploy
+mode_of() { [ -n "$(find "$1" -prune -perm 600)" ] && echo 600 || echo not-600; }
+# fresh: a new state dir and no earlier deploy logs.
+fresh() {
+  state
+  rm -rf "$HOME/.local/state"
+}
+deploy_log() { cat "$LOG_DIR"/*.log; }
+
+fresh
+export LOGS='daemon line one'
+run_deploy
+logfile=$(echo "$LOG_DIR"/*.log)
+check "deploy log: written by default, 0600, and named on stdout" "0 600 1" \
+  "$rc $(mode_of "$logfile") $(grep -c "deploy: logging to $logfile" "$TMP/out" || true)"
+check "deploy log: has what deploy said on stdout and on stderr" "1 1" \
+  "$(deploy_log | grep -c "healthy, so brined-almanac:prod" || true) $(deploy_log | grep -c "warning, deploying from branch\|no picklelab report was fetched" || true)"
+check "deploy log: stderr is still stderr, not stdout" "1 0" \
+  "$(grep -c 'no picklelab report was fetched' "$TMP/err" || true) $(grep -c 'no picklelab report was fetched' "$TMP/out" || true)"
+order=$(sed -nE 's/^deploy: waiting on (docker build of brined-almanac:|docker build of brined-almanac-puller|op to fetch|op and docker compose up|\/healthz|sync-check).*/\1/p' "$TMP/out" | tr '\n' ' ')
+check "waiting: says what each blocking step waits on, in order" \
+  "op to fetch docker build of brined-almanac: docker build of brined-almanac-puller op and docker compose up /healthz sync-check " "$order"
+
+# The containers' logs are saved before up can replace them.
+saved=$(echo "$STATE_DIR"/logs/*-before-"$SHA".log)
+check "daemon logs: saved under the state dir, 0600, and kept out of the deploy log" "600 daemon line one 0" \
+  "$(mode_of "$saved") $(cat "$saved") $(deploy_log | grep -c 'daemon line one' || true)"
+check "daemon logs: read before up replaces containers" "logs up " \
+  "$(sed -n -e 's/^docker compose.* logs --no-color.*/logs/p' -e 's/^docker compose.* up -d --wait.*/up/p' "$LOG" | tr '\n' ' ')"
+
+fresh
+run_deploy --rollback abc1234
+check "daemon logs: a rollback saves them too" "0 1" "$rc $(find "$STATE_DIR/logs" -name '*-before-abc1234.log' | wc -l | tr -d ' ')"
+
+fresh
+run_deploy --db-only
+check "daemon logs: --db-only saves them before it starts db" "0 1" "$rc $(find "$STATE_DIR/logs" -name '*.log' | wc -l | tr -d ' ')"
+
+fresh
+unset LOGS
+run_deploy
+check "daemon logs: nothing running leaves no empty file" "0 0" "$rc $(find "$STATE_DIR/logs" -type f | wc -l | tr -d ' ')"
+
+# Saving them never fails or blocks a deploy.
+fresh
+export LOGS_FAIL=1
+run_deploy
+check "daemon logs: compose logs fails: deploy goes on and says so" "0 1" "$rc $(grep -c 'docker compose logs failed' "$TMP/err" || true)"
+unset LOGS_FAIL
+
+fresh
+export LOGS_HANG=1 BRINED_ALMANAC_LOGS_TIMEOUT=1
+started=$SECONDS
+run_deploy
+check "daemon logs: compose logs hangs: deploy gives up on it and goes on" "0 1 yes" \
+  "$rc $(grep -c 'took over 1s' "$TMP/err" || true) $( ((SECONDS - started < 20)) && echo yes || echo no)"
+unset LOGS_HANG BRINED_ALMANAC_LOGS_TIMEOUT
+
+fresh
+: >"$STATE_DIR/logs"
+run_deploy
+check "daemon logs: an unwritable dir warns and deploys" "0 1" "$rc $(grep -c "containers' logs are not kept" "$TMP/err" || true)"
+
+# The exit status is the deploy's, not tee's.
+fresh
+export BUILD_EXIT=7
+run_deploy
+check "exit status: a failing step's status comes through the log pipe" "7 0" "$rc $(called '^docker compose.* up -d')"
+unset BUILD_EXIT
+
+fresh
+export HEALTHZ_FAIL=1
+run_deploy
+check "exit status: a failed deploy exits 1, and its log says why" "1 1" "$rc $(deploy_log | grep -c '/healthz failed' || true)"
+unset HEALTHZ_FAIL
+
+# A prompt that reads stdin is still answerable through the tee.
+fresh
+export AV_ASKS=1
+OP_WAS=$BRINED_ALMANAC_OP_TOKEN
+unset BRINED_ALMANAC_OP_TOKEN
+run_deploy <<<'yes'
+check "prompts: av reads its answer from stdin, and the question shows and is logged" "0 1 1 1" \
+  "$rc $(called '^av answered yes$') $(grep -c 'av: approve?' "$TMP/err" || true) $(deploy_log | grep -c 'av: approve?' || true)"
+check "waiting: names the av approval before asking" "1" "$(grep -c 'waiting on av to hand over' "$TMP/out" || true)"
+export BRINED_ALMANAC_OP_TOKEN=$OP_WAS
+unset AV_ASKS
+
+# No log is no reason to stop.
+fresh
+mkdir -p "$HOME/.local/state"
+: >"$HOME/.local/state/brined-almanac"
+run_deploy
+check "deploy log: unwritable: warns once and deploys" "0 1 1" \
+  "$rc $(grep -c 'so this run keeps no log' "$TMP/err" || true) $(grep -c 'healthy, so brined-almanac:prod' "$TMP/out" || true)"
+rm -rf "$HOME/.local/state"
+unset PROD_ID IMAGES
+
+# Throwaway runs. HOME already points at a temp dir, so the checks against prod's state dir have one
+# to look at.
 cwd=$REPO
 : >"$REPO/compose.throwaway.yaml"
 git -C "$REPO" add -A
 git -C "$REPO" commit -q -m throwaway
 SHA=$(git -C "$REPO" rev-parse --short HEAD)
-export HOME=$TMP/home
 PROD_STATE=$HOME/.local/share/brined-almanac
 mkdir -p "$PROD_STATE/transcripts"
 unset BRINED_ALMANAC_OP_TOKEN
@@ -426,6 +542,11 @@ refused "--rollback with prod's state dir" "is prod's state dir" "BRINED_ALMANAC
 rm "$STATE_DIR/tiers.toml"
 ln -s "$PROD_STATE/tiers.toml" "$STATE_DIR/tiers.toml"
 refused "a symlink in the state dir" "tiers.toml is a symlink" --
+rm "$STATE_DIR/tiers.toml"
+rm -rf "$STATE_DIR/logs"
+ln -s "$PROD_STATE" "$STATE_DIR/logs"
+refused "a symlinked logs dir" "logs is a symlink" --
+rm "$STATE_DIR/logs"
 
 state
 throwaway --

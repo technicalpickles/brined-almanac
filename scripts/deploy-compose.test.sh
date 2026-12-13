@@ -6,6 +6,9 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# Set but empty: deploy keeps no log, so these runs leave nothing in the real ~/.local/state.
+export BRINED_ALMANAC_DEPLOY_LOG=
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 printf 'ALMANAC_MODE=live\n' >"$tmp/prod.env"

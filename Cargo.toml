@@ -24,7 +24,9 @@ time = { version = "0.3", features = ["parsing", "formatting", "macros"] }
 taskchampion = { version = "3.1.0", default-features = false, features = ["storage-sqlite", "server-sync", "server-local", "bundled", "tls-webpki-roots"] }
 tokio = { version = "1", features = ["rt", "sync"] }
 toml = "0.8"
+tracing = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }
 tempfile = "3"
+tracing-subscriber = "0.3"
