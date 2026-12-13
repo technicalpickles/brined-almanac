@@ -846,3 +846,35 @@ fn a_finding_from_before_resolve_has_no_outage_so_it_is_malformed() {
     let err = HostFinding::from_json(&payload).unwrap_err();
     assert_eq!(err.pointer, "/outage");
 }
+
+#[test]
+fn a_report_file_missing_across_a_restart_files_once() {
+    let tracked = replay(300, missing(60, 240), &[150]);
+    assert_eq!(
+        (tracked.filed(), tracked.open()),
+        (1, 1),
+        "filed {:?}",
+        tracked.tasks
+    );
+}
+
+#[test]
+fn a_report_file_missing_across_a_long_scan_gap_files_once() {
+    let dir = dir_with(&[]);
+    let mut episodes = Episodes::default();
+    let first = NOW - Duration::minutes(90);
+    let mut ids = BTreeSet::new();
+    for (id, _) in scan_findings(
+        &hosts(),
+        dir.path(),
+        first,
+        Some(first - Duration::minutes(15)),
+        &mut episodes,
+    ) {
+        ids.insert(id);
+    }
+    for (id, _) in scan_findings(&hosts(), dir.path(), NOW, Some(first), &mut episodes) {
+        ids.insert(id);
+    }
+    assert_eq!(ids.len(), 1, "{ids:?}");
+}

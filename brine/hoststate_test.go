@@ -497,3 +497,40 @@ func TestAReportFileMissingTwiceInADayFilesTwice(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestAReportFileMissingAcrossARestartFilesOnce(t *testing.T) {
+	start := time.Date(2026, 11, 11, 8, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	filed := map[string]bool{}
+	episodes := &hoststate.Episodes{}
+	for m := 67; m < 240; m += 15 {
+		if m == 157 {
+			episodes = &hoststate.Episodes{} // almanac restarts
+		}
+		at := start.Add(time.Duration(m) * time.Minute)
+		previous := at.Add(-15 * time.Minute)
+		for _, found := range brine.ScanFindings(hosts(t), dir, at, &previous, episodes) {
+			filed[found.DeliveryID] = true
+		}
+	}
+	if len(filed) != 1 {
+		t.Fatal(filed)
+	}
+}
+
+func TestAReportFileMissingAcrossALongScanGapFilesOnce(t *testing.T) {
+	dir := t.TempDir()
+	filed := map[string]bool{}
+	episodes := &hoststate.Episodes{}
+	first := time.Date(2026, 11, 11, 8, 0, 0, 0, time.UTC)
+	before := first.Add(-15 * time.Minute)
+	for _, found := range brine.ScanFindings(hosts(t), dir, first, &before, episodes) {
+		filed[found.DeliveryID] = true
+	}
+	for _, found := range brine.ScanFindings(hosts(t), dir, first.Add(90*time.Minute), &first, episodes) {
+		filed[found.DeliveryID] = true
+	}
+	if len(filed) != 1 {
+		t.Fatal(filed)
+	}
+}
