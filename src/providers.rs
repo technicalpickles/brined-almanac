@@ -14,10 +14,11 @@ use crate::bugsink::{Bugsink, BugsinkClient, Cursor, Dsn};
 use crate::cutover;
 use crate::host_state::Hosts;
 use crate::routing::{AnyTracker, ProjectTargets, Router};
+use crate::skift_nodes::Nodes;
 use crate::taskwarrior::{Taskwarrior, TaskwarriorConfig};
 use crate::tiers::Tiers;
 use crate::transcript::Transcripts;
-use crate::workflows::bugsink_issues::{BugsinkReader, Reading};
+use crate::workflows::bugsink_issues::{BugsinkReader, Destination, Reading};
 use crate::workflows::host_state::HostReports;
 use crate::workflows::security_alerts::AlertsClient;
 
@@ -448,13 +449,32 @@ pub fn bugsink_client_from(
     ))))
 }
 
+/// Where bugsink-issues files, from `BUGSINK_ISSUES_DESTINATION`: `github` when unset, or `skift`.
+/// Skift needs `SKIFT_ADDRESS`, so a lost address fails here at startup and never falls back to
+/// filing GitHub issues. An empty value is unset, as in `choose`.
+pub fn bugsink_destination_from(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Destination, String> {
+    let lookup = |key: &str| lookup(key).filter(|value| !value.is_empty());
+    let destination = match lookup("BUGSINK_ISSUES_DESTINATION") {
+        Some(text) => text.parse()?,
+        None => Destination::default(),
+    };
+    if destination == Destination::Skift && lookup("SKIFT_ADDRESS").is_none() {
+        return Err("BUGSINK_ISSUES_DESTINATION is skift but SKIFT_ADDRESS is not set".to_string());
+    }
+    Ok(destination)
+}
+
 /// The reader for `BUGSINK_API_TOKEN` and `BUGSINK_DSN`, or none when either is unset. An empty
 /// value is unset, as in `choose`. `GITHUB_TOKEN` adds the GitHub side, which closed almanac
-/// issues are read from. The `Err` never carries a value.
+/// issues are read from, and a skift destination adds the skift nodes beside it. The `Err` never
+/// carries a value.
 pub fn bugsink_reader_from(
     lookup: impl Fn(&str) -> Option<String>,
     live: bool,
 ) -> Result<BugsinkReader, String> {
+    let destination = bugsink_destination_from(&lookup)?;
     let lookup = |key: &str| lookup(key).filter(|value| !value.is_empty());
     let (Some(raw), Some(token)) = (lookup("BUGSINK_DSN"), lookup("BUGSINK_API_TOKEN")) else {
         return Ok(BugsinkReader(None));
@@ -464,6 +484,14 @@ pub fn bugsink_reader_from(
         bugsink: cutover::Bugsink::new(&dsn, token),
         github: lookup("GITHUB_TOKEN").map(cutover::Github::new),
         live,
+        destination,
+        skift: match destination {
+            Destination::Github => None,
+            Destination::Skift => {
+                let address = lookup("SKIFT_ADDRESS").expect("checked by the destination");
+                Some(Nodes::new(&address)?)
+            }
+        },
     })))
 }
 

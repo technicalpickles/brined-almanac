@@ -1,10 +1,12 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use brined_almanac::providers::bugsink_reader_from;
 use brined_almanac::providers::{
     Choice, IssuesSide, TasksSide, alerts_client_from, choose, tiers_from,
 };
 use brined_almanac::tiers::Tier;
+use brined_almanac::workflows::bugsink_issues::{BugsinkReader, Destination};
 use taskchampion::{ServerConfig, Uuid};
 
 const CLIENT_ID: &str = "6f1d2c3b-4a5e-4f60-8172-839a4b5c6d7e";
@@ -296,5 +298,67 @@ fn a_skift_address_without_a_scheme_or_absolute_path_is_an_error() {
             with(&[("DATABASE_URL", "postgres://db"), ("SKIFT_ADDRESS", good)]).is_ok(),
             "{good}"
         );
+    }
+}
+
+fn reader(pairs: &[(&'static str, &'static str)]) -> Result<BugsinkReader, String> {
+    let map: HashMap<&str, &str> = pairs.iter().copied().collect();
+    bugsink_reader_from(|k| map.get(k).map(|v| v.to_string()), true)
+}
+
+const BUGSINK: [(&str, &str); 2] = [
+    ("BUGSINK_DSN", "http://0123abcd@bugsink.example/7"),
+    ("BUGSINK_API_TOKEN", "t"),
+];
+
+#[test]
+fn bugsink_issues_files_to_github_unless_told_otherwise() {
+    let mut env = BUGSINK.to_vec();
+    env.push(("SKIFT_ADDRESS", "http://skift.example.test"));
+    for setting in [None, Some(""), Some("github")] {
+        let mut env = env.clone();
+        if let Some(value) = setting {
+            env.push(("BUGSINK_ISSUES_DESTINATION", value));
+        }
+        let reading = reader(&env).unwrap().0.unwrap();
+        assert_eq!(reading.destination, Destination::Github);
+        assert!(reading.skift.is_none(), "the default reads no skift");
+    }
+}
+
+#[test]
+fn the_skift_destination_reads_nodes() {
+    let mut env = BUGSINK.to_vec();
+    env.push(("SKIFT_ADDRESS", "http://skift.example.test"));
+    env.push(("BUGSINK_ISSUES_DESTINATION", "skift"));
+    let reading = reader(&env).unwrap().0.unwrap();
+    assert_eq!(reading.destination, Destination::Skift);
+    assert!(reading.skift.is_some());
+}
+
+#[test]
+fn the_skift_destination_without_an_address_fails_even_with_no_bugsink() {
+    for env in [
+        vec![("BUGSINK_ISSUES_DESTINATION", "skift")],
+        vec![
+            ("BUGSINK_ISSUES_DESTINATION", "skift"),
+            ("SKIFT_ADDRESS", ""),
+        ],
+        [&BUGSINK[..], &[("BUGSINK_ISSUES_DESTINATION", "skift")]].concat(),
+    ] {
+        assert_eq!(
+            reader(&env).err().unwrap(),
+            "BUGSINK_ISSUES_DESTINATION is skift but SKIFT_ADDRESS is not set"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_destination_is_an_error() {
+    for bad in ["Skift", "taskwarrior", "both"] {
+        let err = reader(&[("BUGSINK_ISSUES_DESTINATION", bad)])
+            .err()
+            .unwrap();
+        assert_eq!(err, "BUGSINK_ISSUES_DESTINATION is not github or skift");
     }
 }

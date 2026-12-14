@@ -84,3 +84,16 @@ pub fn owner_of(service: &Slug) -> Slug {
     };
     repo.parse().expect("owner is a slug")
 }
+
+/// The `task:<project>` target for a service, in the skift project that holds that repository's
+/// work. The project names are the repositories' own, the way the taskwarrior import named them.
+pub fn task_target_of(service: &Slug) -> Slug {
+    let project = if service.to_string() == "brineworks" {
+        "brineworks"
+    } else {
+        "pickleclaw"
+    };
+    format!("task:{project}")
+        .parse()
+        .expect("task target is a slug")
+}

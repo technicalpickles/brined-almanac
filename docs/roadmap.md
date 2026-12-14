@@ -59,6 +59,8 @@ Almanac files work, and workers claim it, both through one backlog ([ADR 0003](a
 - farmhand claims from skift's ready set with a lease, and its hold lines, `.awaiting-<repo>` markers and `checks/almanac-awaiting` go away
 - The farmhand skill reads nodes instead of `gh issue list` and `task export`
 - Decided 2026-12-08: bugsink-issues files skift nodes too, and resolve-on-close watches node completion ([workflows.md](workflows.md) "bugsink-issues" has the switch order)
+  - Built, off by default: `BUGSINK_ISSUES_DESTINATION=skift` files nodes and makes resolve-on-close read nodes and GitHub issues together (brined-almanac#76)
+  - Still to do, in order: farmhand reads nodes (brined-almanac#74), set the destination to `skift` in prod.env, close the old GitHub issues with a link to their node
 - Decided 2026-12-08: the skift tracker lands in Rust only, which stays in service, and the Go port records it as a gap ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md))
 
 **Done when** a scan files to skift, a rerun files nothing new, a worker tick claims a ready node and releases it with its result written on the node, and no workflow or worker reads taskwarrior.

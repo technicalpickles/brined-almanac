@@ -20,6 +20,9 @@ const JOIN: &str = " ⋄ ";
 /// the second.
 pub const REPOS: [&str; 2] = ["technicalpickles/brineworks", "technicalpickles/pickleclaw"];
 
+/// The skift projects `classes::task_target_of` files into, one per repository in `REPOS`.
+pub const PROJECTS: [&str; 2] = ["brineworks", "pickleclaw"];
+
 /// The grouping key Bugsink computes for the fingerprint `bugsink::event` sends.
 pub fn grouping_key(service: &str, tool: &str, class: &str) -> String {
     [service, tool, class].join(JOIN)
