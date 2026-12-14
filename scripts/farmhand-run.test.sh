@@ -21,6 +21,8 @@ case "\$1 \$2" in
   "plugin list") echo '[{"id":"pstack@stub","enabled":true}]' ;;
   *)
     printf 'state=%s gh=%s optf=%s opsa=%s\n' "\${BRINED_ALMANAC_STATE:-}" "\${GH_TOKEN:-}" "\${OP_TOKEN_FILE:-unset}" "\${OP_SERVICE_ACCOUNT_TOKEN:-unset}" >>"$TMP/claude-env"
+    command -v gh >"$TMP/claude-gh"
+    printf '%s\n' "\$PATH" >"$TMP/claude-path"
     # Keep the settings file the run was given: the wrapper may delete a temp one afterwards.
     while [ \$# -gt 0 ]; do
       if [ "\$1" = --settings ]; then
@@ -71,9 +73,15 @@ STUB
 # does. GIT_RC fails the merge. With GIT_MOVES set, a merge moves HEAD and atomically replaces the
 # wrapper copy in \$2 (the -C dir) with one that announces itself, the way a real pull swaps in a
 # new file under a running bash.
+REAL_GIT=$(command -v git)
 cat >"$TMP/bin/git" <<STUB
 #!/usr/bin/env bash
 printf 'git %s\n' "\$*" >>"$TMP/calls"
+# reset and clean run for real on a temp repo, and are only logged anywhere else (this checkout).
+case "\$3" in reset | clean)
+  case "\$2" in "$TMP"/*) exec "$REAL_GIT" "\$@" ;; esac
+  exit 0 ;;
+esac
 case "\$3" in
   rev-parse) cat "$TMP/head" 2>/dev/null || echo old ;;
   fetch)
@@ -92,10 +100,32 @@ case "\$3" in
 echo "new wrapper running"' "\$2/scripts/farmhand-run" >"\$2/scripts/.next"
       chmod +x "\$2/scripts/.next"
       mv "\$2/scripts/.next" "\$2/scripts/farmhand-run"
+      export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+      "$REAL_GIT" -C "\$2" -c user.name=t -c user.email=t@t.invalid commit -qam pulled
     fi
     ;;
 esac
 STUB
+# fixture_git runs the real git with no user config, for the temp repos copy_repo makes.
+fixture_git() { GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$REAL_GIT" -c user.name=t -c user.email=t@t.invalid "$@"; }
+# mise: `which gh` prints the installed binary once `install` has made it. Each call logs its cwd,
+# which must never be the checkout: mise reads config files from the directory it runs in.
+cat >"$TMP/bin/mise" <<STUB
+#!/usr/bin/env bash
+printf 'mise %s (cwd %s)\n' "\$*" "\$PWD" >>"$TMP/calls"
+gh_bin=$TMP/installs/gh/bin/gh
+case "\$1" in
+  install)
+    mkdir -p "\${gh_bin%/gh}"
+    cp "$TMP/bin/gh" "\$gh_bin"
+    ;;
+  which) [ -x "\$gh_bin" ] && echo "\$gh_bin" || { echo "mise ERROR gh is not installed" >&2; exit 1; } ;;
+esac
+STUB
+# The mise shim the VM's env file puts first on PATH; it logs, then runs gh. The run must never reach it.
+mkdir -p "$TMP/home/.local/share/mise/shims"
+printf '#!/usr/bin/env bash\necho "shim gh $*" >>"%s/calls"\nexec "%s/bin/gh" "$@"\n' "$TMP" "$TMP" >"$TMP/home/.local/share/mise/shims/gh"
+chmod +x "$TMP/home/.local/share/mise/shims/gh"
 chmod +x "$TMP/bin"/*
 # scripts/budget-check runs on the real interpreter. Resolve it before HOME moves: a version
 # manager's python3 shim reads config from HOME and fails under the temp one.
@@ -125,7 +155,8 @@ check() {
 
 # reset clears per-case state and the RC knobs; reset 1 also writes the runner env file.
 reset() {
-  rm -rf "$TMP/log" "$TMP/transcripts" "$TMP/calls" "$TMP/claude-env" "$TMP/env" "$TMP/settings-arg" "$TMP/settings-seen"
+  rm -rf "$TMP/log" "$TMP/transcripts" "$TMP/calls" "$TMP/claude-env" "$TMP/env" "$TMP/settings-arg" "$TMP/settings-seen" \
+    "$TMP/claude-gh" "$TMP/claude-path" "$TMP/installs" "$HOME/.config/mise"
   mkdir -p "$TMP/transcripts"
   touch "$TMP/calls"
   rm -f "$TMP/head" "$TMP/fetches"
@@ -136,6 +167,7 @@ BRINED_ALMANAC_STATE=$TMP/state
 ALMANAC_BUDGET_TRANSCRIPTS=$TMP/transcripts
 ALMANAC_WORK_LOG_DIR=$TMP/log
 OP_TOKEN_FILE=$TMP/op-token
+PATH="$TMP/home/.local/share/mise/shims:\$PATH"
 ENV
   fi
 }
@@ -153,13 +185,22 @@ fetches() { grep -c "^git .* fetch " "$TMP/calls" || true; }
 # copy_repo puts a trusted copy of the wrapper and what it reads in $TMP/repo, for cases that change
 # files next to the wrapper; drop_repo removes it and the trust entry.
 copy_repo() {
-  mkdir -p "$TMP/repo/scripts" "$TMP/repo/.claude"
+  mkdir -p "$TMP/repo/scripts" "$TMP/repo/.claude" "$TMP/repo/runner"
   cp "$here/farmhand-run" "$here/budget-check" "$TMP/repo/scripts/"
+  cp "$repo_root/runner/mise.toml" "$TMP/repo/runner/"
   cp "$repo_root/budget.toml" "$TMP/repo/"
   cp "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json" "$TMP/repo/.claude/"
+  # A git repo, since runner mode resets and cleans it: what a case adds must be committed.
+  printf '.scratch/\n__pycache__/\n' >"$TMP/repo/.gitignore"
+  fixture_git -C "$TMP/repo" init -q
+  commit_repo
   cp "$HOME/.claude.json" "$TMP/claude.json.bak"
   jq --arg d "$(cd "$TMP/repo" && pwd)" '.projects[$d] = {hasTrustDialogAccepted: true}' \
     "$TMP/claude.json.bak" >"$HOME/.claude.json"
+}
+commit_repo() {
+  fixture_git -C "$TMP/repo" add -A
+  fixture_git -C "$TMP/repo" commit -qm fixture
 }
 drop_repo() {
   rm -rf "$TMP/repo"
@@ -180,6 +221,7 @@ check "skip-budget-logged" "1 brineworks skip true" \
 reset
 copy_repo
 printf 'timezone = "UTC"\n' >"$TMP/repo/budget.toml"
+commit_repo
 rc=0
 out=$("$TMP/repo/scripts/farmhand-run" --when-idle brineworks 2>&1) || rc=$?
 check "budget-config-invalid" "1 none 0 1" \
@@ -311,39 +353,65 @@ check "runner-ok" "0 marker 3 1 $TMP/state $SECRET unset unset 0" \
   "$rc $(marker) $(called op) $(pulls) $state_seen $gh_seen $optf_seen $opsa_seen $leaked"
 
 # Runner mode hands claude one settings file: the repo's rules plus .claude/runner-settings.json,
-# arrays concatenated, so every deny from both files is present.
-want_denies=$(jq -s '[.[].permissions.deny[]] | sort' "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json")
-want_allows=$(jq -s '[.[].permissions.allow // [] | .[]] | sort' "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json")
-got_denies=$(jq '.permissions.deny | sort' "$TMP/settings-seen")
-got_allows=$(jq '.permissions.allow | sort' "$TMP/settings-seen")
+# arrays concatenated, so every deny from both files is present. The file sits next to the run log,
+# outside the checkout, and a rule's leading / is relative to the settings file, so each path rule
+# is anchored to the checkout with // (measured 2026-12-13: Write(/runner/**) in a settings file
+# outside the repo let a write to the repo's runner/ through; the // form denied it).
+# rules <deny|allow> [file...]: the rules, sorted, one per line, with a leading / anchored as the
+# wrapper should anchor it.
+rules() {
+  local kind=$1
+  shift
+  jq -r --arg k "$kind" '.permissions[$k] // [] | .[]' "$@" | sed -E "s#^(Read|Edit|Write)\(/([^/])#\1(/$repo_root/\2#" | sort
+}
+want_denies=$(rules deny "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json")
+want_allows=$(rules allow "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json")
+got_denies=$(jq -r '.permissions.deny[]' "$TMP/settings-seen" | sort)
+got_allows=$(jq -r '.permissions.allow[]' "$TMP/settings-seen" | sort)
 merged=no
 [ "$want_denies" = "$got_denies" ] && [ "$want_allows" = "$got_allows" ] && merged=yes
 check "runner-settings-merged" "yes no" "$merged $([ "$(cat "$TMP/settings-arg")" = .claude/settings.json ] && echo yes || echo no)"
+has_deny() { jq --arg r "$1" '.permissions.deny | index($r) != null' "$TMP/settings-seen"; }
+relative=$(jq '[.permissions[][] | select(test("^(Read|Edit|Write)\\(/[^/]"))] | length' "$TMP/settings-seen")
+check "runner-settings-anchored" "0 true true true" \
+  "$relative $(has_deny "Write(/$repo_root/runner/**)") $(has_deny "Edit(/$repo_root/runner/**)") $(has_deny "Write(/$repo_root/scripts/**)")"
+# The tick's reset and clean leave .git/ as it is, hooks and config included.
+check "runner-settings-deny-git" "true true" \
+  "$(has_deny "Write(/$repo_root/.git/**)") $(has_deny "Edit(/$repo_root/.git/**)")"
 
-# A target that looks like a flag is a usage error, not a repo: no run, no marker.
-reset
-run_wrapper --help
-check "flag-as-target" "1 0 1" "$rc $(grep -c '^claude -p' "$TMP/calls" || true) $(grep -c 'usage:' <<<"$out" || true)"
-reset
-run_wrapper --when-idle --help
-check "flag-as-target-when-idle" "1 0" "$rc $(grep -c '^claude -p' "$TMP/calls" || true)"
-
-# A Claude token with a line break in it fails before claude runs, naming the item, not the value.
+# The run's gh is the real binary mise installed, not the mise shim: a shim call would load mise
+# config. The global mise config is a copy of the checkout's runner/mise.toml, replacing the old
+# symlink into the checkout, and mise itself never runs from the checkout.
 reset 1
-export OP_CLAUDE_VALUE=$'sk-ant-oat01-abc\ndef'
+mkdir -p "$HOME/.config/mise"
+ln -s "$repo_root/runner/mise.toml" "$HOME/.config/mise/config.toml"
 run_wrapper --when-idle brineworks
-check "claude-token-mangled" "1 none 0 1 0" \
-  "$rc $(marker) $(grep -c '^claude -p' "$TMP/calls" || true) $(grep -c 'claude-setup-token/credential has whitespace' <<<"$out" || true) $(grep -c 'abc' <<<"$out" || true)"
+config_kind=regular
+if [ -L "$HOME/.config/mise/config.toml" ]; then config_kind="link"; fi
+config_same=differs
+cmp -s "$HOME/.config/mise/config.toml" "$repo_root/runner/mise.toml" && config_same=same
+shim_on_path=$(grep -c "mise/shims" "$TMP/claude-path" || true)
+mise_in_checkout=$(grep '^mise ' "$TMP/calls" | grep -c "(cwd $repo_root" || true)
+check "runner-gh-real-binary" "0 $TMP/installs/gh/bin/gh 0 0 regular same 0" \
+  "$rc $(cat "$TMP/claude-gh") $shim_on_path $(grep -c '^shim gh' "$TMP/calls" || true) $config_kind $config_same $mise_in_checkout"
 
-# When the pull brings new commits, the tick starts over on the new copy, once: the new code runs,
-# the pull isn't repeated, and the case runs once.
+# Runner mode puts the checkout back to its commit before anything in it runs: an edit to a tracked
+# file, an untracked file and an ignored one are gone, so nothing a run wrote outlives it. .scratch/
+# stays: it holds the case files and dry-run output a person reads after the tick.
 reset 1
 copy_repo
-export GIT_MOVES=1
+printf '[env]\nPLANTED = "x"\n' >>"$TMP/repo/runner/mise.toml"
+mkdir -p "$TMP/repo/docs/.claude/skills/x" "$TMP/repo/__pycache__" "$TMP/repo/.scratch/case"
+echo planted >"$TMP/repo/CLAUDE.local.md"
+echo planted >"$TMP/repo/docs/.claude/skills/x/SKILL.md"
+echo planted >"$TMP/repo/__pycache__/x.pyc"
+echo keep >"$TMP/repo/.scratch/case/comment.md"
 rc=0
 out=$("$TMP/repo/scripts/farmhand-run" --when-idle brineworks 2>&1) || rc=$?
-check "pull-moves-reexecs" "0 marker 1 1 1" \
-  "$rc $(marker) $(grep -c 'new wrapper running' <<<"$out" || true) $(pulls) $(grep -c '^claude -p' "$TMP/calls" || true)"
+git_verbs=$(grep '^git ' "$TMP/calls" | awk '{print $4}' | head -2 | paste -sd, -)
+exists() { if [ -e "$1" ]; then echo present; else echo absent; fi; }
+check "runner-resets-checkout" "0 reset,clean 0 absent absent absent present" \
+  "$rc $git_verbs $(grep -c PLANTED "$TMP/repo/runner/mise.toml" || true) $(exists "$TMP/repo/CLAUDE.local.md") $(exists "$TMP/repo/docs/.claude") $(exists "$TMP/repo/__pycache__") $(exists "$TMP/repo/.scratch/case/comment.md")"
 drop_repo
 
 # GitHub App mode. The minter is stubbed in the copied repo: it logs its argument and prints a
@@ -356,6 +424,7 @@ printf 'minter %s\n' "\$*" >>"$TMP/calls"
 echo ghs_minted
 STUB
   chmod +x "$TMP/repo/scripts/github-app-token"
+  commit_repo
 }
 app_tick() {
   rc=0

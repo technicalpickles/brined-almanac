@@ -62,9 +62,15 @@ load_runner_credentials() {
   unset OP_SERVICE_ACCOUNT_TOKEN OP_TOKEN_FILE
 }
 
-# Runner mode only: never run against stale code. Bash has already parsed this file by the time
-# the pull lands, so when it brings new commits the tick starts over, once, on the new copy.
+# Runner mode only: never run against stale code, nor against anything an earlier run wrote. The
+# reset and clean come first, before anything from the checkout runs, and on every pass: the first
+# pass of a tick that pulls may be the old copy of this file, without them. .scratch/ survives: it
+# holds the case files and dry-run output a person reads after the tick, and nothing executes it.
+# Bash has already parsed this file by the time the pull lands, so when it brings new commits the
+# tick starts over, once, on the new copy.
 update_checkout() {
+  git -C "$repo_root" reset --hard --quiet || fail "could not reset the checkout at $repo_root"
+  git -C "$repo_root" clean -ffdxq -e /.scratch/ || fail "could not clean the checkout at $repo_root"
   [[ -z ${ALMANAC_WORK_RUN_UPDATED:-} ]] || return 0
   local before err
   before=$(git -C "$repo_root" rev-parse HEAD)
@@ -80,6 +86,24 @@ update_checkout() {
   [[ $(git -C "$repo_root" rev-parse HEAD) != "$before" ]] || return 0
   export ALMANAC_WORK_RUN_UPDATED=1
   exec "$repo_root/scripts/farmhand-run" "${args[@]}"
+}
+
+# Runner mode only, after update_checkout: gh is the binary mise installed, called directly. A mise
+# shim would load mise config on every call, and the checkout is writable by the run. The global
+# mise config is a copy of runner/mise.toml taken from the clean checkout, never a link into it, so
+# a Renovate bump still lands with the pull. mise runs from $HOME: it reads config files from the
+# directory it runs in.
+use_installed_gh() {
+  local config="$HOME/.config/mise/config.toml" gh_bin
+  if [[ -L $config ]] || ! cmp -s "$repo_root/runner/mise.toml" "$config"; then
+    mkdir -p "${config%/*}"
+    rm -f "$config"
+    cp "$repo_root/runner/mise.toml" "$config" || fail "could not copy runner/mise.toml to $config"
+  fi
+  gh_bin=$(cd "$HOME" && { mise which gh 2>/dev/null || { mise install --yes --quiet >&2 && mise which gh; }; }) \
+    || fail "mise has no gh for $config, even after mise install"
+  PATH="${gh_bin%/*}:$(tr ':' '\n' <<<"$PATH" | grep -v '/mise/shims/\{0,1\}$' | paste -sd: -)"
+  [[ $(command -v gh) == "$gh_bin" ]] || fail "gh on PATH is $(command -v gh), not mise's $gh_bin"
 }
 
 # The marker the Mac health check reads: epoch seconds of the last tick that ended cleanly, skips
@@ -112,8 +136,12 @@ preflight() {
 # Runner mode only: the repo's settings plus .claude/runner-settings.json, which denies the file
 # commands and reads that matter only where the run holds tokens. Arrays concatenate, so both
 # files' allows and denies apply. Kept next to the run log as a record of the rules it ran under.
+# That puts the file outside the checkout, where a rule's leading / would mean the log directory,
+# so every Read, Edit and Write rule with one is anchored to the checkout as //<checkout>/....
 runner_settings() {
-  jq -s '
+  jq -s --arg root "$repo_root" '
+    def anchor: if type == "string" and test("^(Read|Edit|Write)\\(/[^/]")
+      then sub("\\((?<p>/[^/])"; "(/\($root)\(.p)") else . end;
     def merge($a; $b):
       if ($a | type) == "object" and ($b | type) == "object" then
         reduce (($a + $b) | keys_unsorted[]) as $k ({};
@@ -121,7 +149,7 @@ runner_settings() {
                   elif ($a | has($k)) then $a[$k] else $b[$k] end)
       elif ($a | type) == "array" and ($b | type) == "array" then $a + $b
       else $b end;
-    merge(.[0]; .[1])
+    merge(.[0]; .[1]) | .permissions |= with_entries(.value |= if type == "array" then map(anchor) else . end)
   ' "$repo_root/.claude/settings.json" "$repo_root/.claude/runner-settings.json" >"$1" \
     || fail "could not merge .claude/runner-settings.json into .claude/settings.json"
   printf '%s' "$1"
@@ -196,6 +224,7 @@ log_dir="${ALMANAC_WORK_LOG_DIR:-$HOME/.local/state/brined-almanac/almanac-work}
 transcripts="${ALMANAC_BUDGET_TRANSCRIPTS:-$HOME/.claude/projects}"
 
 ((runner)) && update_checkout
+((runner)) && use_installed_gh
 ((runner)) && load_runner_credentials
 preflight
 if ((when_idle)); then
