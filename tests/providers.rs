@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use brined_almanac::providers::{
-    Choice, IssuesSide, TasksSide, alerts_client_from, choose, tiers_from,
+    Choice, IssuesSide, TasksSide, alerts_client_from, choose, startup_line, tiers_from,
 };
 use brined_almanac::tiers::Tier;
 use taskchampion::{ServerConfig, Uuid};
@@ -297,4 +297,73 @@ fn a_skift_address_without_a_scheme_or_absolute_path_is_an_error() {
             "{good}"
         );
     }
+}
+
+fn line(pairs: &[(&'static str, &'static str)], live: bool) -> String {
+    startup_line(&with(pairs).unwrap(), live)
+}
+
+#[test]
+fn the_startup_line_names_the_mode_and_both_sides() {
+    let pairs = [
+        ("DATABASE_URL", "postgres://x"),
+        ("GITHUB_TOKEN", "ghp_invented"),
+        ("SKIFT_ADDRESS", "https://skift.example.test:8443"),
+    ];
+    assert_eq!(
+        line(&pairs, true),
+        "mode=live issues=github tasks=skift(https://skift.example.test:8443)"
+    );
+    assert!(line(&pairs, false).starts_with("mode=dry-run "));
+    assert_eq!(line(&[], false), "mode=dry-run issues=log tasks=log");
+    let mut tc = taskchampion();
+    tc.push(("DATABASE_URL", "postgres://x"));
+    assert_eq!(line(&tc, true), "mode=live issues=log tasks=taskwarrior");
+}
+
+#[test]
+fn the_startup_line_reports_the_effective_result_when_the_store_is_required() {
+    let said = line(&[("GITHUB_TOKEN", "ghp_invented")], true);
+    assert!(said.starts_with("mode=live "), "{said}");
+    assert!(said.contains("DATABASE_URL"), "{said}");
+    assert!(!said.contains("issues=github"), "{said}");
+}
+
+#[test]
+fn the_startup_line_never_carries_a_secret_or_a_credential() {
+    let said = line(
+        &[
+            ("DATABASE_URL", "postgres://dbuser:dbpass@db.example.test/x"),
+            ("GITHUB_TOKEN", "ghp_invented"),
+            (
+                "SKIFT_ADDRESS",
+                "https://user:hunter2@skift.example.test/api?token=abc#f",
+            ),
+        ],
+        true,
+    );
+    assert_eq!(
+        said,
+        "mode=live issues=github tasks=skift(https://skift.example.test)"
+    );
+    let said = line(&tc_with_secret(), true);
+    assert!(
+        !said.contains("s3cret") && !said.contains(CLIENT_ID),
+        "{said}"
+    );
+    assert!(!said.contains("sync.example"), "{said}");
+    let socket = line(
+        &[
+            ("DATABASE_URL", "postgres://x"),
+            ("SKIFT_ADDRESS", "/run/skift/skift.sock"),
+        ],
+        true,
+    );
+    assert_eq!(socket, "mode=live issues=log tasks=skift(unix socket)");
+}
+
+fn tc_with_secret() -> Vec<(&'static str, &'static str)> {
+    let mut tc = taskchampion();
+    tc.push(("DATABASE_URL", "postgres://x"));
+    tc
 }
