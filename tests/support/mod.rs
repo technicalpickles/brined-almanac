@@ -363,7 +363,7 @@ fn py_str(text: &str) -> String {
 }
 
 fn add_seconds(iso: &str, seconds: u64) -> String {
-    if iso.len() < 19 || !iso.is_ascii() {
+    if seconds == 0 || iso.len() < 19 || !iso.is_ascii() {
         return iso.to_string();
     }
     let n = |range: std::ops::Range<usize>| -> i64 { iso[range].parse().expect("ISO timestamp") };

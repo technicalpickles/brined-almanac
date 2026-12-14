@@ -501,12 +501,49 @@ fn live(mode: Option<String>, mut args: impl Iterator<Item = String>) -> bool {
     mode.as_deref() == Some("live") && !args.any(|arg| arg == "--dry-run")
 }
 
+/// One line saying what the daemon is connected to: the effective mode and both tracker sides.
+/// A skift address is cut to scheme and host, since it may carry credentials, and nothing else
+/// from the environment is printed.
+pub fn startup_line(choice: &Choice, live: bool) -> String {
+    let mode = if live { "live" } else { "dry-run" };
+    let (issues, tasks) = match choice {
+        Choice::StoreRequired => {
+            return format!(
+                "mode={mode} issues=unavailable tasks=unavailable (DATABASE_URL is not set, so no finding can be filed)"
+            );
+        }
+        Choice::Route { issues, tasks } => (issues, tasks),
+    };
+    let issues = match issues {
+        IssuesSide::Github { .. } => "github",
+        IssuesSide::Log => "log",
+    };
+    let tasks = match tasks {
+        TasksSide::Skift { address } => format!("skift({})", skift_host(address)),
+        TasksSide::Taskwarrior(_) => "taskwarrior".to_string(),
+        TasksSide::Log => "log".to_string(),
+    };
+    format!("mode={mode} issues={issues} tasks={tasks}")
+}
+
+/// `scheme://host[:port]` of an address, without userinfo, path, query or fragment.
+fn skift_host(address: &str) -> String {
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return "unix socket".to_string();
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    format!("{scheme}://{host}")
+}
+
 pub fn all(_config: &Config) -> Providers {
     let dir = env::var("BRENT_TRANSCRIPTS").unwrap_or_else(|_| "transcripts".to_string());
     let choice = choose(|key| env::var(key).ok()).unwrap_or_else(|err| panic!("{err}"));
     let tiers = tiers_from(|key| env::var(key).ok()).unwrap_or_else(|err| panic!("{err}"));
     let hosts = Hosts::load().unwrap_or_else(|err| panic!("{err}"));
     let live = live(env::var("ALMANAC_MODE").ok(), env::args());
+    // stderr, so the verbs whose stdout is parsed (`synth`, `check`) are untouched.
+    eprintln!("brined-almanac: {}", startup_line(&choice, live));
     let bugsink =
         bugsink_client_from(|key| env::var(key).ok(), live).unwrap_or_else(|err| panic!("{err}"));
     let reader =

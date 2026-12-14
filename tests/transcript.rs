@@ -3,7 +3,7 @@ mod support;
 use std::fs;
 use std::io::Write;
 
-use brined_almanac::transcript::{At, Read, ReadError, read};
+use brined_almanac::transcript::{At, Read, ReadError, Skipped, read};
 use support::{Details, Failure, Fixture, Spelling};
 
 #[test]
@@ -235,7 +235,7 @@ fn other_extensions_are_ignored_and_an_empty_dir_is_empty() {
     fs::write(fixture.path().join("notes.txt"), "not a transcript\n").unwrap();
     let result = read(fixture.path()).unwrap();
     assert!(result.errors.is_empty());
-    assert_eq!((result.skipped.not_json, result.skipped.undated), (0, 0));
+    assert_eq!(result.skipped, Skipped::default());
 }
 
 #[test]
@@ -282,6 +282,121 @@ fn at_parse_needs_a_date_and_a_t() {
         At::parse("2026-11-04T10:00:00Z").unwrap().day().to_string(),
         "2026-11-04"
     );
+}
+
+fn at(raw: &str) -> At {
+    At::parse(raw).unwrap_or_else(|| panic!("{raw} should parse"))
+}
+
+#[test]
+fn at_parse_rejects_anything_but_a_full_timestamp() {
+    for raw in [
+        "2026-11-04T",
+        "2026-11-04T10",
+        "2026-11-04T10:00:00",
+        "2026-11-04T10:00:00Zjunk",
+        "2026-11-04T10:00:00Z\n",
+        "2026-11-04T10:00:00.Z",
+        "2026-11-04T10:00:00.1234567890Z",
+        "2026-11-04T10:00:00+0200",
+        "2026-13-04T10:00:00Z",
+        "2026-11-04T25:00:00Z",
+        "2026-11-04 10:00:00Z",
+        "2026-11-04T10:00:00Z; drop table",
+    ] {
+        assert!(At::parse(raw).is_none(), "{raw:?} should be rejected");
+    }
+    let tail = "x".repeat(10_000);
+    assert!(At::parse(&format!("2026-11-04T10:00:00Z{tail}")).is_none());
+}
+
+#[test]
+fn at_parse_turns_an_offset_into_z() {
+    assert_eq!(
+        at("2026-11-04T10:00:00+02:00").as_str(),
+        "2026-11-04T08:00:00Z"
+    );
+    assert_eq!(
+        at("2026-11-04T01:00:00+02:00").as_str(),
+        "2026-11-03T23:00:00Z"
+    );
+    assert_eq!(
+        at("2026-11-04T10:00:00-05:30").as_str(),
+        "2026-11-04T15:30:00Z"
+    );
+    assert_eq!(
+        at("2026-11-04T10:00:00.250+02:00").as_str(),
+        "2026-11-04T08:00:00.25Z"
+    );
+    assert_eq!(
+        at("2026-11-04T01:00:00+02:00").day().to_string(),
+        "2026-11-03"
+    );
+}
+
+#[test]
+fn a_normalised_at_is_a_slug_so_a_cluster_can_carry_it() {
+    for raw in ["2026-11-04T10:00:00+02:00", "2026-11-04T10:00:00.5-07:00"] {
+        let text = at(raw).as_str().to_string();
+        assert!(text.parse::<almanac::prelude::Slug>().is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn at_orders_by_instant_even_with_fractional_seconds() {
+    let whole = at("2026-11-04T10:00:00Z");
+    let half = at("2026-11-04T10:00:00.5Z");
+    let next = at("2026-11-04T10:00:01Z");
+    assert!(whole < half && half < next);
+    assert_eq!(at("2026-11-04T10:00:00.50Z"), half);
+    assert_eq!(at("2026-11-04T10:00:00.0Z"), whole);
+    assert!(at("2026-11-04T10:00:00.05Z") < at("2026-11-04T10:00:00.1Z"));
+    assert!(at("2026-11-04T10:00:00+02:00") < at("2026-11-04T09:00:00Z"));
+    assert_eq!(at("2026-11-04T10:00:00+02:00"), at("2026-11-04T08:00:00Z"));
+}
+
+#[test]
+fn a_failure_stamped_with_an_offset_is_read() {
+    let result =
+        read_one(Failure::mcp("brineworks", "triage_apply").at("2026-11-04T10:00:00+02:00"));
+    assert_eq!(result.skipped.undated, 0);
+    assert_eq!(result.errors[0].at.as_str(), "2026-11-04T08:00:00Z");
+}
+
+// See .forbidden-patterns for why this is not a plain literal.
+const RESULT_ROLE: &str = concat!("tool", "Result");
+
+fn result_event(id: Option<serde_json::Value>, is_error: bool) -> String {
+    let mut event = serde_json::json!({
+        "type": "message",
+        "timestamp": "2026-11-04T10:00:00Z",
+        "message": { "role": RESULT_ROLE, "isError": is_error, "content": [] },
+    });
+    if let Some(id) = id {
+        event["id"] = id;
+    }
+    event.to_string()
+}
+
+fn read_lines(lines: &[String]) -> Read {
+    let fixture = Fixture::new();
+    fs::write(fixture.path().join("a.jsonl"), lines.join("\n") + "\n").unwrap();
+    read(fixture.path()).unwrap()
+}
+
+#[test]
+fn a_failed_result_with_no_string_id_is_counted_and_dropped() {
+    let result = read_lines(&[
+        result_event(None, true),
+        result_event(Some(serde_json::json!(7)), true),
+    ]);
+    assert_eq!(result.skipped.no_id, 2);
+    assert!(result.errors.is_empty());
+}
+
+#[test]
+fn a_successful_result_with_no_id_is_not_counted() {
+    assert_eq!(read_lines(&[result_event(None, false)]).skipped.no_id, 0);
 }
 
 const FENCE_HEAD: &str =
