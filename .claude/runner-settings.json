@@ -20,6 +20,8 @@
       "Bash(cd *)",
       "Edit(/runner/**)",
       "Write(/runner/**)",
+      "Edit(/.git/**)",
+      "Write(/.git/**)",
       "Read(~/.config/almanac-runner/**)",
       "Read(//proc/**)"
     ]
