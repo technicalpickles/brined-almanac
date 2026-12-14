@@ -13,9 +13,13 @@ one of two fixed strings chosen by the map's decision word. Every other piece of
 checked against a strict pattern or ignored, and anything printed has non-printable and non-ASCII
 characters replaced with '?'.
 
-Only a comment by AUTHORS counts. A farmhand run and Josh both post as that account, so it is
-the account's own comments that hold the real blocks; a block from anyone else is ignored and
-named in a note.
+Only two authors count: Josh's account (user.login technicalpickles, type User, association
+OWNER) and the farmhand GitHub App's bot (type Bot, login exactly `technicalpickles-almanac[bot]`,
+and performed_via_github_app.slug equal to the slug when GitHub reports it). Since 2026-12-07
+farmhand posts with an installation token, so its blocks come from the bot. The script reads
+comments through the REST API, which keeps the `[bot]` suffix and the user type; `gh issue view
+--json comments` can drop the suffix, which would let a human account named after the slug pass.
+A block from anyone else is ignored and named in a note.
 
 Refused (exit 2): a repo or issue outside the shape above, an issue without the `almanac` label,
 a map entry for an issue without it, a decision outside `completed | not-planned | hold until
@@ -33,7 +37,8 @@ import sys
 
 OWNER = "technicalpickles"
 REPOS = ("brineworks", "pickleclaw")
-AUTHORS = (OWNER,)
+APP_SLUG = "technicalpickles-almanac"
+BOT_LOGIN = f"{APP_SLUG}[bot]"
 MAX_ENTRIES = 25
 
 FENCE = re.compile(r"^```ya?ml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
@@ -65,7 +70,7 @@ def gh(*args: str) -> str:
 
 
 def view(repo: str, number: int) -> dict:
-    out = gh("issue", "view", str(number), "-R", f"{OWNER}/{repo}", "--json", "number,state,labels,comments")
+    out = gh("issue", "view", str(number), "-R", f"{OWNER}/{repo}", "--json", "number,state,labels")
     try:
         data = json.loads(out)
     except ValueError:
@@ -73,6 +78,36 @@ def view(repo: str, number: int) -> dict:
     if not isinstance(data, dict) or data.get("number") != number:
         raise Refusal(f"gh did not return issue #{number}")
     return data
+
+
+def comments(repo: str, number: int) -> list:
+    """Every comment on the issue, from the REST API (all pages), with user.type and login intact."""
+    out = gh("api", "--paginate", f"repos/{OWNER}/{repo}/issues/{number}/comments")
+    dec, i, found = json.JSONDecoder(), 0, []
+    try:
+        while True:
+            while i < len(out) and out[i].isspace():
+                i += 1
+            if i >= len(out):
+                break
+            page, i = dec.raw_decode(out, i)
+            if not isinstance(page, list):
+                raise ValueError
+            found.extend(page)
+    except ValueError:
+        raise Refusal(f"gh returned something that is not a comment list for #{number}")
+    return found
+
+
+def trusted(c: dict) -> bool:
+    user = c.get("user") if isinstance(c.get("user"), dict) else {}
+    login, kind = user.get("login"), user.get("type")
+    if login == OWNER:
+        return kind == "User" and c.get("author_association") == "OWNER"
+    if login == BOT_LOGIN and kind == "Bot":
+        app = c.get("performed_via_github_app")
+        return app is None or (isinstance(app, dict) and app.get("slug") == APP_SLUG)
+    return False
 
 
 def require_open_almanac(data: dict, number: int) -> bool:
@@ -128,17 +163,17 @@ def close_map(block: str) -> dict[int, str]:
 
 def latest_decision(comments: list, notes: list[str]) -> dict[int, str]:
     """The merged close maps of the newest trusted comment that holds an almanac-case block."""
-    by_time = sorted((c for c in comments if isinstance(c, dict)), key=lambda c: str(c.get("createdAt")))
+    by_time = sorted((c for c in comments if isinstance(c, dict)), key=lambda c: str(c.get("created_at")))
     for c in reversed(by_time):
         body = c.get("body") if isinstance(c.get("body"), str) else ""
         blocks = [m[1] for m in FENCE.finditer(body) if FIRST_LINE.match(m[1].split("\n", 1)[0])]
         if not blocks:
             continue
-        author = c.get("author") if isinstance(c.get("author"), dict) else {}
-        if author.get("login") not in AUTHORS or c.get("authorAssociation") != "OWNER":
+        if not trusted(c):
+            user = c.get("user") if isinstance(c.get("user"), dict) else {}
             notes.append(
-                f"ignored an almanac-case block by {clean(author.get('login'), 40)} "
-                f"({clean(c.get('authorAssociation'), 20)}), who is not {'/'.join(AUTHORS)}"
+                f"ignored an almanac-case block by {clean(user.get('login'), 60)} "
+                f"({clean(user.get('type'), 20)}), who is neither {OWNER} nor {BOT_LOGIN}"
             )
             continue
         merged: dict[int, str] = {}
@@ -155,7 +190,7 @@ def plan(repo: str, issue: int) -> tuple[list[list[str]], list[str]]:
     notes: list[str] = []
     data = view(repo, issue)
     require_open_almanac(data, issue)
-    entries = latest_decision(data.get("comments") or [], notes)
+    entries = latest_decision(comments(repo, issue), notes)
     if issue not in entries:
         raise Refusal(f"the latest almanac-case block does not decide #{issue}; give the issue that carries the proof")
     if entries[issue] == "hold":

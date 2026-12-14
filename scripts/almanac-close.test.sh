@@ -10,7 +10,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 script=$here/almanac-close
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-mkdir -p "$TMP/bin" "$TMP/issues"
+mkdir -p "$TMP/bin" "$TMP/issues" "$TMP/comments"
 export PATH="$TMP/bin:$PATH"
 
 cat >"$TMP/bin/gh" <<STUB
@@ -19,6 +19,10 @@ printf '%s\n' "\$(IFS=\$'\t'; echo "\$*")" >>"$TMP/calls"
 if [[ \$1 == issue && \$2 == view ]]; then
   f="$TMP/issues/\$3.json"
   [[ -f \$f ]] || { echo "no such issue" >&2; exit 1; }
+  cat "\$f"
+elif [[ \$1 == api && \$2 == --paginate && \$3 =~ ^repos/technicalpickles/[a-z]+/issues/([0-9]+)/comments\$ ]]; then
+  f="$TMP/comments/\${BASH_REMATCH[1]}.json"
+  [[ -f \$f ]] || { echo "no comments" >&2; exit 1; }
   cat "\$f"
 elif [[ \$1 == issue && \$2 == close ]]; then
   [[ ! -e "$TMP/close-fails" ]] || { echo "boom" >&2; exit 1; }
@@ -36,20 +40,28 @@ bad() {
   fail=1
 }
 
-# issue <n> <state> <label|-> [<author> <assoc> <body>]...: writes the fake issue, newest comment last.
+# issue <n> <state> <label|-> [<login> <assoc> <body>]...: writes the fake issue and its REST comments,
+# oldest first. A login ending in [bot] is type Bot, any other is User, unless FORCE_TYPE is set;
+# PVA, if set, is the performed_via_github_app slug. PAGE=<k> splits the comments into pages of k.
 issue() {
-  local n=$1 state=$2 label=$3 comments='[]' i=0 stamp
+  local n=$1 state=$2 label=$3 comments='[]' i=0 stamp kind
   shift 3
   while [[ $# -ge 3 ]]; do
     i=$((i + 1))
     stamp=$(printf '2026-12-%02dT00:00:00Z' "$i")
-    comments=$(jq -c --arg a "$1" --arg s "$2" --arg b "$3" --arg t "$stamp" \
-      '. + [{author: {login: $a}, authorAssociation: $s, createdAt: $t, body: $b}]' <<<"$comments")
+    kind=User
+    [[ $1 != *'[bot]' ]] || kind=Bot
+    kind=${FORCE_TYPE:-$kind}
+    comments=$(jq -c --arg a "$1" --arg k "$kind" --arg s "$2" --arg b "$3" --arg t "$stamp" --arg pva "${PVA:-}" \
+      '. + [{user: {login: $a, type: $k}, author_association: $s, created_at: $t, body: $b,
+             performed_via_github_app: (if $pva == "" then null else {slug: $pva} end)}]' <<<"$comments")
     shift 3
   done
-  jq -nc --argjson n "$n" --arg state "$state" --arg label "$label" --argjson c "$comments" \
-    '{number: $n, state: $state, labels: (if $label == "-" then [] else [{name: $label}] end), comments: $c}' \
+  jq -nc --argjson n "$n" --arg state "$state" --arg label "$label" \
+    '{number: $n, state: $state, labels: (if $label == "-" then [] else [{name: $label}] end)}' \
     >"$TMP/issues/$n.json"
+  jq -c --argjson k "${PAGE:-1000}" '[range(0; length; $k) as $s | .[$s:$s+$k]] | .[]' <<<"$comments" >"$TMP/comments/$n.json"
+  [[ -s $TMP/comments/$n.json ]] || echo '[]' >"$TMP/comments/$n.json"
 }
 
 # block <close-lines...>: a proof comment ending in an almanac-case block.
@@ -60,7 +72,7 @@ block() {
 }
 
 reset() {
-  rm -f "$TMP/calls" "$TMP/close-fails" "$TMP"/issues/*
+  rm -f "$TMP/calls" "$TMP/close-fails" "$TMP"/issues/* "$TMP"/comments/*
   : >"$TMP/calls"
 }
 
@@ -86,6 +98,7 @@ expect_refusal() {
 }
 
 OWNER_A=technicalpickles
+BOT=technicalpickles-almanac
 
 # Happy path: completed, not planned, one held.
 reset
@@ -144,7 +157,80 @@ run $'y\n' brineworks 82
 expect_closes "ignores a newer block by another author" "$(printf 'issue\tclose\t82\t-R\ttechnicalpickles/brineworks\t--reason\tnot planned')"
 [[ $out == *"ignored an almanac-case block by mallory"* ]] && ok "says it ignored that block" || bad "no note: $out"
 
+# The farmhand App's bot is trusted, and the newest trusted block wins across both authors.
+reset
+issue 82 OPEN almanac "${BOT}[bot]" NONE "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_closes "accepts a block by the App's bot" "$(printf 'issue\tclose\t82\t-R\ttechnicalpickles/brineworks\t--reason\tcompleted')"
+reset
+PVA=$BOT issue 82 OPEN almanac "${BOT}[bot]" NONE "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_closes "accepts the bot when performed_via_github_app names the slug" "$(printf 'issue\tclose\t82\t-R\ttechnicalpickles/brineworks\t--reason\tcompleted')"
+reset
+issue 82 OPEN almanac \
+  "$OWNER_A" OWNER "$(block '  82: not-planned')" \
+  "${BOT}[bot]" NONE "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_closes "the bot's newer block beats Josh's older one" "$(printf 'issue\tclose\t82\t-R\ttechnicalpickles/brineworks\t--reason\tcompleted')"
+reset
+issue 82 OPEN almanac \
+  "${BOT}[bot]" NONE "$(block '  82: completed')" \
+  "$OWNER_A" OWNER "$(block '  82: not-planned')"
+run $'y\n' brineworks 82
+expect_closes "Josh's newer block beats the bot's older one" "$(printf 'issue\tclose\t82\t-R\ttechnicalpickles/brineworks\t--reason\tnot planned')"
+reset
+PAGE=2 issue 82 OPEN almanac \
+  "${BOT}[bot]" NONE "$(block '  82: not-planned')" \
+  mallory NONE 'noise one' mallory NONE 'noise two' mallory NONE 'noise three' \
+  "${BOT}[bot]" NONE "$(block '  82: completed')"
+[[ $(wc -l <"$TMP/comments/82.json") -gt 1 ]] || bad "fixture did not split into pages"
+run $'y\n' brineworks 82
+expect_closes "reads every page of comments, newest block last" "$(printf 'issue\tclose\t82\t-R\ttechnicalpickles/brineworks\t--reason\tcompleted')"
+reset
+PAGE=2 issue 82 OPEN almanac \
+  "$OWNER_A" OWNER "$(block '  82: completed')" \
+  mallory NONE 'noise one' mallory NONE 'noise two' mallory NONE 'noise three'
+run $'y\n' brineworks 82
+expect_closes "finds a trusted block on the first page of several" "$(printf 'issue\tclose\t82\t-R\ttechnicalpickles/brineworks\t--reason\tcompleted')"
+
 # Refusals.
+reset
+issue 82 OPEN almanac "$BOT" NONE "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_refusal "a human account named like the bot, without [bot]"
+reset
+issue 82 OPEN almanac "$BOT" OWNER "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_refusal "a human account named like the bot, claiming OWNER"
+reset
+FORCE_TYPE=User issue 82 OPEN almanac "${BOT}[bot]" NONE "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_refusal "the bot's login with user type User"
+reset
+FORCE_TYPE=Bot issue 82 OPEN almanac "$BOT" NONE "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_refusal "the slug without the [bot] suffix, even typed Bot"
+reset
+issue 82 OPEN almanac other-app[bot] NONE "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_refusal "a different bot"
+reset
+issue 82 OPEN almanac "${BOT}-evil[bot]" NONE "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_refusal "a bot whose name extends the slug"
+reset
+PVA=other-app issue 82 OPEN almanac "${BOT}[bot]" NONE "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_refusal "the bot's login with another app's slug in performed_via_github_app"
+reset
+FORCE_TYPE=Bot issue 82 OPEN almanac "$OWNER_A" OWNER "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_refusal "Josh's login typed Bot"
+reset
+issue 82 OPEN almanac "$OWNER_A" OWNER "$(block '  82: not-planned')" mallory NONE "$(block '  82: completed')"
+run $'y\n' brineworks 82
+expect_closes "a stranger's newest block does not hide the older trusted one" \
+  "$(printf 'issue\tclose\t82\t-R\ttechnicalpickles/brineworks\t--reason\tnot planned')"
 reset
 issue 82 OPEN almanac mallory NONE "$(block '  82: completed')"
 run $'y\n' brineworks 82

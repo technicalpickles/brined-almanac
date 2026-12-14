@@ -284,9 +284,10 @@ doesn't page.
 
 ## When almanac-awaiting warns
 
-A worker run ends with a comment on the report, posted with the runner's token. That's Josh's
-token, so GitHub doesn't notify him, and a worked report can sit open waiting on his decision with
-nothing pointing at it. `almanac-awaiting` is what points at it.
+A worker run ends with a comment on the report, posted with the runner's token. Before the App
+(2026-12-07) that was Josh's PAT, so GitHub didn't notify him; the bot's comments do notify him, but
+a worked report can still sit open waiting on his decision with nothing pointing at it.
+`almanac-awaiting` is what points at it.
 
 Every `--when-idle` tick lists the repo's open almanac reports, budget skips included, and writes
 `.awaiting-<repo>` in the log directory: the worked ones (at least one comment), each with its
@@ -324,12 +325,13 @@ that stopped are `farmhand-age`'s job. A file that doesn't parse, or a `skift` c
 
 To clear it, decide each waiting report: close it, or hold it on a node. Close from the Mac with
 `scripts/almanac-close <repo> <issue>`, run against the issue that carries the worker's proof. It reads
-the `close:` map from the latest `# almanac-case` block (only comments by the `technicalpickles`
-account count, which is where the worker and Josh both post), refuses an issue without the `almanac`
+the `close:` map from the latest `# almanac-case` block (only comments by Josh's `technicalpickles`
+account or the App's `technicalpickles-almanac[bot]` count, matched on the REST comment's user type
+and exact login), refuses an issue without the `almanac`
 label, never closes a `hold until` entry, prints the exact `gh issue close` commands and asks before
 running them. Nothing in a comment is ever pasted or run. Commenting `close:` with
 `<n>: hold until <slug#N>` inside a fenced block whose first line is `# almanac-case` holds it
 the same way a worker does. A plain comment changes nothing, because any open report with a comment
-counts as worked, and the wrapper can't tell a worker's comment from Josh's (both post with his
-token). While the check stays WARNING the scan files no new task, so a report worked in the
+counts as worked, and the wrapper doesn't check who wrote a comment (the bot and Josh both
+count). While the check stays WARNING the scan files no new task, so a report worked in the
 meantime shows up in the line without filing anything until the check has been OK once.
