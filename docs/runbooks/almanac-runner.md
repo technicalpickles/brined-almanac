@@ -322,7 +322,12 @@ to now. Neither is a new alert, because the wrapper writes the file on every cle
 that stopped are `farmhand-age`'s job. A file that doesn't parse, or a `skift` call that fails
 (unreachable, not logged in), is UNKNOWN, never a quiet pass.
 
-To clear it, decide each waiting report: close it, or hold it on a node. Commenting `close:` with
+To clear it, decide each waiting report: close it, or hold it on a node. Close from the Mac with
+`scripts/almanac-close <repo> <issue>`, run against the issue that carries the worker's proof. It reads
+the `close:` map from the latest `# almanac-case` block (only comments by the `technicalpickles`
+account count, which is where the worker and Josh both post), refuses an issue without the `almanac`
+label, never closes a `hold until` entry, prints the exact `gh issue close` commands and asks before
+running them. Nothing in a comment is ever pasted or run. Commenting `close:` with
 `<n>: hold until <slug#N>` inside a fenced block whose first line is `# almanac-case` holds it
 the same way a worker does. A plain comment changes nothing, because any open report with a comment
 counts as worked, and the wrapper can't tell a worker's comment from Josh's (both post with his

@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Close the almanac reports a farmhand worker recommended closing, from the Mac.
+
+    scripts/almanac-close <repo> <issue>
+
+<repo> is brineworks or pickleclaw. <issue> is the report that carries the proof comment. The
+script reads the `close:` map from the latest `# almanac-case` block on that issue, checks it,
+prints the exact `gh issue close` commands, and runs them only after you answer y. Nothing in a
+comment is ever pasted, evaluated or used as shell.
+
+What reaches gh's argv: the repo (two names), issue numbers (digits), and the reason, which is
+one of two fixed strings chosen by the map's decision word. Every other piece of comment text is
+checked against a strict pattern or ignored, and anything printed has non-printable and non-ASCII
+characters replaced with '?'.
+
+Only a comment by AUTHORS counts. A farmhand run and Josh both post as that account, so it is
+the account's own comments that hold the real blocks; a block from anyone else is ignored and
+named in a note.
+
+Refused (exit 2): a repo or issue outside the shape above, an issue without the `almanac` label,
+a map entry for an issue without it, a decision outside `completed | not-planned | hold until
+<slug#N>`, a flow-style map, a map that decides one issue two ways, a given issue the map does
+not list or holds. A `hold until` entry is never closed. Declining the prompt exits 1.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import subprocess
+import sys
+
+OWNER = "technicalpickles"
+REPOS = ("brineworks", "pickleclaw")
+AUTHORS = (OWNER,)
+MAX_ENTRIES = 25
+
+FENCE = re.compile(r"^```ya?ml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)
+FIRST_LINE = re.compile(r"^#[ \t]*almanac-case[ \t]*$")
+ENTRY = re.compile(r"^[ \t]+([0-9]{1,7})[ \t]*:[ \t]*(.+)$")
+HOLD = re.compile(r"^hold until ([A-Za-z0-9][A-Za-z0-9._/#-]{0,80})$")
+REASONS = {"completed": "completed", "not-planned": "not planned", "not planned": "not planned"}
+
+
+class Refusal(Exception):
+    pass
+
+
+def clean(text: object, limit: int = 100) -> str:
+    """Printable ASCII only, so a comment can't move the cursor, recolor the terminal or hide text."""
+    s = str(text)
+    out = "".join(c if " " <= c <= "~" else "?" for c in s[:limit])
+    return out + ("..." if len(s) > limit else "")
+
+
+def gh(*args: str) -> str:
+    try:
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
+    except OSError as e:
+        raise Refusal(f"cannot run gh: {clean(e)}")
+    if r.returncode != 0:
+        raise Refusal(f"gh {args[0]} {args[1]} failed: {clean(r.stderr.strip(), 200)}")
+    return r.stdout
+
+
+def view(repo: str, number: int) -> dict:
+    out = gh("issue", "view", str(number), "-R", f"{OWNER}/{repo}", "--json", "number,state,labels,comments")
+    try:
+        data = json.loads(out)
+    except ValueError:
+        raise Refusal(f"gh returned something that is not JSON for #{number}")
+    if not isinstance(data, dict) or data.get("number") != number:
+        raise Refusal(f"gh did not return issue #{number}")
+    return data
+
+
+def require_open_almanac(data: dict, number: int) -> bool:
+    """True when open. A report without the almanac label is refused, not skipped."""
+    names = [l.get("name") for l in data.get("labels") or [] if isinstance(l, dict)]
+    if "almanac" not in names:
+        raise Refusal(f"#{number} does not carry the almanac label; this script only closes almanac reports")
+    return data.get("state") == "OPEN"
+
+
+def close_map(block: str) -> dict[int, str]:
+    """The block's close map as {issue: decision word or 'hold'}; anything else is a Refusal."""
+    lines = block.splitlines()
+    entries: dict[int, str] = {}
+    in_close = seen = False
+    for raw in lines[1:]:
+        line = re.sub(r"[ \t]+#.*$", "", raw).rstrip()
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            in_close = False
+            if line.startswith("close:"):
+                if seen:
+                    raise Refusal("a block has two close: keys")
+                seen = True
+                rest = re.sub(r"#.*$", "", line[len("close:"):]).strip()
+                if rest == "":
+                    in_close = True
+                elif rest != "{}":
+                    raise Refusal(f"close map must be a block map, one '<issue>: <decision>' per line: {clean(line)}")
+            continue
+        if not in_close:
+            continue
+        m = ENTRY.match(line)
+        if not m:
+            raise Refusal(f"close map entry must be '<issue number>: <decision>': {clean(line.strip())}")
+        number, decision = int(m[1]), m[2].strip()
+        if decision in REASONS:
+            value = REASONS[decision]
+        elif HOLD.match(decision):
+            value = "hold"
+        else:
+            raise Refusal(
+                f"close decision for #{number} must be completed, not-planned or hold until <slug#N>: {clean(decision)}"
+            )
+        if entries.get(number, value) != value:
+            raise Refusal(f"#{number} is decided two different ways")
+        entries[number] = value
+        if len(entries) > MAX_ENTRIES:
+            raise Refusal(f"close map lists more than {MAX_ENTRIES} issues")
+    return entries
+
+
+def latest_decision(comments: list, notes: list[str]) -> dict[int, str]:
+    """The merged close maps of the newest trusted comment that holds an almanac-case block."""
+    by_time = sorted((c for c in comments if isinstance(c, dict)), key=lambda c: str(c.get("createdAt")))
+    for c in reversed(by_time):
+        body = c.get("body") if isinstance(c.get("body"), str) else ""
+        blocks = [m[1] for m in FENCE.finditer(body) if FIRST_LINE.match(m[1].split("\n", 1)[0])]
+        if not blocks:
+            continue
+        author = c.get("author") if isinstance(c.get("author"), dict) else {}
+        if author.get("login") not in AUTHORS or c.get("authorAssociation") != "OWNER":
+            notes.append(
+                f"ignored an almanac-case block by {clean(author.get('login'), 40)} "
+                f"({clean(c.get('authorAssociation'), 20)}), who is not {'/'.join(AUTHORS)}"
+            )
+            continue
+        merged: dict[int, str] = {}
+        for b in blocks:
+            for n, v in close_map(b).items():
+                if merged.get(n, v) != v:
+                    raise Refusal(f"#{n} is decided two different ways in one comment")
+                merged[n] = v
+        return merged
+    raise Refusal("no almanac-case block by a trusted author on this issue")
+
+
+def plan(repo: str, issue: int) -> tuple[list[list[str]], list[str]]:
+    notes: list[str] = []
+    data = view(repo, issue)
+    require_open_almanac(data, issue)
+    entries = latest_decision(data.get("comments") or [], notes)
+    if issue not in entries:
+        raise Refusal(f"the latest almanac-case block does not decide #{issue}; give the issue that carries the proof")
+    if entries[issue] == "hold":
+        raise Refusal(f"#{issue} is held, so it is not closed")
+    commands: list[list[str]] = []
+    for n in sorted(entries):
+        if entries[n] == "hold":
+            notes.append(f"#{n} is held, not closing it")
+            continue
+        info = data if n == issue else view(repo, n)
+        if not require_open_almanac(info, n):
+            notes.append(f"#{n} is already closed, skipping it")
+            continue
+        commands.append(["gh", "issue", "close", str(n), "-R", f"{OWNER}/{repo}", "--reason", entries[n]])
+    if not commands:
+        raise Refusal("nothing to close: every issue in the map is held or already closed")
+    return commands, notes
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[0] not in REPOS or not re.fullmatch(r"[0-9]{1,7}", argv[1]):
+        print(f"usage: scripts/almanac-close <{'|'.join(REPOS)}> <issue number>", file=sys.stderr)
+        return 2
+    repo, issue = argv[0], int(argv[1])
+    try:
+        commands, notes = plan(repo, issue)
+    except Refusal as e:
+        print(f"almanac-close: {clean(e, 300)}", file=sys.stderr)
+        return 2
+    for n in notes:
+        print(f"note: {n}")
+    print("about to run:")
+    for c in commands:
+        print("  " + shlex.join(c))
+    try:
+        answer = input(f"close {len(commands)} issue(s)? [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        print("not closing anything")
+        return 1
+    for c in commands:
+        rc = subprocess.run(c, check=False).returncode
+        if rc != 0:
+            print(f"almanac-close: {shlex.join(c)} exited {rc}; stopping", file=sys.stderr)
+            return rc
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
