@@ -375,6 +375,9 @@ has_deny() { jq --arg r "$1" '.permissions.deny | index($r) != null' "$TMP/setti
 relative=$(jq '[.permissions[][] | select(test("^(Read|Edit|Write)\\(/[^/]"))] | length' "$TMP/settings-seen")
 check "runner-settings-anchored" "0 true true true" \
   "$relative $(has_deny "Write(/$repo_root/runner/**)") $(has_deny "Edit(/$repo_root/runner/**)") $(has_deny "Write(/$repo_root/scripts/**)")"
+# The tick's reset and clean leave .git/ as it is, hooks and config included.
+check "runner-settings-deny-git" "true true" \
+  "$(has_deny "Write(/$repo_root/.git/**)") $(has_deny "Edit(/$repo_root/.git/**)")"
 
 # The run's gh is the real binary mise installed, not the mise shim: a shim call would load mise
 # config. The global mise config is a copy of the checkout's runner/mise.toml, replacing the old
