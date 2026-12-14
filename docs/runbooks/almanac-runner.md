@@ -9,9 +9,9 @@ credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowe
 |---|---|---|
 | `almanac-runner` | OrbStack VM on the Mac, Ubuntu, isolated | Hosts the job. User `runner` lingers, so its timers run with nobody logged in. The VM sees no Mac files except three mounted directories (below). |
 | `farmhand-<repo>.timer` | systemd user units for `runner` | brineworks at minute 17 of even hours, pickleclaw at minute 17 of odd hours. Each starts `scripts/farmhand-run --when-idle <repo>`. |
-| `~runner/brined-almanac` | VM | A public HTTPS clone of `main`. Every tick fast-forwards it before running. |
+| `~runner/brined-almanac` | VM | A public HTTPS clone of `main`. Every tick resets it, deletes every untracked and ignored file but `.scratch/`, and fast-forwards it before anything in it runs, so nothing a run wrote outlives the run. |
 | `~runner/.config/almanac-runner/env` | VM | Written by the bootstrap. Points the wrapper at the Mac's transcripts, state and log directory through the OrbStack mount. |
-| `runner/mise.toml` | this repository; `~runner/.config/mise/config.toml` links to it | Pins `gh`, installed by mise rather than apt, whose `gh` lags GitHub's API. The tick's pull brings a bump, and the next `gh` call installs it. The env file sets `MISE_IGNORED_CONFIG_PATHS` so the checkout's dev `mise.toml` doesn't load. |
+| `runner/mise.toml` | this repository; each tick copies it to `~runner/.config/mise/config.toml` from the clean checkout | Pins `gh`, installed by mise rather than apt, whose `gh` lags GitHub's API. The tick's pull brings a bump, and the tick installs it. The run calls that `gh` binary directly, with the mise shims off its PATH, so nothing the run writes is read by mise. The global config is a copy, never a link, because a run can write the checkout. The env file sets `MISE_IGNORED_CONFIG_PATHS` so the checkout's dev `mise.toml` doesn't load in an interactive shell. |
 | `~runner/.config/almanac-runner/op-token` | VM, mode 600 | The 1Password service account token. Placed once, by hand. |
 | 1Password vault `almanac-runner` | 1Password | `github-app` (fields `client-id` and `private-key.pem`, see "GitHub App"), and `github-pat` and `claude-setup-token`, field `credential`. Nothing else. |
 | Run logs and `.last-ok-<repo>` | the Mac's farmhand log directory, written through the mount | Same place the LaunchAgents logged to. |
@@ -276,7 +276,7 @@ Look at the journal for that repo (above). The usual causes:
 | `claude CLI is not logged in`, or the summary line starts `error (` with `Not logged in` | The Claude token expired | Make a new one (one-time step 4) |
 | `claude-setup-token/credential has whitespace or stray characters` | The token picked up a line break when it was copied from a wrapped terminal | Edit the 1Password item and remove the whitespace |
 | `could not fetch ... from origin twice, a network or transport failure` | GitHub or the network was unreachable for both tries, 30 seconds apart. One of these is noise; the next tick tries again | Nothing, unless it repeats. Then check the VM's network: `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch'` |
-| `checkout at ... could not fast-forward` | The fetch worked but the VM's clone has diverged from `main`, most likely from a run editing tracked files | `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch -q && git reset --hard origin/main'` |
+| `checkout at ... could not fast-forward` | The fetch worked but the VM's clone has diverged from `main`. Each tick resets and cleans the checkout first (all but `.scratch/`), so a run's edits can't cause this; a local commit can | `orb -m almanac-runner -u runner sh -c 'cd ~/brined-almanac && git fetch -q && git reset --hard origin/main'` |
 | Nothing new in the journal | The VM is stopped, or the timers are disabled | `orb start almanac-runner`, then `scripts/runner-vm-bootstrap --verify` and `list-timers` |
 
 A Mac that slept pauses the VM too; the collector's wake grace covers that, so a short sleep

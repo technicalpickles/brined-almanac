@@ -18,6 +18,8 @@
       "Bash(rmdir *)",
       "Bash(truncate *)",
       "Bash(cd *)",
+      "Edit(/runner/**)",
+      "Write(/runner/**)",
       "Read(~/.config/almanac-runner/**)",
       "Read(//proc/**)"
     ]

@@ -181,14 +181,17 @@ if [ -f "$dir/env" ] && [ "$(cat "$dir/env")" = "$env_body" ]; then say "already
   say "wrote: env"
 fi
 
-# The checkout's runner/mise.toml is the runner's global mise config, so a Renovate bump lands with
-# the tick's own pull.
+# The runner's global mise config is a copy of the checkout's runner/mise.toml, never a link: a run
+# can write the checkout, and mise executes what a global config tells it to. scripts/farmhand-run
+# copies it again from the clean checkout on every tick, so a Renovate bump lands with the pull.
+mise_config=$HOME/.config/mise/config.toml
 mkdir -p "$HOME/.config/mise"
-if [ "$(readlink "$HOME/.config/mise/config.toml")" = "$checkout/runner/mise.toml" ]; then
+if [ ! -L "$mise_config" ] && cmp -s "$checkout/runner/mise.toml" "$mise_config"; then
   say "already: mise config"
 else
-  ln -sfn "$checkout/runner/mise.toml" "$HOME/.config/mise/config.toml"
-  say "linked: mise config"
+  rm -f "$mise_config"
+  cp "$checkout/runner/mise.toml" "$mise_config"
+  say "copied: mise config"
 fi
 mise install --yes --quiet
 say "mise: $(mise which gh)"
@@ -214,6 +217,15 @@ if [ "$(command -v gh)" = "$HOME/.local/share/mise/shims/gh" ] && [ -n "$want_gh
   line "gh from mise" ok
 else
   line "gh from mise" "FAIL $(command -v gh) is ${have_gh:-unknown}, want mise shim at ${want_gh:-unknown}"
+fi
+
+mise_config=$HOME/.config/mise/config.toml
+if [ -L "$mise_config" ]; then
+  line "mise config" "FAIL $mise_config is a link; a run could write what it points at"
+elif cmp -s "$HOME/brined-almanac/runner/mise.toml" "$mise_config"; then
+  line "mise config" ok
+else
+  line "mise config" "FAIL $mise_config differs from runner/mise.toml"
 fi
 
 if claude plugin list --json 2>/dev/null | jq -e --arg p "$plugin" 'any(.[]; (.id | startswith($p + "@")) and .enabled)' >/dev/null; then
