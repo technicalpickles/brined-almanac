@@ -20,7 +20,11 @@ Things to ask Ivy, because the record can't answer them. None of them blocks the
 
 ## Is comment-only enough for farmhand on untrusted input?
 
-Open as of 2026-12-08. farmhand reads Bugsink reports that quote transcript text, in a session with network and a GitHub token, which the [worker contract](workflows.md#the-worker-contract) says it shouldn't. It only comments, so the worst an injected instruction can do is shape a comment on a private repository or a read through `scripts/almanac-gh`, and the allowlist keeps it to reads of two repositories. Options: accept that until it pushes code; add a reading step with no network and no credentials that passes on only what it found; or stop it claiming `untrusted-input` nodes once skift labels them. Decide before it pushes code from one of these reports.
+Open as of 2026-12-13, with a recommendation waiting for my answer (brined-almanac#70). farmhand reads Bugsink reports that quote transcript text, in a session with network and a GitHub token, which the [worker contract](workflows.md#the-worker-contract) says it shouldn't. This entry used to say the worst an injected instruction could do was shape a comment or a read. That was wrong: a run could also write a file that later ran outside its rules, fixed in #102. An allowlist of commands narrows this kind of hole and doesn't close it.
+
+The options are to accept comment-only until it pushes code, to move the work into a step with no network and no credentials, or to stop it claiming `untrusted-input` nodes.
+
+Recommendation: the second. A [spike](spikes/2026-12-13-farmhand-no-network-case.md) worked one real report that way. A step with no model fetched everything first, every tool call ran in a container with no network and no credentials, and code checked the comment before a dry-run post. farmhand can stay a shell script that calls one small program. Until that ships, farmhand keeps to comments, as an exception that ends then, and pushes no code from a report. Refusing labelled nodes doesn't work, because every report farmhand gets quotes transcript text and older ones lack the label.
 
 ## Where would the budget rule live in mill?
 
