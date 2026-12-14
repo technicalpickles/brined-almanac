@@ -80,7 +80,7 @@ The poster trusts nothing the model wrote. The repository and issue number come 
 - **One file.** The run changed exactly `out/comment.md`. It is under 20 KB of plain text with no control, zero-width or direction-changing characters.
 - **No way to send data out.** No images, no HTML, and no links except to the report's own repository. GitHub fetches an image when someone views the comment, so an image address can carry private text out even when the sandbox has no network. No mentions, and no references to other repositories.
 - **No credential.** Nothing shaped like a key, and not the poster's own token.
-- **Nothing to paste.** These are the existing rules in `scripts/almanac-gh`, reused as they are: no shell blocks, no `gh` commands, and close commands generated only from the case block.
+- **Nothing to paste.** The spike reused the rules `scripts/almanac-gh` had that day: no shell blocks, no `gh` commands, and close commands generated only from the case block. [#104](https://github.com/technicalpickles/brined-almanac/pull/104) replaces those rules with `scripts/almanac-close`, so the real poster doesn't need them.
 - **A case block that matches the facts.** Every key is present, verdicts and layers come from the fixed lists, and the fingerprint equals the report's. Issues must be among the open reports that were fetched, and pull requests among the merged ones. A `fixed` verdict needs one.
 
 It does not check whether the comment is true. The second run's comment passed with a muddled failure count, and it missed that one of the failures had a different cause. An injected instruction could still produce a well-formed comment that is wrong. I read each comment and decide, and that stays necessary.
