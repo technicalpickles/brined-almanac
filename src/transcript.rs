@@ -11,6 +11,8 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 
 static SERVER_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"'serverName': '([^']+)'").expect("serverName regex"));
@@ -76,19 +78,71 @@ fn surface_of(name: &str) -> Slug {
     surface.parse().expect("[a-z]+ is a slug")
 }
 
-/// An ISO 8601 timestamp that starts with a calendar day.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// An RFC 3339 timestamp in UTC, spelled `YYYY-MM-DDTHH:MM:SS[.f]Z` with the fraction cut of its
+/// trailing zeros. One instant has one spelling, so equality and order follow the instant, and
+/// the text holds only characters a `Slug` accepts.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct At(String);
 
+/// Longest accepted timestamp: seconds, nine fraction digits and a `+HH:MM` offset.
+const AT_MAX_LEN: usize = 19 + 10 + 6;
+
 impl At {
+    /// A timestamp with a full date, time and zone. An offset is converted to `Z`. Anything else
+    /// is `None`, including text after the zone.
     pub fn parse(raw: &str) -> Option<At> {
-        let b = raw.as_bytes().get(..11)?;
-        let shape = b.iter().enumerate().all(|(i, c)| match i {
+        if !Self::shaped(raw.as_bytes()) {
+            return None;
+        }
+        let at = OffsetDateTime::parse(raw, &Rfc3339)
+            .ok()?
+            .checked_to_offset(UtcOffset::UTC)?;
+        if !(0..=9999).contains(&at.year()) {
+            return None;
+        }
+        let nanos = format!("{:09}", at.nanosecond());
+        let fraction = nanos.trim_end_matches('0');
+        let dot = if fraction.is_empty() { "" } else { "." };
+        Some(At(format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{dot}{fraction}Z",
+            at.year(),
+            u8::from(at.month()),
+            at.day(),
+            at.hour(),
+            at.minute(),
+            at.second(),
+        )))
+    }
+
+    /// Digits, separators, an optional fraction of 1 to 9 digits, and `Z` or `+HH:MM`, nothing
+    /// more. The `time` parse after it checks ranges.
+    fn shaped(b: &[u8]) -> bool {
+        if !(20..=AT_MAX_LEN).contains(&b.len()) {
+            return false;
+        }
+        let digits = |range: std::ops::Range<usize>| b[range].iter().all(u8::is_ascii_digit);
+        let head = b[..19].iter().enumerate().all(|(i, c)| match i {
             4 | 7 => *c == b'-',
             10 => *c == b'T',
+            13 | 16 => *c == b':',
             _ => c.is_ascii_digit(),
         });
-        shape.then(|| At(raw.to_string()))
+        let mut rest = &b[19..];
+        if let [b'.', tail @ ..] = rest {
+            let n = tail.iter().take_while(|c| c.is_ascii_digit()).count();
+            if !(1..=9).contains(&n) {
+                return false;
+            }
+            rest = &tail[n..];
+        }
+        let zone = match rest {
+            [b'Z'] => true,
+            [b'+' | b'-', ..] if rest.len() == 6 => {
+                rest[3] == b':' && rest[1..3].iter().chain(&rest[4..]).all(u8::is_ascii_digit)
+            }
+            _ => false,
+        };
+        head && zone && digits(0..4)
     }
 
     pub fn day(&self) -> Slug {
@@ -97,6 +151,24 @@ impl At {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The second, and the fraction digits (no trailing zero, so digit order is numeric order).
+    fn parts(&self) -> (&str, &str) {
+        let (whole, rest) = self.0.split_at(19);
+        (whole, rest.trim_start_matches('.').trim_end_matches('Z'))
+    }
+}
+
+impl PartialOrd for At {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for At {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.parts().cmp(&other.parts())
     }
 }
 

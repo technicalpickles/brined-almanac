@@ -284,6 +284,85 @@ fn at_parse_needs_a_date_and_a_t() {
     );
 }
 
+fn at(raw: &str) -> At {
+    At::parse(raw).unwrap_or_else(|| panic!("{raw} should parse"))
+}
+
+#[test]
+fn at_parse_rejects_anything_but_a_full_timestamp() {
+    for raw in [
+        "2026-11-04T",
+        "2026-11-04T10",
+        "2026-11-04T10:00:00",
+        "2026-11-04T10:00:00Zjunk",
+        "2026-11-04T10:00:00Z\n",
+        "2026-11-04T10:00:00.Z",
+        "2026-11-04T10:00:00.1234567890Z",
+        "2026-11-04T10:00:00+0200",
+        "2026-13-04T10:00:00Z",
+        "2026-11-04T25:00:00Z",
+        "2026-11-04 10:00:00Z",
+        "2026-11-04T10:00:00Z; drop table",
+    ] {
+        assert!(At::parse(raw).is_none(), "{raw:?} should be rejected");
+    }
+    let tail = "x".repeat(10_000);
+    assert!(At::parse(&format!("2026-11-04T10:00:00Z{tail}")).is_none());
+}
+
+#[test]
+fn at_parse_turns_an_offset_into_z() {
+    assert_eq!(
+        at("2026-11-04T10:00:00+02:00").as_str(),
+        "2026-11-04T08:00:00Z"
+    );
+    assert_eq!(
+        at("2026-11-04T01:00:00+02:00").as_str(),
+        "2026-11-03T23:00:00Z"
+    );
+    assert_eq!(
+        at("2026-11-04T10:00:00-05:30").as_str(),
+        "2026-11-04T15:30:00Z"
+    );
+    assert_eq!(
+        at("2026-11-04T10:00:00.250+02:00").as_str(),
+        "2026-11-04T08:00:00.25Z"
+    );
+    assert_eq!(
+        at("2026-11-04T01:00:00+02:00").day().to_string(),
+        "2026-11-03"
+    );
+}
+
+#[test]
+fn a_normalised_at_is_a_slug_so_a_cluster_can_carry_it() {
+    for raw in ["2026-11-04T10:00:00+02:00", "2026-11-04T10:00:00.5-07:00"] {
+        let text = at(raw).as_str().to_string();
+        assert!(text.parse::<almanac::prelude::Slug>().is_ok(), "{text}");
+    }
+}
+
+#[test]
+fn at_orders_by_instant_even_with_fractional_seconds() {
+    let whole = at("2026-11-04T10:00:00Z");
+    let half = at("2026-11-04T10:00:00.5Z");
+    let next = at("2026-11-04T10:00:01Z");
+    assert!(whole < half && half < next);
+    assert_eq!(at("2026-11-04T10:00:00.50Z"), half);
+    assert_eq!(at("2026-11-04T10:00:00.0Z"), whole);
+    assert!(at("2026-11-04T10:00:00.05Z") < at("2026-11-04T10:00:00.1Z"));
+    assert!(at("2026-11-04T10:00:00+02:00") < at("2026-11-04T09:00:00Z"));
+    assert_eq!(at("2026-11-04T10:00:00+02:00"), at("2026-11-04T08:00:00Z"));
+}
+
+#[test]
+fn a_failure_stamped_with_an_offset_is_read() {
+    let result =
+        read_one(Failure::mcp("brineworks", "triage_apply").at("2026-11-04T10:00:00+02:00"));
+    assert_eq!(result.skipped.undated, 0);
+    assert_eq!(result.errors[0].at.as_str(), "2026-11-04T08:00:00Z");
+}
+
 const FENCE_HEAD: &str =
     "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"0123456789abcdef\">>>\nSource: API\n---\n";
 const FENCE_TAIL: &str = "\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\"0123456789abcdef\">>>";
