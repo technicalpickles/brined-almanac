@@ -19,6 +19,22 @@ move it. The commands below call that directory `$STATE`. They assume bash or zs
 STATE=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}
 ```
 
+## Logs
+
+A deploy keeps two records, both mode 0600 and never pruned:
+
+- Everything the deploy printed, in
+  `~/.local/state/brined-almanac/deploy/<UTC time>.log` (`-throwaway.log` for a
+  throwaway run). Each step that can block says `deploy: waiting on ...` first,
+  so the last such line names what a stuck run is stuck on.
+- What the containers had logged, in `$STATE/logs/<UTC time>-before-<tag>.log`,
+  saved before `up` can replace them. The daemon logs `workflow scan finished`
+  with `workflow` and `seconds` for each scan, and `scheduled scan finished`
+  with `seconds` for the whole tick.
+
+A log that cannot be written only warns. A deploy an agent runs needs to be
+unsandboxed.
+
 ## Gotchas for hand-typed compose commands
 
 `mise run deploy` and `mise run prod` handle both traps. Read this section

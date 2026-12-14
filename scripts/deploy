@@ -15,6 +15,10 @@
 #   BRINED_ALMANAC_STATE            its state dir, an absolute path outside prod's
 # It calls neither av nor op, tags its images <project>-<sha>, never moves :prod, and skips the
 # host-state collector and its LaunchAgent.
+#
+# Everything deploy prints is also kept in ~/.local/state/brined-almanac/deploy/<time>.log, and the
+# containers' logs are saved under the state dir before an up can replace them. Set
+# BRINED_ALMANAC_DEPLOY_LOG to empty to keep no deploy log.
 set -euo pipefail
 
 runbook=docs/runbooks/prod-on-the-mac.md
@@ -72,13 +76,37 @@ if [[ -n ${BRINED_ALMANAC_COMPOSE_PROJECT+x}${BRINED_ALMANAC_COMPOSE_FILE+x}${BR
   throwaway=1
 fi
 
+self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+
+# Said before each step that can block, so a run that hangs names what it hangs on.
+waiting() { echo "deploy: waiting on $*"; }
+
+# To keep a log, this shell runs deploy again as a child with both streams through tee, and exits
+# with the child's status. stdin stays the terminal, so prompts still work, and stdout and stderr
+# stay apart. tee -i lasts through a Ctrl-C to save the last lines. No log never stops a deploy.
+if [[ -z ${BRINED_ALMANAC_DEPLOY_LOG+x} ]]; then
+  log_dir=$HOME/.local/state/brined-almanac/deploy
+  log=$log_dir/$(date -u +%Y%m%dT%H%M%SZ).log
+  ((!throwaway)) || log=${log%.log}-throwaway.log
+  if (umask 077 && mkdir -p "$log_dir" && : >>"$log" && chmod 600 "$log") 2>/dev/null; then
+    export BRINED_ALMANAC_DEPLOY_LOG=$log
+    echo "deploy: logging to $log; arguments: ${args[*]-}" | tee -ai "$log"
+    set +e
+    { "$self" ${args[@]+"${args[@]}"} 2>&1 1>&3 3>&- | tee -ai "$log" >&2 3>&-; exit "${PIPESTATUS[0]}"; } 3>&1 | tee -ai "$log"
+    exit "${PIPESTATUS[0]}"
+  fi
+  echo "deploy: warning, cannot write $log, so this run keeps no log" >&2
+  export BRINED_ALMANAC_DEPLOY_LOG=
+fi
+
 if ((!throwaway)) && [[ -z ${BRINED_ALMANAC_OP_TOKEN:-} ]]; then
   if [[ -n ${BRINED_ALMANAC_AV_REEXEC:-} ]]; then
     echo "deploy: av inject ran but set no BRINED_ALMANAC_OP_TOKEN" >&2
     exit 1
   fi
   export BRINED_ALMANAC_AV_REEXEC=1
-  exec av inject +BRINED_ALMANAC_OP_TOKEN -- "$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")" ${args[@]+"${args[@]}"}
+  waiting "av to hand over BRINED_ALMANAC_OP_TOKEN (approve the Automic Vault prompt if one shows)"
+  exec av inject +BRINED_ALMANAC_OP_TOKEN -- "$self" ${args[@]+"${args[@]}"}
 fi
 
 # The repo is where this script lives, so deploy runs from any directory, as scripts/cutover does.
@@ -120,7 +148,7 @@ if ((throwaway)); then
     [[ $dir != / ]] || break
     dir=$(dirname "$dir")
   done
-  for f in prod.env known_hosts transcripts tiers.toml host-state backups; do
+  for f in prod.env known_hosts transcripts tiers.toml host-state backups logs; do
     [[ ! -L $state/$f ]] || refuse_throwaway "$state/$f is a symlink, so it could lead to prod's copy"
   done
   if [[ -n $tag && $tag != "$project"-* ]]; then
@@ -256,7 +284,7 @@ fi
 if ((!db_only)); then
   if ((throwaway)); then
     echo "deploy: using the tiers.toml in $STATE"
-  elif ! (umask 077; OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN op document get tiers.toml --vault brined-almanac --out-file "$STATE/tiers.toml" --force); then
+  elif waiting "op to fetch tiers.toml from 1Password" && ! (umask 077; OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN op document get tiers.toml --vault brined-almanac --out-file "$STATE/tiers.toml" --force); then
     echo "deploy: could not fetch tiers.toml from the brined-almanac vault; see $runbook" >&2
     exit 1
   else
@@ -271,6 +299,7 @@ fi
 # An event the running binary admitted but has not run yet fails under a binary with a different
 # payload shape, and its delivery id stays seen, so it never runs (steading-ai/almanac#10). A rollback swaps
 # the binary too, so it checks the same way.
+waiting "docker to say whether $target's db is running, and how many events are pending"
 if [[ -n $(compose ps -q --status running db 2>/dev/null) ]]; then
   pending=$(compose exec -T db psql -U almanac -d almanac -tAc 'select count(*) from pending')
   if [[ $pending != 0 && $allow_pending == 0 ]]; then
@@ -279,6 +308,41 @@ if [[ -n $(compose ps -q --status running db 2>/dev/null) ]]; then
   fi
   echo "deploy: $pending pending event(s) in $target"
 fi
+
+# The next `up` may replace containers, and their logs go with them, so a copy is saved first.
+# This never fails a deploy, and it gives up on a Docker that does not answer.
+save_daemon_logs() {
+  local dir=$STATE/logs file pid polls=0 limit=${BRINED_ALMANAC_LOGS_TIMEOUT:-60}
+  file=$dir/$(date -u +%Y%m%dT%H%M%SZ)-before-$tag.log
+  if ! (umask 077 && mkdir -p "$dir" && : >>"$file" && chmod 600 "$file") 2>/dev/null; then
+    echo "deploy: warning, cannot write $file, so the containers' logs are not kept" >&2
+    return 0
+  fi
+  waiting "docker compose logs, for ${limit}s at most, to save them"
+  compose logs --no-color --timestamps >>"$file" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if ((polls++ >= limit * 5)); then
+      pkill -P "$pid" 2>/dev/null
+      kill "$pid" 2>/dev/null
+      echo "deploy: warning, docker compose logs took over ${limit}s, so $file is incomplete; going on" >&2
+      return 0
+    fi
+    sleep 0.2
+  done
+  if ! wait "$pid"; then
+    echo "deploy: warning, docker compose logs failed; what it printed is in $file; going on" >&2
+  elif [[ -s $file ]]; then
+    echo "deploy: saved the containers' logs to $file"
+  else
+    rm -f "$file"
+  fi
+  return 0
+}
+
+# with_secrets goes through op only in prod, so only prod's waiting lines name it.
+via_op=
+((throwaway)) || via_op="op and "
 
 # Brings the stack up on :$tag, checks it, and only then moves :prod. A failed `up --wait`, /healthz
 # or sync-check leaves :prod where it was, but the containers may be on :$tag by then. A deploy
@@ -312,11 +376,14 @@ up_then_promote() {
     stays="the earlier build"
     back="Fix forward, or run scripts/deploy --rollback ${earlier:-<earlier sha, from docker images brined-almanac>}"
   fi
+  save_daemon_logs
+  waiting "${via_op}docker compose up --wait, until every service is healthy"
   if ! with_secrets docker compose "${compose_args[@]}" up -d --wait; then
     echo "deploy: up --wait failed on $tag, so :prod stays on $stays, but containers may already be on $tag; read the logs as in $runbook, section When it breaks. $back" >&2
     return 1
   fi
   echo "deploy: stack is up on $tag"
+  waiting "/healthz on port $port"
   if ! curl -fsS "http://127.0.0.1:$port/healthz"; then
     echo >&2
     echo "deploy: /healthz failed on $tag, so :prod stays on $stays; the stack is running $tag. $back, see $runbook, section Rollback" >&2
@@ -326,6 +393,7 @@ up_then_promote() {
   # Checks the tasks side (a taskchampion pull into a throwaway replica, or one skift read), so a
   # wrong address or credential, or a build that cannot reach the tasks side at all, fails here
   # instead of at the first filing.
+  waiting "sync-check to reach the tasks side"
   if ! compose exec -T almanac brined-almanac sync-check; then
     echo "deploy: tasks sync-check failed on $tag, so :prod stays on $stays; the stack is running $tag but cannot file tasks. $back, see $runbook" >&2
     return 1
@@ -358,11 +426,15 @@ if [[ -n $rollback ]]; then
   exit 0
 fi
 
+waiting "docker build of brined-almanac:$tag (minutes when dependencies changed)"
 docker build -f Containerfile -t "brined-almanac:$tag" .
+waiting "docker build of brined-almanac-puller:$tag"
 docker build -f puller/Containerfile -t "brined-almanac-puller:$tag" puller/
 echo "deploy: built brined-almanac:$tag and brined-almanac-puller:$tag"
 
 if ((db_only)); then
+  save_daemon_logs
+  waiting "docker compose up --wait db"
   BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused \
     BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused \
     docker compose "${compose_args[@]}" up -d --wait db
@@ -374,7 +446,7 @@ fi
 # mac" task, so a report must exist before up. It runs after the builds,
 # so a long build cannot age a critical in it past the filing threshold before that scan.
 # A throwaway skips it: the checks read prod, and its daemon files to a stand-in.
-if ((!throwaway)) && ! checks/collect checks/hosts/mac.conf; then
+if ((!throwaway)) && waiting "the host-state collector" && ! checks/collect checks/hosts/mac.conf; then
   echo "deploy: no host-state report could be written, and going on would file a false \"no report\" task; see $runbook, section Host state" >&2
   exit 1
 fi
@@ -382,6 +454,7 @@ fi
 # The same race for picklelab: the first scan can run before the puller's first fetch, and a
 # declared host with no report files "no report from picklelab" at once. The one-off run uses the
 # real env, key and mounts. fetch-report.sh always exits 0, so a missing report only warns.
+waiting "${via_op}the puller's first fetch from picklelab"
 with_secrets docker compose "${compose_args[@]}" run --rm --no-deps --entrypoint /usr/local/bin/fetch-report.sh puller
 if [[ ! -e $STATE/host-state/picklelab.json ]]; then
   echo "deploy: no picklelab report was fetched, so a \"no report from picklelab\" task will be filed; see $runbook, section Host state" >&2
@@ -391,7 +464,10 @@ up_then_promote || exit 1
 
 # The stack is up and checked by now, so a failed install is reported last instead of cutting the deploy short.
 install_failed=0
-((throwaway)) || scripts/install-host-state || install_failed=1
+if ((!throwaway)); then
+  waiting "the host-state LaunchAgent install"
+  scripts/install-host-state || install_failed=1
+fi
 
 compose ps
 
