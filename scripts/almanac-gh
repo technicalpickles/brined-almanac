@@ -17,8 +17,8 @@
 # <repo> is brineworks or pickleclaw. <path> is relative to repos/technicalpickles/<repo>/ and
 # may carry a query string. <body-file> must be a regular file under this checkout's .scratch/.
 # A search may not name another repo, owner, user or org. create refuses the almanac label, so a
-# run can't queue its own next case. A comment is posted as written: nothing in it is ever parsed
-# for commands, and nothing in one is ever pasted. Josh closes reports with scripts/almanac-close.
+# run can't queue its own next case. A body is posted as written, and nothing in one is ever pasted,
+# so it isn't parsed for commands. It is refused if it could load an image or other media. Josh closes reports with scripts/almanac-close.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -113,6 +113,15 @@ check_body_file() {
   printf '%s' "$real"
 }
 
+# GitHub fetches an image when someone views the comment, so its address could carry private text to
+# another host. Markdown needs "![" for one and HTML needs a media tag, so looking for those two is
+# enough. It also refuses them inside code, where they would do nothing.
+check_no_media() {
+  local rc=0
+  LC_ALL=C grep -aqiE '!\[|<(img|image|picture|source|video|audio|svg|object|embed|iframe)' -- "$1" || rc=$?
+  [[ $rc -eq 1 ]] || die "body must not hold an image or a media tag, even in code; describe it in words"
+}
+
 [[ $# -ge 1 ]] || usage
 cmd=$1
 shift
@@ -172,6 +181,7 @@ case $cmd in
     check_repo "$1"
     check_number "$2"
     body=$(check_body_file "$3")
+    check_no_media "$body"
     exec gh issue comment "$2" -R "technicalpickles/$1" --body-file - <"$body"
     ;;
   create)
@@ -181,6 +191,7 @@ case $cmd in
     check_repo "$repo"
     [[ -n $title && $title != *$'\n'* ]] || die "title must be one non-empty line"
     body=$(check_body_file "$file")
+    check_no_media "$body"
     labels=()
     for l in "$@"; do
       check_label "$l"

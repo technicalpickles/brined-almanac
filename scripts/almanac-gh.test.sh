@@ -178,6 +178,28 @@ rejects "create: almanac label" create brineworks 'title' "$body" bug almanac
 rejects "create: almanac label, other case" create brineworks 'title' "$body" ALMANAC
 rejects "create: almanac label, padded" create brineworks 'title' "$body" ' almanac '
 
+# An image would make GitHub fetch an address the run chose.
+media=$co/.scratch/case/media.md
+while IFS= read -r line; do
+  printf 'The cause is in the parser.\n\n%s\n' "$line" >"$media"
+  rejects "comment: media refused: $line" comment brineworks 180 "$media"
+  rejects "create: media refused: $line" create brineworks "a title" "$media"
+done <<'BODIES'
+![x](https://example.com/a.png?d=1)
+text ![x][ref] text
+> - ![](//example.com/a)
+`![x](https://example.com/a.png)`
+<img src="https://example.com/a">
+text <IMG src=x>
+<picture><source srcset="https://example.com/a">
+<video src="https://example.com/a"></video>
+BODIES
+printf 'caf\xe9 \x00 ![x](https://example.com/a)\n' >"$media"
+rejects "comment: media refused after bytes that are not UTF-8" comment brineworks 180 "$media"
+printf 'A link [x](https://github.com/o/r), `Vec<String>`, hold until <slug#N>, wow! [really]\n' >"$media"
+passes "comment: links, generics and brackets are fine" 4 comment brineworks 180 "$media" \
+  issue comment 180 -R technicalpickles/brineworks --body-file -
+
 # A comment goes as written. Nothing in it is parsed for commands, so there is no body to refuse
 # and no section to append (scripts/almanac-close reads the close map instead).
 case_body "$co/.scratch/case/fixed.md" '  82: completed' '  83: hold until brined-almanac#57'
