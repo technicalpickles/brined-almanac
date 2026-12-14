@@ -370,8 +370,8 @@ if ((db_only)); then
   exit 0
 fi
 
-# The almanac's first scan runs at startup. With no report yet it files "no report from mac" once,
-# under a key that never files again, so a report must exist before up. It runs after the builds,
+# The almanac's first scan runs at startup. With no report yet it files a false "no report from
+# mac" task, so a report must exist before up. It runs after the builds,
 # so a long build cannot age a critical in it past the filing threshold before that scan.
 # A throwaway skips it: the checks read prod, and its daemon files to a stand-in.
 if ((!throwaway)) && ! checks/collect checks/hosts/mac.conf; then

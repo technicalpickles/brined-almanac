@@ -515,6 +515,23 @@ mise run deploy -- --rollback <older sha> --allow-pending
 A rollback to a build that predates `sync-check` fails at that step and
 leaves `prod` alone, with the containers on the older build.
 
+A rollback to a build from before the host-state episodes file (`ba8d26f` or
+earlier) comes up as usual: compose still mounts the `episodes` volume, and
+the older build ignores it. It does not update the file either. Before you
+deploy forward again after a rollback that ran for over an hour, remove the
+file, with the prefix from
+[the gotchas](#gotchas-for-hand-typed-compose-commands):
+
+```sh
+docker compose -f compose.prod.yaml exec almanac rm -f /var/lib/brined-almanac/host-state/episodes.json
+```
+
+Kept, the file can still hold a missing-report outage that the older build
+saw recover and close. If that host's report is missing again when the newer
+build starts, it takes the new outage for the closed one and files nothing.
+Removed, the newer build starts empty, and the worst case is one more task for
+an outage still open.
+
 A deploy whose new build fails `up --wait`, `/healthz` or `sync-check` leaves
 the `prod` tags on the earlier build, but the containers may already be
 running the new one. The failure prints the rollback command with the SHA
@@ -785,6 +802,26 @@ stops old reports from ever filing. For the same reason a one-shot
 scan and never shows a `no report from mac since ...` finding for an old
 report. A missing or unreadable report files at once either way.
 
+The scan keeps the outages it has seen in the `episodes` volume, at
+`/var/lib/brined-almanac/host-state/episodes.json` (`HOST_STATE_EPISODES`),
+and rewrites that file after every live scan. It is what keeps one outage on
+one task across a restart, a redeploy, or the Mac sleeping through scans. A
+dry run reads it and never writes it. Each scan first takes up a save by
+another live run, so a live `mise run prod -- backfill` beside the daemon keeps
+an outage on one task too. Two live host-state scans that overlap (milliseconds
+apart) still both start from the same file: an outage that begins between
+them can file under two minutes, and the later save keeps only its own. When the file is missing, unreadable or
+garbled, the almanac logs `host-state: ... so this run remembers no outage`
+once and starts empty. When it cannot write the file, it logs
+`host-state: cannot save the episodes` on every scan. Either way every finding
+still files. The cost is that an outage open at the time may file a second
+task, and removing the volume costs the same. To read the file, with the
+prefix from [the gotchas](#gotchas-for-hand-typed-compose-commands):
+
+```sh
+docker compose -f compose.prod.yaml exec almanac cat /var/lib/brined-almanac/host-state/episodes.json
+```
+
 - Report: `$STATE/host-state/mac.json`.
 - Collector log: `$STATE/host-state.log`. It sits one level above
   `host-state/` because the scan logs every file in that directory that no
@@ -976,7 +1013,7 @@ The "no command" probe in `fence-test` prints the report.
 `REPORT_KEY` is optional in `compose.prod.yaml`, so the `unused` placeholder
 lists in `mise.toml`, this runbook, and `scripts/deploy` do not include it.
 Without the key the puller logs `REPORT_KEY is empty, skipping`, the
-transcript pass runs as usual, and the next scan files `picklelab/stale/missing`.
+transcript pass runs as usual, and the next scan files `picklelab/stale/<UTC minute>`.
 
 What a stale picklelab means. The same finding, `no report from picklelab
 since ...`, covers four causes. Check them in this order:

@@ -48,6 +48,7 @@ services:
       - "${BRINED_ALMANAC_STATE:-${HOME}/.local/share/brined-almanac}/host-state:/host-state:ro"
       - taskchampion:/var/lib/brined-almanac/taskchampion
       - bugsink:/var/lib/brined-almanac/bugsink
+      - episodes:/var/lib/brined-almanac/host-state
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8788/healthz"]
       interval: 30s
@@ -62,7 +63,7 @@ services:
     env_file: ${BRINED_ALMANAC_STATE:-${HOME}/.local/share/brined-almanac}/prod.env
     environment:
       PULLER_KEY: "${BRINED_ALMANAC_PULLER_KEY:?run `mise run deploy`, which resolves it through op run}"
-      # Optional: without it the puller skips the host-state fetch and almanac files picklelab/stale/missing.
+      # Optional: without it the puller skips the host-state fetch and almanac files picklelab/stale/<UTC minute>.
       REPORT_KEY: "${BRINED_ALMANAC_REPORT_KEY:-}"
     tmpfs:
       # Owner and mode are explicit: the default mount is 1777 on create but root 755 after a
@@ -123,3 +124,5 @@ volumes:
   taskchampion:
   # The shipper's cursor. Losing it resends history, which Bugsink digests once.
   bugsink:
+  # The host-state outages (HOST_STATE_EPISODES). Losing it files each open outage once more.
+  episodes:

@@ -32,6 +32,12 @@ jq -e 'any(.[]; .workflow == "host-state" and .scans == true)' <<<"$manifest" >/
 uid=$(docker run --rm --entrypoint id "$image" -u)
 [[ $uid == 10001 ]] || fail "runs as uid '$uid', want 10001"
 
+# A new named volume copies its mount point's owner from the image, so these must be almanac's.
+for dir in taskchampion bugsink host-state; do
+  owner=$(docker run --rm --entrypoint stat "$image" -c %U "/var/lib/brined-almanac/$dir")
+  [[ $owner == almanac ]] || fail "/var/lib/brined-almanac/$dir is owned by '$owner', want almanac"
+done
+
 docker run --rm --entrypoint curl "$image" --version >/dev/null ||
   fail "curl is missing"
 

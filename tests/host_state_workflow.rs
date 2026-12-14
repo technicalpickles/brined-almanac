@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -87,7 +87,7 @@ fn a_declared_host_with_no_file_scans_to_stale() {
     let dir = dir_with(&[]);
     let found = scan(dir.path());
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "mac/stale/missing");
+    assert_eq!(found[0].0, "mac/stale/2026-11-10T15:00Z");
     assert_eq!(found[0].1["kind"], "stale");
 }
 
@@ -149,7 +149,14 @@ fn policy_files_one_task_to_the_project() {
 #[test]
 fn a_stale_event_files_the_stale_title() {
     let dir = dir_with(&[]);
-    let payload = scan(dir.path()).remove(0).1;
+    let mut payload = scan(dir.path()).remove(0).1;
+    let event = HostFinding::from_json(&payload).unwrap();
+    assert_eq!(
+        title_of(&policy(&facts(&event))),
+        "host-state: no report from mac since 2026-11-10 15:00Z"
+    );
+    // A stale event filed before missing reports had a since still parses and files.
+    payload["since"] = Value::Null;
     let event = HostFinding::from_json(&payload).unwrap();
     assert_eq!(
         title_of(&policy(&facts(&event))),
@@ -185,6 +192,16 @@ fn the_reports_dir_is_none_when_unset_or_empty() {
         host_reports_from(|_| Some("/host-state".to_string())).dir,
         Some("/host-state".into())
     );
+}
+
+#[test]
+fn the_episodes_file_defaults_when_unset_or_empty() {
+    let default = Path::new("/var/lib/brined-almanac/host-state/episodes.json");
+    assert_eq!(host_reports_from(|_| None).episodes, default);
+    assert_eq!(host_reports_from(|_| Some(String::new())).episodes, default);
+    let set = host_reports_from(|_| Some("/elsewhere/episodes.json".to_string()));
+    assert_eq!(set.episodes, Path::new("/elsewhere/episodes.json"));
+    assert!(!set.live);
 }
 
 #[test]
@@ -247,7 +264,7 @@ fn a_missing_report_files_with_no_previous_scan() {
     let dir = dir_with(&[]);
     let found = scan_after(dir.path(), None);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].0, "mac/stale/missing");
+    assert_eq!(found[0].0, "mac/stale/2026-11-10T15:00Z");
 }
 
 #[test]
@@ -268,9 +285,11 @@ async fn a_stale_report_files_on_the_second_scan_in_a_process() {
         .provide::<Tiers>(Arc::new(Tiers::parse("", None).unwrap()))
         .provide::<AlertsClient>(Arc::new(AlertsClient(None)))
         .provide::<Hosts>(Arc::new(hosts()))
-        .provide::<HostReports>(Arc::new(HostReports::new(Some(
-            reports.path().to_path_buf(),
-        ))))
+        .provide::<HostReports>(Arc::new(HostReports::new(
+            Some(reports.path().to_path_buf()),
+            transcripts.path().join("episodes.json"),
+            false,
+        )))
         .provide::<BugsinkClient>(Arc::new(BugsinkClient(None)))
         .provide::<BugsinkReader>(Arc::new(BugsinkReader(None)))
         .provide::<Transcripts>(Arc::new(Transcripts(transcripts.path().to_path_buf())))
@@ -285,6 +304,7 @@ enum Truth {
     Status(i64),
     Invalid,
     Silent,
+    Missing,
 }
 
 /// What a replay did to the tracker: each task filed, by outage, and whether it is still open.
@@ -332,20 +352,28 @@ fn tasks_filed(minutes: i64, truth: impl Fn(i64) -> Truth) -> usize {
     replay(minutes, truth, &[]).filed()
 }
 
-/// The replay behind `tasks_filed`, with almanac restarting, and so forgetting its episodes, at
-/// each minute in `restarts`.
+/// The replay behind `tasks_filed`, with almanac restarting at each minute in `restarts`. A
+/// restart keeps only what the episodes file holds.
 fn replay(minutes: i64, truth: impl Fn(i64) -> Truth, restarts: &[i64]) -> Tracked {
     let start = datetime!(2026-11-11 08:00 UTC);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mac.json");
     let rfc = |t: OffsetDateTime| t.format(&Rfc3339).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let process = || {
+        HostReports::new(
+            Some(dir.path().to_path_buf()),
+            state.path().join("episodes.json"),
+            true,
+        )
+    };
     let mut last: Option<(i64, OffsetDateTime)> = None;
-    let mut episodes = Episodes::default();
+    let mut reports = process();
     let mut tracked = Tracked::default();
     for m in 0..minutes {
         let now = start + Duration::minutes(m);
         if restarts.contains(&m) {
-            episodes = Episodes::default();
+            reports = process();
         }
         if m % 5 == 0 {
             match truth(m) {
@@ -373,11 +401,13 @@ fn replay(minutes: i64, truth: impl Fn(i64) -> Truth, restarts: &[i64]) -> Track
                         .unwrap();
                 }
                 Truth::Silent => {}
+                Truth::Missing => {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
         }
         if m % 15 == 7 && m > 15 {
-            let previous = Some(now - Duration::minutes(15));
-            for (id, payload) in scan_findings(&hosts(), dir.path(), now, previous, &mut episodes) {
+            for (id, payload) in reports.scan(&hosts(), now) {
                 tracked.deliver(id, &payload, m);
             }
         }
@@ -615,6 +645,35 @@ fn a_collector_that_stutters_back_closes_nothing_until_it_settles() {
     assert_eq!((settled.filed(), settled.open()), (2, 0));
 }
 
+fn missing(from: i64, to: i64) -> impl Fn(i64) -> Truth {
+    move |m| {
+        if (from..to).contains(&m) {
+            Truth::Missing
+        } else {
+            Truth::Status(0)
+        }
+    }
+}
+
+#[test]
+fn a_report_file_missing_for_hours_files_once() {
+    let tracked = replay(300, missing(60, 240), &[]);
+    assert_eq!((tracked.filed(), tracked.open()), (1, 1));
+}
+
+#[test]
+fn a_report_file_missing_twice_in_a_day_files_and_closes_both() {
+    let twice = |m| {
+        if (60..120).contains(&m) || (240..300).contains(&m) {
+            Truth::Missing
+        } else {
+            Truth::Status(0)
+        }
+    };
+    let tracked = replay(480, twice, &[]);
+    assert_eq!((tracked.filed(), tracked.open()), (2, 0));
+}
+
 #[test]
 fn a_resume_after_a_restart_still_closes() {
     let tracked = replay(480, silent(60, 120), &[150]);
@@ -805,4 +864,198 @@ fn a_finding_from_before_resolve_has_no_outage_so_it_is_malformed() {
     payload.as_object_mut().unwrap().remove("outage");
     let err = HostFinding::from_json(&payload).unwrap_err();
     assert_eq!(err.pointer, "/outage");
+}
+
+#[test]
+fn a_report_file_missing_across_a_restart_files_once() {
+    let tracked = replay(300, missing(60, 240), &[150]);
+    assert_eq!(
+        (tracked.filed(), tracked.open()),
+        (1, 1),
+        "filed {:?}",
+        tracked.tasks
+    );
+}
+
+#[test]
+fn a_report_file_missing_across_a_long_scan_gap_files_once() {
+    let dir = dir_with(&[]);
+    let mut episodes = Episodes::default();
+    let first = NOW - Duration::minutes(90);
+    let mut ids = BTreeSet::new();
+    for (id, _) in scan_findings(
+        &hosts(),
+        dir.path(),
+        first,
+        Some(first - Duration::minutes(15)),
+        &mut episodes,
+    ) {
+        ids.insert(id);
+    }
+    for (id, _) in scan_findings(&hosts(), dir.path(), NOW, Some(first), &mut episodes) {
+        ids.insert(id);
+    }
+    assert_eq!(ids.len(), 1, "{ids:?}");
+}
+
+fn episodes_file() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("episodes.json");
+    (dir, path)
+}
+
+fn missing_report_keys(reports: &HostReports, now: OffsetDateTime) -> Vec<String> {
+    reports
+        .scan(&hosts(), now)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+#[test]
+fn a_dry_run_reads_the_episodes_file_and_never_writes_it() {
+    let reports = dir_with(&[]);
+    let (_state, path) = episodes_file();
+    std::fs::copy("tests/fixtures/host_state/episodes.json", &path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let dry = HostReports::new(Some(reports.path().to_path_buf()), path.clone(), false);
+    assert_eq!(
+        missing_report_keys(&dry, NOW),
+        ["mac/stale/2026-11-10T13:30Z"]
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    let (_state, fresh) = episodes_file();
+    let dry = HostReports::new(Some(reports.path().to_path_buf()), fresh.clone(), false);
+    assert_eq!(missing_report_keys(&dry, NOW).len(), 1);
+    assert!(!fresh.exists());
+}
+
+#[test]
+fn the_episodes_file_is_the_go_ports_format() {
+    let reports = dir_with(&[]);
+    let path = Path::new("tests/fixtures/host_state/episodes.json");
+    let live = HostReports::new(Some(reports.path().to_path_buf()), path.into(), false);
+    assert_eq!(
+        missing_report_keys(&live, NOW),
+        ["mac/stale/2026-11-10T13:30Z"],
+        "the fixture's outage started 13:30 and was last seen 14:45, so it continues"
+    );
+}
+
+#[test]
+fn a_garbled_episodes_file_still_files_and_is_replaced() {
+    let reports = dir_with(&[]);
+    let (_state, path) = episodes_file();
+    std::fs::write(&path, "not json").unwrap();
+    let live = HostReports::new(Some(reports.path().to_path_buf()), path.clone(), true);
+    assert_eq!(
+        missing_report_keys(&live, NOW),
+        ["mac/stale/2026-11-10T15:00Z"]
+    );
+    let restarted = HostReports::new(Some(reports.path().to_path_buf()), path, true);
+    assert_eq!(
+        missing_report_keys(&restarted, NOW + Duration::minutes(15)),
+        ["mac/stale/2026-11-10T15:00Z"]
+    );
+}
+
+#[test]
+fn an_unwritable_episodes_file_still_files_and_keeps_the_key_in_memory() {
+    let reports = dir_with(&[]);
+    let (state, _) = episodes_file();
+    let blocker = state.path().join("not-a-dir");
+    std::fs::write(&blocker, "").unwrap();
+    let live = HostReports::new(
+        Some(reports.path().to_path_buf()),
+        blocker.join("episodes.json"),
+        true,
+    );
+    assert_eq!(
+        missing_report_keys(&live, NOW),
+        ["mac/stale/2026-11-10T15:00Z"]
+    );
+    assert_eq!(
+        missing_report_keys(&live, NOW + Duration::minutes(15)),
+        ["mac/stale/2026-11-10T15:00Z"]
+    );
+}
+
+#[test]
+fn a_second_missing_outage_after_a_restart_files_again() {
+    let twice = |m| {
+        if (60..120).contains(&m) || (240..300).contains(&m) {
+            Truth::Missing
+        } else {
+            Truth::Status(0)
+        }
+    };
+    let tracked = replay(480, twice, &[200]);
+    assert_eq!((tracked.filed(), tracked.open()), (2, 0));
+}
+
+#[test]
+fn a_restart_mid_flap_files_once() {
+    let truth = |m| Truth::Status(if m >= 30 && m % 40 < 30 { 2 } else { 0 });
+    let tracked = replay(540, truth, &[155]);
+    assert_eq!(tracked.filed(), 1, "{:?}", tracked.tasks);
+}
+
+#[test]
+fn a_restart_mid_recovery_closes_when_it_would_have_without_one() {
+    let after = |tracked: Tracked| -> Vec<i64> {
+        tracked.resumes.into_iter().filter(|&m| m > 120).collect()
+    };
+    assert_eq!(
+        after(replay(480, silent(60, 120), &[150])),
+        after(replay(480, silent(60, 120), &[]))
+    );
+}
+
+#[test]
+fn a_live_backfill_beside_the_daemon_files_a_missing_outage_once() {
+    let reports = dir_with(&[(
+        "mac.json",
+        &report("2026-11-10T15:00:00Z", 0, "2026-11-10T10:00:00Z"),
+    )]);
+    let (_state, path) = episodes_file();
+    let daemon = HostReports::new(Some(reports.path().to_path_buf()), path.clone(), true);
+    assert!(
+        missing_report_keys(&daemon, NOW)
+            .iter()
+            .all(|key| !key.contains("/stale/"))
+    );
+    std::fs::remove_file(reports.path().join("mac.json")).unwrap();
+    // `mise run prod -- backfill` in the same container, between two daemon scans.
+    let backfill = HostReports::new(Some(reports.path().to_path_buf()), path.clone(), true);
+    assert_eq!(
+        missing_report_keys(&backfill, NOW + Duration::minutes(5)),
+        ["mac/stale/2026-11-10T15:05Z"]
+    );
+    assert_eq!(
+        missing_report_keys(&daemon, NOW + Duration::minutes(15)),
+        ["mac/stale/2026-11-10T15:05Z"]
+    );
+    let restarted = HostReports::new(Some(reports.path().to_path_buf()), path, true);
+    assert_eq!(
+        missing_report_keys(&restarted, NOW + Duration::minutes(30)),
+        ["mac/stale/2026-11-10T15:05Z"],
+        "the daemon's write kept the backfill's outage"
+    );
+}
+
+#[test]
+fn an_episodes_file_that_cannot_be_replaced_still_files_once_per_process() {
+    let reports = dir_with(&[]);
+    let (state, path) = episodes_file();
+    std::fs::write(&path, r#"{"outages":{},"current":{}}"#).unwrap();
+    std::fs::create_dir(state.path().join("episodes.next")).unwrap();
+    let live = HostReports::new(Some(reports.path().to_path_buf()), path, true);
+    for minutes in [0, 15, 30] {
+        assert_eq!(
+            missing_report_keys(&live, NOW + Duration::minutes(minutes)),
+            ["mac/stale/2026-11-10T15:00Z"],
+            "the file still holds no outage, but this process remembers one"
+        );
+    }
 }

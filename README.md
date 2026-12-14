@@ -34,6 +34,7 @@ The binary has almanac's verbs: `synth` prints the manifest, `check` validates t
 | `BUGSINK_API_TOKEN` | A Bugsink API token that reads the project's issues, tags and history, and can comment on, resolve and mute issues. Unset, or without the DSN, the issue scan prints a skip message and finds nothing. |
 | `BUGSINK_CURSOR` | Where the shipper keeps the time of the newest event Bugsink accepted. Defaults to `/var/lib/brined-almanac/bugsink/cursor`. |
 | `HOST_STATE_REPORTS` | Directory of host-state reports, one `<host>.json` per host in `hosts.toml`. Unset or empty, the host-state scan prints a skip message and finds nothing. `scripts/host-state-dry-run <dir>` previews what a directory would file. |
+| `HOST_STATE_EPISODES` | Where the host-state scan keeps the outages it has seen, so a restart or a long gap between scans keeps each outage on one task. Defaults to `/var/lib/brined-almanac/host-state/episodes.json`. Only a live run writes it. A missing, unreadable or garbled file starts empty and says so on stderr: an open outage may file once more, and none is dropped. |
 | `DATABASE_URL` | The Postgres store that remembers what's been filed. Required for live runs; set by `mise run live`, never by hand (see below). |
 | `ALMANAC_MODE` | `live` lets effects reach GitHub. Anything else is a dry run, and `--dry-run` always wins. |
 

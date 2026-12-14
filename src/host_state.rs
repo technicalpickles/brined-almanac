@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
 use time::{Duration, OffsetDateTime};
@@ -260,9 +260,11 @@ pub enum Finding {
         since: OffsetDateTime,
         output: String,
     },
+    /// A missing report's `since` is the scan that found it missing, which `Episodes` keeps at
+    /// the first such scan of the outage, so each outage gets its own key.
     Stale {
         host: String,
-        since: Option<OffsetDateTime>,
+        since: OffsetDateTime,
         reason: String,
     },
 }
@@ -286,10 +288,7 @@ impl Finding {
             Finding::Check {
                 host, check, since, ..
             } => format!("{host}/{check}/{}", iso_minute(*since)),
-            Finding::Stale { host, since, .. } => match since {
-                Some(since) => format!("{host}/stale/{}", iso_minute(*since)),
-                None => format!("{host}/stale/missing"),
-            },
+            Finding::Stale { host, since, .. } => format!("{host}/stale/{}", iso_minute(*since)),
         }
     }
 
@@ -306,10 +305,9 @@ impl Finding {
         }
     }
 
-    fn since_mut(&mut self) -> Option<&mut OffsetDateTime> {
+    fn since_mut(&mut self) -> &mut OffsetDateTime {
         match self {
-            Finding::Check { since, .. } => Some(since),
-            Finding::Stale { since, .. } => since.as_mut(),
+            Finding::Check { since, .. } | Finding::Stale { since, .. } => since,
         }
     }
 
@@ -341,15 +339,10 @@ impl Finding {
                 status.name(),
                 utc_minute(*since)
             ),
-            Finding::Stale { host, since, .. } => match since {
-                Some(since) => {
-                    format!(
-                        "host-state: no report from {host} since {}",
-                        utc_minute(*since)
-                    )
-                }
-                None => format!("host-state: no report from {host}"),
-            },
+            Finding::Stale { host, since, .. } => format!(
+                "host-state: no report from {host} since {}",
+                utc_minute(*since)
+            ),
         }
     }
 
@@ -432,11 +425,11 @@ pub fn candidates(
         }]
     };
     match read {
-        Read::Missing => stale(None, format!("no report file for {}", host.name)),
-        Read::Invalid { modified, error } => stale(Some(*modified), error.clone()),
+        Read::Missing => stale(now, format!("no report file for {}", host.name)),
+        Read::Invalid { modified, error } => stale(*modified, error.clone()),
         Read::Report(_) if is_old_report(read, now) && !old_report_may_file => vec![],
         Read::Report(report) if is_old_report(read, now) => stale(
-            Some(report.generated_at),
+            report.generated_at,
             format!(
                 "last report for {} was generated {}",
                 host.name,
@@ -465,24 +458,102 @@ struct Episode {
 }
 
 /// The outages recent scans saw, so that a finding back within `RECOVERY_HOLD` keeps its first
-/// `since`, and with it its key, plus when each host's reports turned current. It lives in
-/// memory, so a restart mid-flap files once more and a restart mid-recovery waits another hold.
+/// `since`, and with it its key, plus when each host's reports turned current. A host's stale
+/// outage outlives the hold until a scan sees its reports current, so a long gap between scans
+/// (the Mac asleep) does not split it. `save` and `load` carry it across a restart.
 #[derive(Debug, Default)]
 pub struct Episodes {
-    outages: std::collections::HashMap<String, Episode>,
-    current: std::collections::HashMap<String, OffsetDateTime>,
+    outages: HashMap<String, Episode>,
+    current: HashMap<String, OffsetDateTime>,
+}
+
+/// The file `Episodes::save` writes: every time is RFC 3339, the same as the Go port's.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedEpisodes {
+    outages: BTreeMap<String, SavedEpisode>,
+    current: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedEpisode {
+    start: String,
+    last_seen: String,
+}
+
+fn rfc3339(t: OffsetDateTime) -> String {
+    t.to_offset(time::UtcOffset::UTC)
+        .format(&Rfc3339)
+        .expect("a time always formats")
 }
 
 impl Episodes {
-    /// Rewrites each finding's `since` to the start of the outage it continues.
+    /// Parses what `save` wrote to `path`.
+    pub fn parse(text: &str, path: &Path) -> Result<Episodes, String> {
+        let saved: SavedEpisodes =
+            serde_json::from_str(text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let at = |field: &str, text: &str| {
+            parse_time(field, text).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let mut episodes = Episodes::default();
+        for (id, saved) in saved.outages {
+            let episode = Episode {
+                start: at("start", &saved.start)?,
+                last_seen: at("last_seen", &saved.last_seen)?,
+            };
+            episodes.outages.insert(id, episode);
+        }
+        for (host, since) in saved.current {
+            let since = at("current", &since)?;
+            episodes.current.insert(host, since);
+        }
+        Ok(episodes)
+    }
+
+    /// Writes beside the file and renames over it, so a crash leaves the old state or the new, and
+    /// returns what it wrote.
+    pub fn save(&self, path: &Path) -> Result<String, String> {
+        let saved = SavedEpisodes {
+            outages: self
+                .outages
+                .iter()
+                .map(|(id, episode)| {
+                    let saved = SavedEpisode {
+                        start: rfc3339(episode.start),
+                        last_seen: rfc3339(episode.last_seen),
+                    };
+                    (id.clone(), saved)
+                })
+                .collect(),
+            current: self
+                .current
+                .iter()
+                .map(|(host, since)| (host.clone(), rfc3339(*since)))
+                .collect(),
+        };
+        let text = serde_json::to_string(&saved).expect("the state always serializes");
+        let failed = |e: std::io::Error| format!("writing {}: {e}", path.display());
+        let next = path.with_extension("next");
+        std::fs::write(&next, &text).map_err(failed)?;
+        std::fs::rename(&next, path).map_err(failed)?;
+        Ok(text)
+    }
+
+    /// Rewrites each finding's `since` to the start of the outage it continues. An outage ends
+    /// once no scan has seen it for `RECOVERY_HOLD`, except a host's stale outage, which also
+    /// waits for a scan to see that host's reports current.
     pub fn continue_outages(&mut self, findings: &mut [Finding], now: OffsetDateTime) {
-        self.outages
-            .retain(|_, episode| now - episode.last_seen <= RECOVERY_HOLD);
+        let current = &self.current;
+        self.outages.retain(|id, episode| {
+            now - episode.last_seen <= RECOVERY_HOLD
+                || id
+                    .strip_suffix("/stale")
+                    .is_some_and(|host| !current.contains_key(host))
+        });
         for finding in findings {
             let id = finding.episode();
-            let Some(since) = finding.since_mut() else {
-                continue;
-            };
+            let since = finding.since_mut();
             let episode = self.outages.entry(id).or_insert(Episode {
                 start: *since,
                 last_seen: now,

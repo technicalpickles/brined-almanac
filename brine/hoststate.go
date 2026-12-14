@@ -1,10 +1,12 @@
 package brine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -19,23 +21,92 @@ import (
 	"github.com/technicalpickles/brined-almanac/routing"
 )
 
-// ReportsEnv names the directory host state reports are read from.
-const ReportsEnv = "HOST_STATE_REPORTS"
+// ReportsEnv names the directory host state reports are read from, and EpisodesEnv the file the
+// outages are kept in, DefaultEpisodes when unset.
+const (
+	ReportsEnv      = "HOST_STATE_REPORTS"
+	EpisodesEnv     = "HOST_STATE_EPISODES"
+	DefaultEpisodes = "/var/lib/brined-almanac/host-state/episodes.json"
+)
 
-// HostReports is the reports directory, empty to skip scanning, plus when this process last
-// scanned and the outages it saw. It is always provided, because start-up checks a scan's
-// providers.
+// HostReports is the reports directory, empty to skip scanning, and the file the outages are kept
+// in, plus when this process last scanned and the outages it saw. It is always provided, because
+// start-up checks a scan's providers.
 type HostReports struct {
-	Dir string
+	Dir      string
+	Episodes string
+	// Live is false for a dry run, which reads the episodes file and never writes it.
+	Live bool
 
 	mu       sync.Mutex
 	previous *time.Time
-	episodes hoststate.Episodes
+	// nil until the first scan reads the episodes file.
+	episodes *hoststate.Episodes
+	// file is the episodes file as this process last read or wrote it, nil before either.
+	file []byte
 }
 
-// HostReportsFrom reads ReportsEnv through getenv. Unset and empty both skip.
-func HostReportsFrom(getenv func(string) string) *HostReports {
-	return &HostReports{Dir: getenv(ReportsEnv)}
+// HostReportsFrom reads ReportsEnv and EpisodesEnv through getenv. An empty value is unset.
+func HostReportsFrom(getenv func(string) string, live bool) *HostReports {
+	episodes := getenv(EpisodesEnv)
+	if episodes == "" {
+		episodes = DefaultEpisodes
+	}
+	return &HostReports{Dir: getenv(ReportsEnv), Episodes: episodes, Live: live}
+}
+
+// refresh is the outages to scan with. A file that differs from the one this process last read or
+// wrote is another live run's save (a backfill beside the daemon), so it replaces what this
+// process remembers. Any other file, including a stale one this process failed to replace, leaves
+// the memory alone. On the first scan a file that is missing, unreadable or garbled starts empty
+// and says so, since the cost is one more filing of an outage that was already open, never a lost
+// one.
+func (r *HostReports) refresh() *hoststate.Episodes {
+	var why string
+	data, err := os.ReadFile(r.Episodes)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		why = fmt.Sprintf("there is no episodes file at %s yet", r.Episodes)
+	case err != nil:
+		why = fmt.Sprintf("the episodes file is unusable (reading %s: %v)", r.Episodes, err)
+	case r.file != nil && bytes.Equal(data, r.file):
+	default:
+		r.file = data
+		episodes, err := hoststate.ParseEpisodes(r.Episodes, data)
+		if err != nil {
+			why = fmt.Sprintf("the episodes file is unusable (%v)", err)
+		} else {
+			r.episodes = episodes
+		}
+	}
+	if r.episodes == nil {
+		fmt.Fprintf(os.Stderr, "host-state: %s, so this run remembers no outage; one that was already filed may file once more\n", why)
+		r.episodes = &hoststate.Episodes{}
+	}
+	return r.episodes
+}
+
+// Scan is one scan at now, as ScanFindings with this process's previous scan and outages, or
+// nothing when Dir is empty. Each scan first takes up another live run's save of the episodes
+// file, and a live scan writes it back. A failed write still returns every finding.
+func (r *HostReports) Scan(hosts hoststate.Hosts, now time.Time) []workflow.Found {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	previous := r.previous
+	r.previous = &now
+	if r.Dir == "" {
+		return nil
+	}
+	found := ScanFindings(hosts, r.Dir, now, previous, r.refresh())
+	if r.Live {
+		data, err := r.episodes.Save(r.Episodes)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "host-state: cannot save the episodes (%v); after a restart an open outage may file once more\n", err)
+		} else {
+			r.file = data
+		}
+	}
+	return found
 }
 
 // FindingKind is whether a finding is a failing check or a host gone quiet.
@@ -217,10 +288,6 @@ func scanHostState(_ context.Context, scanner *workflow.Scanner) ([]workflow.Fou
 	if err != nil {
 		return nil, err
 	}
-	reports.mu.Lock()
-	defer reports.mu.Unlock()
-	previous := reports.previous
-	reports.previous = &now
 	if reports.Dir == "" {
 		fmt.Fprintf(os.Stderr, "host-state: %s is not set, skipping\n", ReportsEnv)
 		return nil, nil
@@ -229,7 +296,7 @@ func scanHostState(_ context.Context, scanner *workflow.Scanner) ([]workflow.Fou
 	if err != nil {
 		return nil, err
 	}
-	return ScanFindings(hosts, reports.Dir, now, previous, &reports.episodes), nil
+	return reports.Scan(hosts, now), nil
 }
 
 // ScanFindings is one event per due finding, its delivery ID the finding's key. A file in dir
@@ -248,6 +315,7 @@ func ScanFindings(hosts hoststate.Hosts, dir string, now time.Time, previous *ti
 		}
 		found := hoststate.Candidates(host, read, now, trusted)
 		episodes.ContinueOutages(found, now)
+		episodes.NoteRead(host.Name, read, now)
 		for _, finding := range found {
 			if finding.IsDue(now) {
 				out = append(out, workflow.Scanned[HostFinding](finding.Key(), payloadOf(host, finding)))
@@ -302,9 +370,7 @@ func payloadOf(host hoststate.Host, finding hoststate.Finding) json.RawMessage {
 		payload["status"] = f.Status.String()
 		payload["since"] = hoststate.IsoMinute(f.Since)
 	case *hoststate.StaleFinding:
-		if f.Since != nil {
-			payload["since"] = hoststate.IsoMinute(*f.Since)
-		}
+		payload["since"] = hoststate.IsoMinute(f.Since)
 	}
 	out, err := json.Marshal(payload)
 	if err != nil {
