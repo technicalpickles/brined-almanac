@@ -11,7 +11,8 @@ use brined_almanac::classes::CLASSES;
 use brined_almanac::cutover::{Bugsink, Github};
 use brined_almanac::workflows;
 use brined_almanac::workflows::bugsink_issues::{
-    BugsinkIssues, BugsinkReader, Reading, Unaddressed, facts, policy, unaddressed,
+    BugsinkIssues, BugsinkReader, Destination, Reading, Unaddressed, delivery_id, facts, facts_for,
+    policy, unaddressed,
 };
 use github::tracker::GithubIssues;
 use serde_json::{Value, json};
@@ -165,6 +166,38 @@ fn brineworks_and_gog_route_to_their_repositories() {
     }
 }
 
+/// A deploy with the default must admit nothing again, so GitHub's delivery id is what it was
+/// before the skift destination existed.
+#[test]
+fn github_delivery_ids_are_the_ones_prod_has_already_seen() {
+    assert_eq!(
+        delivery_id(ID, 0, Destination::Github),
+        format!("bugsink:{ID}~0")
+    );
+    assert_eq!(
+        delivery_id(ID, 3, Destination::Github),
+        format!("bugsink:{ID}~3")
+    );
+    assert_ne!(
+        delivery_id(ID, 0, Destination::Skift),
+        delivery_id(ID, 0, Destination::Github)
+    );
+}
+
+#[test]
+fn the_skift_destination_files_to_the_task_project_of_the_same_name() {
+    for (service, target) in [
+        ("brineworks", "task:brineworks"),
+        ("gog", "task:pickleclaw"),
+    ] {
+        let facts = facts_for(&unaddressed_event(service, 0), Destination::Skift);
+        match &policy(&facts)[..] {
+            [Effect::File { target: got, .. }] => assert_eq!(got.to_string(), target),
+            other => panic!("expected one filing, got {}", other.len()),
+        }
+    }
+}
+
 #[test]
 fn the_workflow_key_is_the_issue_and_its_generation() {
     assert_eq!(
@@ -291,6 +324,8 @@ fn runtime_reading(
         bugsink: Bugsink::new(&dsn, "api-token".into()),
         github: with_github.then(|| Github::at(api.origin.clone(), "gh-token".into())),
         live: mode == Mode::Live,
+        destination: Destination::Github,
+        skift: None,
     }));
     Runtime::new(workflows::all(), fx.reading(tracker, reader)).in_mode(mode)
 }

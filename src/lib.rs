@@ -6,6 +6,7 @@ pub mod host_state;
 pub mod providers;
 pub mod resolve_on_close;
 pub mod routing;
+pub mod skift_nodes;
 pub mod taskwarrior;
 pub mod tiers;
 pub mod transcript;

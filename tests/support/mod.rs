@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod api;
+pub mod skift;
 
 use std::cell::Cell;
 use std::fs;

@@ -6,12 +6,34 @@ use serde_json::json;
 
 use crate::bugsink::ship_from;
 use crate::bugsink_api::{Issue, Labels, generation, labels, last_unmuted, seen};
-use crate::classes::{class_named, owner_of};
-use crate::cutover::{self, REPOS};
+use crate::classes::{class_named, owner_of, task_target_of};
+use crate::cutover::{self, Linked, PROJECTS, REPOS};
 use crate::resolve_on_close::{
     MUTE_WAKE_EVENTS, Open, Verdict, decide, mute_comment, resolve_comment,
 };
+use crate::skift_nodes::Nodes;
 use crate::transcript::{Transcripts, read};
+
+/// Where bugsink-issues files its reports, and so which items resolve-on-close reads. GitHub is
+/// the default because the worker that works these reports still lists GitHub issues.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Destination {
+    #[default]
+    Github,
+    Skift,
+}
+
+impl std::str::FromStr for Destination {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        match text {
+            "github" => Ok(Destination::Github),
+            "skift" => Ok(Destination::Skift),
+            _ => Err("BUGSINK_ISSUES_DESTINATION is not github or skift".to_string()),
+        }
+    }
+}
 
 /// Always provided, because almanac checks a scan's providers at startup. `None` means no API
 /// token or no DSN.
@@ -23,6 +45,9 @@ pub struct Reading {
     pub github: Option<cutover::Github>,
     /// A dry run reads and says what it would do, and changes nothing in Bugsink.
     pub live: bool,
+    pub destination: Destination,
+    /// The skift nodes to read beside GitHub's issues. Set exactly when `destination` is skift.
+    pub skift: Option<Nodes>,
 }
 
 clean! {
@@ -83,12 +108,24 @@ pub fn unaddressed(issue: &Issue, class: &str) -> bool {
             .is_some_and(|needed| issue.count >= needed)
 }
 
+/// The delivery id of a Bugsink issue's generation, which the runtime admits once per store.
+/// GitHub's is what it has always been, so a deploy with the default admits nothing again. Skift's
+/// is its own: the store already holds every open report's GitHub id, and sharing it would make
+/// the first scan after the switch drop the report as a duplicate and file no node.
+pub fn delivery_id(issue: &str, generation: u64, destination: Destination) -> String {
+    match destination {
+        Destination::Github => format!("bugsink:{issue}~{generation}"),
+        Destination::Skift => format!("bugsink:{issue}:skift~{generation}"),
+    }
+}
+
 fn scanned(
     issue: &Issue,
     labels: &Labels,
     generation: u64,
     (first_seen, last_seen, ingest_dated): (String, String, bool),
     link: String,
+    destination: Destination,
 ) -> Scanned<Unaddressed> {
     let surfaces: Vec<_> = labels
         .surfaces
@@ -110,29 +147,51 @@ fn scanned(
         "link": link,
         "reason": issue.reason,
     });
-    Scanned::new(format!("bugsink:{}", issue.id), payload).at_state(generation)
+    Scanned::new(delivery_id(&issue.id, generation, destination), payload)
 }
 
-/// Resolves or mutes each open Bugsink issue whose almanac issue was closed, so that the close
-/// never hides the failure's next event. Returns the issues it settled, which the scan must not
-/// report again. Every failure is printed and skipped: GitHub or Bugsink being down must not stop
-/// the filing that follows.
-async fn settle_closed(reading: &Reading, open: &[Issue]) -> BTreeSet<String> {
-    let mut settled = BTreeSet::new();
-    let Some(github) = &reading.github else {
-        eprintln!("bugsink-issues: GITHUB_TOKEN is not set, not resolving closed issues");
-        return settled;
-    };
+/// Every almanac item that links a Bugsink issue, from every source `reading` is set to read.
+/// All or nothing: an error from any source is returned, never skipped, because the items left
+/// out of a partial read could be the newer ones, and `decide` would act on an older close.
+/// `Ok(None)` is a source that is not configured and has to be.
+async fn linked_items(reading: &Reading) -> Result<Option<Vec<Linked>>, String> {
     let mut linked = vec![];
-    for repo in REPOS {
-        match github.linked(repo).await {
-            Ok(found) => linked.extend(found),
-            Err(why) => {
-                eprintln!("bugsink-issues: not resolving closed issues: {why}");
-                return settled;
+    match (&reading.github, reading.destination) {
+        (Some(github), _) => {
+            for repo in REPOS {
+                linked.extend(github.linked(repo).await?);
             }
         }
+        (None, Destination::Github) => {
+            eprintln!("bugsink-issues: GITHUB_TOKEN is not set, not resolving closed issues");
+            return Ok(None);
+        }
+        // Without a token the old issues are unread, which can only leave a Bugsink issue alone:
+        // every node is newer than every GitHub issue it could be mistaken for.
+        (None, Destination::Skift) => {}
     }
+    if let Some(nodes) = &reading.skift {
+        for project in PROJECTS {
+            linked.extend(nodes.linked(project).await?);
+        }
+    }
+    Ok(Some(linked))
+}
+
+/// Resolves or mutes each open Bugsink issue whose almanac issue was closed, or whose skift node
+/// was completed or dropped, so that the close never hides the failure's next event. Returns the
+/// issues it settled, which the scan must not report again. Every failure is printed and skipped:
+/// GitHub, skift or Bugsink being down must not stop the filing that follows.
+async fn settle_closed(reading: &Reading, open: &[Issue]) -> BTreeSet<String> {
+    let mut settled = BTreeSet::new();
+    let linked = match linked_items(reading).await {
+        Ok(Some(linked)) => linked,
+        Ok(None) => return settled,
+        Err(why) => {
+            eprintln!("bugsink-issues: not resolving closed issues: {why}");
+            return settled;
+        }
+    };
     let named: BTreeSet<&str> = linked.iter().map(|l| l.issue.as_str()).collect();
     for issue in open.iter().filter(|i| named.contains(i.id.as_str())) {
         let history = match reading.bugsink.history(issue).await {
@@ -257,7 +316,14 @@ pub async fn scan(scanner: &Scanner) -> Result<Vec<Scanned<Unaddressed>>, StepEr
             }
         };
         let link = bugsink.issue_url(&issue);
-        found.push(scanned(&issue, &labels, generation(&history), when, link));
+        found.push(scanned(
+            &issue,
+            &labels,
+            generation(&history),
+            when,
+            link,
+            reading.destination,
+        ));
     }
     Ok(found)
 }
@@ -274,6 +340,12 @@ pub struct Facts {
 }
 
 pub fn facts(event: &Unaddressed) -> Facts {
+    facts_for(event, Destination::Github)
+}
+
+/// The facts of a filing to `destination`: GitHub files to the repository, skift to the project
+/// of the same name, the way every other task target does.
+pub fn facts_for(event: &Unaddressed, destination: Destination) -> Facts {
     let surfaces: Vec<String> = event
         .surfaces
         .iter()
@@ -303,7 +375,10 @@ pub fn facts(event: &Unaddressed) -> Facts {
     }
     header.push_str(&format!("bugsink: {}\n\nreason:\n", event.link));
     Facts {
-        target: owner_of(&event.service),
+        target: match destination {
+            Destination::Github => owner_of(&event.service),
+            Destination::Skift => task_target_of(&event.service),
+        },
         service: event.service.clone(),
         tool: event.tool.clone(),
         class: event.class.clone(),
@@ -322,8 +397,10 @@ pub fn facts(event: &Unaddressed) -> Facts {
     scan = scan,
     decide = policy,
 )]
-pub async fn bugsink_issues(_cx: &Cx, event: &Unaddressed) -> Result<Facts, Halt> {
-    Ok(facts(event))
+pub async fn bugsink_issues(cx: &Cx, event: &Unaddressed) -> Result<Facts, Halt> {
+    let reader = cx.get::<BugsinkReader>()?;
+    let destination = reader.0.as_ref().map(|r| r.destination).unwrap_or_default();
+    Ok(facts_for(event, destination))
 }
 
 pub fn policy(facts: &Facts) -> Vec<Effect> {
