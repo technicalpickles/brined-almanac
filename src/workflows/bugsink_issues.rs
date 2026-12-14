@@ -205,6 +205,12 @@ pub async fn scan(scanner: &Scanner) -> Result<Vec<Scanned<Unaddressed>>, StepEr
             read.skipped.undated
         );
     }
+    if read.skipped.no_id > 0 {
+        eprintln!(
+            "{shown}: skipped {} failed results with no id",
+            read.skipped.no_id
+        );
+    }
     ship_from(scanner, &read.errors).await?;
 
     let reader = scanner.get::<BugsinkReader>()?;

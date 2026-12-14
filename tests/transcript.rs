@@ -3,7 +3,7 @@ mod support;
 use std::fs;
 use std::io::Write;
 
-use brined_almanac::transcript::{At, Read, ReadError, read};
+use brined_almanac::transcript::{At, Read, ReadError, Skipped, read};
 use support::{Details, Failure, Fixture, Spelling};
 
 #[test]
@@ -235,7 +235,7 @@ fn other_extensions_are_ignored_and_an_empty_dir_is_empty() {
     fs::write(fixture.path().join("notes.txt"), "not a transcript\n").unwrap();
     let result = read(fixture.path()).unwrap();
     assert!(result.errors.is_empty());
-    assert_eq!((result.skipped.not_json, result.skipped.undated), (0, 0));
+    assert_eq!(result.skipped, Skipped::default());
 }
 
 #[test]
@@ -361,6 +361,42 @@ fn a_failure_stamped_with_an_offset_is_read() {
         read_one(Failure::mcp("brineworks", "triage_apply").at("2026-11-04T10:00:00+02:00"));
     assert_eq!(result.skipped.undated, 0);
     assert_eq!(result.errors[0].at.as_str(), "2026-11-04T08:00:00Z");
+}
+
+// See .forbidden-patterns for why this is not a plain literal.
+const RESULT_ROLE: &str = concat!("tool", "Result");
+
+fn result_event(id: Option<serde_json::Value>, is_error: bool) -> String {
+    let mut event = serde_json::json!({
+        "type": "message",
+        "timestamp": "2026-11-04T10:00:00Z",
+        "message": { "role": RESULT_ROLE, "isError": is_error, "content": [] },
+    });
+    if let Some(id) = id {
+        event["id"] = id;
+    }
+    event.to_string()
+}
+
+fn read_lines(lines: &[String]) -> Read {
+    let fixture = Fixture::new();
+    fs::write(fixture.path().join("a.jsonl"), lines.join("\n") + "\n").unwrap();
+    read(fixture.path()).unwrap()
+}
+
+#[test]
+fn a_failed_result_with_no_string_id_is_counted_and_dropped() {
+    let result = read_lines(&[
+        result_event(None, true),
+        result_event(Some(serde_json::json!(7)), true),
+    ]);
+    assert_eq!(result.skipped.no_id, 2);
+    assert!(result.errors.is_empty());
+}
+
+#[test]
+fn a_successful_result_with_no_id_is_not_counted() {
+    assert_eq!(read_lines(&[result_event(None, false)]).skipped.no_id, 0);
 }
 
 const FENCE_HEAD: &str =

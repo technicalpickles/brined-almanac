@@ -40,6 +40,8 @@ pub struct Read {
 pub struct Skipped {
     pub not_json: u64,
     pub undated: u64,
+    /// Failed results with no string `id`, which cannot be told apart from a repeat.
+    pub no_id: u64,
 }
 
 #[derive(Debug)]
@@ -304,6 +306,7 @@ pub fn read(dir: &Path) -> Result<Read, ReadError> {
                 continue;
             }
             let Some(id) = event["id"].as_str() else {
+                skipped.no_id += 1;
                 continue;
             };
             if !seen.insert(id.to_string()) {
