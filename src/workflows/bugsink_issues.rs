@@ -108,12 +108,24 @@ pub fn unaddressed(issue: &Issue, class: &str) -> bool {
             .is_some_and(|needed| issue.count >= needed)
 }
 
+/// The delivery id of a Bugsink issue's generation, which the runtime admits once per store.
+/// GitHub's is what it has always been, so a deploy with the default admits nothing again. Skift's
+/// is its own: the store already holds every open report's GitHub id, and sharing it would make
+/// the first scan after the switch drop the report as a duplicate and file no node.
+pub fn delivery_id(issue: &str, generation: u64, destination: Destination) -> String {
+    match destination {
+        Destination::Github => format!("bugsink:{issue}~{generation}"),
+        Destination::Skift => format!("bugsink:{issue}:skift~{generation}"),
+    }
+}
+
 fn scanned(
     issue: &Issue,
     labels: &Labels,
     generation: u64,
     (first_seen, last_seen, ingest_dated): (String, String, bool),
     link: String,
+    destination: Destination,
 ) -> Scanned<Unaddressed> {
     let surfaces: Vec<_> = labels
         .surfaces
@@ -135,7 +147,7 @@ fn scanned(
         "link": link,
         "reason": issue.reason,
     });
-    Scanned::new(format!("bugsink:{}", issue.id), payload).at_state(generation)
+    Scanned::new(delivery_id(&issue.id, generation, destination), payload)
 }
 
 /// Every almanac item that links a Bugsink issue, from every source `reading` is set to read.
@@ -298,7 +310,14 @@ pub async fn scan(scanner: &Scanner) -> Result<Vec<Scanned<Unaddressed>>, StepEr
             }
         };
         let link = bugsink.issue_url(&issue);
-        found.push(scanned(&issue, &labels, generation(&history), when, link));
+        found.push(scanned(
+            &issue,
+            &labels,
+            generation(&history),
+            when,
+            link,
+            reading.destination,
+        ));
     }
     Ok(found)
 }

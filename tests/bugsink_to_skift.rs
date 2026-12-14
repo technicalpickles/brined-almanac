@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use almanac::prelude::*;
 use almanac::runtime::Runtime;
+use almanac::store::MemoryStore;
 use brined_almanac::bugsink::Dsn;
 use brined_almanac::cutover::{Bugsink, Github};
 use brined_almanac::routing::{AnyTracker, ProjectTargets, Router};
@@ -106,8 +107,11 @@ struct World {
     fx: Fixture,
     api: Api,
     skift: Skift,
-    /// Stands in for GitHub as a place to file: nothing may be posted to it.
+    /// Stands in for GitHub as a place to file. Skift scans must post nothing to it.
     filing_github: Api,
+    /// One store for every daemon of a test, as prod keeps one across a deploy: a delivery id a
+    /// GitHub scan admitted is still seen when the next daemon scans for skift.
+    store: Arc<MemoryStore>,
 }
 
 impl World {
@@ -116,12 +120,24 @@ impl World {
             fx: Fixture::new(),
             api: bugsink().await,
             skift: Skift::serve().await,
-            filing_github: Api::serve(vec![]).await,
+            filing_github: Api::serve(vec![
+                (
+                    "/repos/technicalpickles/brineworks/issues?state=all&labels=almanac&per_page=100",
+                    json!([]),
+                ),
+                ("/repos/technicalpickles/brineworks/issues", json!({})),
+            ])
+            .await,
+            store: Arc::default(),
         }
     }
 
-    /// A fresh daemon: an empty store, the router sending `task:` targets to skift.
+    /// A daemon on the shared store, with the router sending `task:` targets to skift.
     fn runtime(&self, with_github: bool) -> Runtime {
+        self.runtime_to(Destination::Skift, with_github)
+    }
+
+    fn runtime_to(&self, destination: Destination, with_github: bool) -> Runtime {
         let tracker: Arc<dyn Tracker> = Arc::new(Router::new(
             AnyTracker(Box::new(GithubIssues::new(
                 self.filing_github.origin.clone(),
@@ -135,10 +151,20 @@ impl World {
             bugsink: Bugsink::new(&dsn(&self.api), "api-token".into()),
             github: with_github.then(|| Github::at(self.api.origin.clone(), "gh-token".into())),
             live: true,
-            destination: Destination::Skift,
-            skift: Some(Nodes::new(&self.skift.address).unwrap()),
+            destination,
+            skift: (destination == Destination::Skift)
+                .then(|| Nodes::new(&self.skift.address).unwrap()),
         }));
-        Runtime::new(workflows::all(), self.fx.reading(tracker, reader)).in_mode(Mode::Live)
+        Runtime::new(workflows::all(), self.fx.reading(tracker, reader))
+            .in_mode(Mode::Live)
+            .with_store(self.store.clone())
+    }
+
+    /// A scan before the flip, which files a GitHub issue.
+    async fn scan_github(&self) {
+        let rt = self.runtime_to(Destination::Github, true);
+        rt.backfill(None).await.unwrap();
+        rt.settle().await.unwrap();
     }
 
     async fn scan(&self, with_github: bool) -> u64 {
@@ -198,10 +224,8 @@ async fn a_bugsink_issue_files_a_node_and_a_rerun_files_nothing_new() {
         "nothing files to GitHub"
     );
 
-    // The same daemon again: the delivery was seen, so nothing is queued and nothing is filed.
+    // A daemon again on the same store: the delivery was seen, so nothing is queued or filed.
     let rt = w.runtime(true);
-    assert_eq!(rt.backfill(None).await.unwrap().queued, 1);
-    rt.settle().await.unwrap();
     let again = rt.backfill(None).await.unwrap();
     assert_eq!((again.unchanged, again.queued), (1, 0));
     rt.settle().await.unwrap();
@@ -209,6 +233,25 @@ async fn a_bugsink_issue_files_a_node_and_a_rerun_files_nothing_new() {
     assert!(
         w.changes().is_empty(),
         "an open node changes nothing in Bugsink"
+    );
+}
+
+/// The deploy that flips the setting keeps the store, so every open report's GitHub delivery id is
+/// already seen. The skift filing has to be a delivery of its own.
+#[tokio::test]
+async fn the_flip_files_a_node_for_a_report_already_filed_to_github() {
+    let w = World::new().await;
+    on_github(&w.api, vec![]);
+    w.scan_github().await;
+    assert_eq!(w.filing_github.posts().len(), 1);
+    assert!(w.skift.nodes().is_empty());
+
+    w.scan(true).await;
+    assert_eq!(w.skift.nodes().len(), 1);
+    assert_eq!(
+        w.filing_github.posts().len(),
+        1,
+        "and nothing more to GitHub"
     );
 }
 
@@ -280,6 +323,12 @@ async fn a_node_dropped_after_the_issue_woke_is_not_muted_again() {
 async fn after_the_flip() -> World {
     let w = World::new().await;
     on_github(&w.api, vec![old_issue(None)]);
+    w.scan_github().await;
+    assert_eq!(
+        w.filing_github.posts().len(),
+        1,
+        "the report was filed to GitHub first"
+    );
     assert_eq!(
         w.scan(true).await,
         1,
@@ -388,4 +437,45 @@ async fn text_after_the_header_cannot_name_another_bugsink_issue() {
         .unwrap()
         .unwrap();
     assert_eq!(linked.issue, ID);
+}
+
+#[tokio::test]
+async fn a_rerun_after_the_flip_files_nothing_more_to_either_side() {
+    let w = after_the_flip().await;
+    w.scan(true).await;
+    w.scan(true).await;
+    assert_eq!(w.skift.nodes().len(), 1);
+    assert_eq!(w.filing_github.posts().len(), 1);
+    assert!(w.changes().is_empty());
+}
+
+/// Rolling back to GitHub: the store has seen the GitHub delivery id of every report filed before
+/// the flip, so those are not filed again. A regression that arrived after the flip was only ever
+/// delivered to skift, so it does get its GitHub issue.
+#[tokio::test]
+async fn rolling_back_to_github_refiles_only_what_github_never_saw() {
+    let w = after_the_flip().await;
+    w.scan_github().await;
+    assert_eq!(
+        w.filing_github.posts().len(),
+        1,
+        "the first report is not filed again"
+    );
+
+    w.api.route(
+        &format!("/api/canonical/0/issue-history/?issue={ID}"),
+        json!({"next": null, "results": [
+            {"kind": "regressed", "timestamp": "2026-12-12T00:00:00Z"},
+            {"kind": "resolved", "timestamp": "2026-12-11T12:00:00Z"},
+            {"kind": "first_seen", "timestamp": "2026-11-09T20:00:00Z"},
+        ]}),
+    );
+    w.scan(true).await;
+    assert_eq!(w.skift.nodes().len(), 2, "the regression files a node");
+    w.scan_github().await;
+    assert_eq!(
+        w.filing_github.posts().len(),
+        2,
+        "and a GitHub issue after the rollback"
+    );
 }

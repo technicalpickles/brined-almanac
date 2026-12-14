@@ -11,8 +11,8 @@ use brined_almanac::classes::CLASSES;
 use brined_almanac::cutover::{Bugsink, Github};
 use brined_almanac::workflows;
 use brined_almanac::workflows::bugsink_issues::{
-    BugsinkIssues, BugsinkReader, Destination, Reading, Unaddressed, facts, facts_for, policy,
-    unaddressed,
+    BugsinkIssues, BugsinkReader, Destination, Reading, Unaddressed, delivery_id, facts, facts_for,
+    policy, unaddressed,
 };
 use github::tracker::GithubIssues;
 use serde_json::{Value, json};
@@ -164,6 +164,24 @@ fn brineworks_and_gog_route_to_their_repositories() {
             other => panic!("expected one filing, got {}", other.len()),
         }
     }
+}
+
+/// A deploy with the default must admit nothing again, so GitHub's delivery id is what it was
+/// before the skift destination existed.
+#[test]
+fn github_delivery_ids_are_the_ones_prod_has_already_seen() {
+    assert_eq!(
+        delivery_id(ID, 0, Destination::Github),
+        format!("bugsink:{ID}~0")
+    );
+    assert_eq!(
+        delivery_id(ID, 3, Destination::Github),
+        format!("bugsink:{ID}~3")
+    );
+    assert_ne!(
+        delivery_id(ID, 0, Destination::Skift),
+        delivery_id(ID, 0, Destination::Github)
+    );
 }
 
 #[test]

@@ -129,9 +129,9 @@ Parked handoffs are work like any other. When parked-handoffs sorts one as resum
   - **What the switch still needs, in order:**
     1. Deploy this build with the default. Nothing changes.
     2. Land farmhand's move to skift (skift node brined-almanac#74) with the flip, since farmhand has to read nodes before reports move.
-    3. Set `BUGSINK_ISSUES_DESTINATION=skift` in prod.env and redeploy. One setting switches both halves. The first scan files a node for every Bugsink issue still unaddressed, beside its open GitHub issue, and reads both from then on.
-    4. Close the old GitHub issues with a link to their node. Each is older than its node, so closing one resolves nothing.
-    5. To go back to `github`, finish or drop the open nodes first. The default reads no nodes, so an open node would look absent and an old closed issue could resolve its Bugsink issue.
+    3. Set `BUGSINK_ISSUES_DESTINATION=skift` in prod.env and redeploy. One setting switches both halves. The runtime admits each delivery id once per store, and the store already holds every open report's GitHub id, so skift deliveries have ids of their own (`bugsink:<issue>:skift~<generation>`). The first scan then files a node for every Bugsink issue still unaddressed, beside its open GitHub issue, and reads both from then on. GitHub's ids are unchanged, so a deploy with the default admits nothing again.
+    4. Close an old GitHub issue only after confirming its node exists: list the project's nodes (`skift node list -p brineworks --label almanac`) and find the one whose body links the same Bugsink issue, then close the issue with a link to that node. An old issue closed as completed with no newer node resolves its Bugsink issue. With the node open, the node is newer and the close resolves nothing.
+    5. To go back to `github`, finish or drop the open nodes first. The default reads no nodes, so an open node would look absent and an old closed issue could resolve its Bugsink issue. The store has seen the GitHub id of every report filed before the switch, so the rollback files no GitHub issue again for those. It files one for a report that first crossed its threshold, or regressed, after the switch, because only the skift id was admitted for it.
 - **Model:** none.
 - **Design:** [the tracker consumer plan](superpowers/plans/2026-11-10-tracker-consumer.md). It replaced the per-day `tool-failures` filer of [the tool error scan design](superpowers/specs/2026-11-06-tool-error-scan-design.md).
 
