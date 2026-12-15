@@ -46,13 +46,14 @@ cat >"$TMP/bin/systemd-notify" <<STUB
 #!/usr/bin/env bash
 echo "\$* \$(cat "$TMP/run/forge-token")" >>"$TMP/ready"
 STUB
-# One stubbed sleep is worth the seconds asked for, and waits for the test to allow it.
+# One stubbed sleep is worth the seconds asked for, and waits for the test to allow it. Each start has
+# a clock of its own, because a stopped script leaves its sleep behind, and that can still move a clock.
 cat >"$TMP/bin/sleep" <<STUB
 #!/usr/bin/env bash
-until [ "\$(cat "$TMP/now")" -lt "\$(cat "$TMP/until")" ]; do $real_sleep 0.02; done
-echo \$((\$(cat "$TMP/now") + \$1)) >"$TMP/now.new" && mv "$TMP/now.new" "$TMP/now"
+until [ "\$(cat "\$CLOCK/now")" -lt "\$(cat "\$CLOCK/until")" ]; do $real_sleep 0.02; done
+echo \$((\$(cat "\$CLOCK/now") + \$1)) >"\$CLOCK/now.new" && mv "\$CLOCK/now.new" "\$CLOCK/now"
 STUB
-printf '#!/usr/bin/env bash\ncat "%s"\n' "$TMP/now" >"$TMP/bin/date"
+printf '#!/usr/bin/env bash\ncat "$CLOCK/now"\n' >"$TMP/bin/date"
 # Says how long it was given, and with mint-hangs there, gives up as a real one would at the limit.
 cat >"$TMP/bin/timeout" <<STUB
 #!/usr/bin/env bash
@@ -79,15 +80,17 @@ start() {
   rm -rf "$TMP"/{run,argv,bodies,revoked,ready,op-broken,github-down,limits,mint-hangs}
   mkdir "$TMP/run"
   [ $# -eq 0 ] || touch "$TMP/$1"
-  echo 1000000 | tee "$TMP/now" >"$TMP/until"
+  export CLOCK
+  CLOCK=$(mktemp -d "$TMP/clock.XXXXXX")
+  echo 1000000 | tee "$CLOCK/now" >"$CLOCK/until"
   (umask 027 && OP_TOKEN_FILE="$TMP/op-token" RUNTIME_DIRECTORY="$TMP/run" exec "$here/mill-token" sb) \
     >"$TMP/out" 2>&1 &
   pid=$!
 }
 # minutes <n>: let the clock run to n minutes, and the script get through what happens by then.
 minutes() {
-  echo $((1000000 + $1 * 60)) >"$TMP/until.new" && mv "$TMP/until.new" "$TMP/until"
-  wait_for '[ "$(cat "$TMP/now")" -ge "$(cat "$TMP/until")" ] || ! kill -0 "$pid" 2>/dev/null'
+  echo $((1000000 + $1 * 60)) >"$CLOCK/until.new" && mv "$CLOCK/until.new" "$CLOCK/until"
+  wait_for '[ "$(cat "$CLOCK/now")" -ge "$(cat "$CLOCK/until")" ] || ! kill -0 "$pid" 2>/dev/null'
   "$real_sleep" 0.5
 }
 ended() { rc=0; wait "$pid" || rc=$?; pid=''; }
@@ -106,7 +109,7 @@ minutes 41
 check "41 minutes: a fresh one" ghs_stub2 "$(token)"
 check "nothing but the token in its directory" forge-token "$(ls -A "$TMP/run")"
 kill -TERM "$pid"
-echo 9999999999 >"$TMP/until"
+echo 9999999999 >"$CLOCK/until"
 ended
 check "stop: exits 0, file gone" "0 none" "$rc $(token)"
 check "stop: both tokens revoked" "ghs_stub2 ghs_stub1" "$(tr '\n' ' ' <"$TMP/revoked" | sed 's/ $//')"
@@ -147,10 +150,10 @@ check "and stops before the hour" "1 none" "$rc $(token)"
 # back <minutes>: the clock jumps back that far, then one stubbed sleep happens.
 back() {
   local now
-  now=$(($(cat "$TMP/now") - $1 * 60))
-  echo $((now + 30)) >"$TMP/until.new" && echo "$now" >"$TMP/now.new"
-  mv "$TMP/until.new" "$TMP/until" && mv "$TMP/now.new" "$TMP/now"
-  wait_for '[ "$(cat "$TMP/now")" -ge "$(cat "$TMP/until")" ] || ! kill -0 "$pid" 2>/dev/null'
+  now=$(($(cat "$CLOCK/now") - $1 * 60))
+  echo $((now + 30)) >"$CLOCK/until.new" && echo "$now" >"$CLOCK/now.new"
+  mv "$CLOCK/until.new" "$CLOCK/until" && mv "$CLOCK/now.new" "$CLOCK/now"
+  wait_for '[ "$(cat "$CLOCK/now")" -ge "$(cat "$CLOCK/until")" ] || ! kill -0 "$pid" 2>/dev/null'
   "$real_sleep" 0.5
 }
 start
