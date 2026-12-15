@@ -56,11 +56,12 @@ Almanac files work, and workers claim it, both through one backlog ([ADR 0003](a
 - The router sends `task:` targets to the skift tracker instead of taskwarrior. Built: `SKIFT_ADDRESS` puts skift on the tasks side, under the bare project name the import uses. Live in prod since 2026-12-10: the import ran and prod.env carries `SKIFT_ADDRESS`.
 - Done 2026-12-10: the skift tracker labels a node `untrusted-input` when its body quotes `Untrusted` text ([steading-ai/almanac#46](https://github.com/steading-ai/almanac/pull/46)), and the almanac pin moved to `be8e7b3` to pick it up. Nodes filed before the bump carry no label, and no worker refuses on it yet, so it changes nothing about claims until farmhand does
 - The taskwarrior import, [dotfiles#152](https://github.com/technicalpickles/dotfiles/pull/152), applied once. Tasks almanac filed keep their keys as `almanac-key:` labels, so the first scan after the import files nothing new
-- farmhand claims from skift's ready set with a lease, and its hold lines, `.awaiting-<repo>` markers and `checks/almanac-awaiting` go away
-- The farmhand skill reads nodes instead of `gh issue list` and `task export`
+- farmhand claims from skift with a lease, and its hold lines, `.awaiting-<repo>` markers and `checks/almanac-awaiting` go away
+  - Built, off by default: `FARMHAND_SOURCE=skift` claims one node, works it, comments and releases it (brined-almanac#74)
+  - Still to do: the VM's access to skift (brined-almanac#108), the [switch](runbooks/almanac-runner.md#moving-farmhand-to-skift), harvesting case records from nodes, and then removing the GitHub path with its hold lines and markers
 - Decided 2026-12-08: bugsink-issues files skift nodes too, and resolve-on-close watches node completion ([workflows.md](workflows.md) "bugsink-issues" has the switch order)
   - Built, off by default: `BUGSINK_ISSUES_DESTINATION=skift` files nodes and makes resolve-on-close read nodes and GitHub issues together (brined-almanac#76)
-  - Still to do, in order: farmhand reads nodes (brined-almanac#74), set the destination to `skift` in prod.env, close the old GitHub issues with a link to their node
+  - Still to do, in order: switch farmhand to skift (above), set the destination to `skift` in prod.env, close the old GitHub issues with a link to their node
 - Decided 2026-12-08: the skift tracker lands in Rust only, which stays in service, and the Go port records it as a gap ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md))
 
 **Done when** a scan files to skift, a rerun files nothing new, a worker tick claims a ready node and releases it with its result written on the node, and no workflow or worker reads taskwarrior.

@@ -193,6 +193,105 @@ settings. A 422 saying "The permissions requested are not granted to this instal
 App lacks one of the permissions the minter asks for (Issues write, Contents read, Pull requests
 read, Metadata read): add it on the App's page, then accept the change on the installation.
 
+## Moving farmhand to skift
+
+**Not done.** As of 2026-12-15 farmhand reads GitHub issues and the VM can't reach skift. These are the steps for Josh, in order. Nothing here happens by merging code: the source is `FARMHAND_SOURCE` in the VM's env file, and without it farmhand reads GitHub. [workflows.md](../workflows.md#farmhand) says what farmhand does with a node.
+
+### 1. Give the VM access to skift (brined-almanac#108)
+
+1. Decide the identity. The recommendation is a tailnet node for the VM, bound to a skift principal of its own, so its writes have their own name and can be cut off without touching the Mac. Two limits to know first:
+   - `skift admin bootstrap` in 0.5.3 only makes `user` principals, and a `user` may complete, drop and hold any node. farmhand's code never does, but skift wouldn't stop it. An `agent` principal is limited to the node it holds, and farmhand's calls work as one (checked 2026-12-15 on a throwaway skift). Making one needs a change in skift.
+   - skift knows the VM by its tailnet node, so every process on the VM has that access, the model's session included ([open question](../open-questions.md#is-comment-only-enough-for-farmhand-on-untrusted-input)).
+2. Install Tailscale in the VM and join it with a tagged, single-use auth key. Allow that tag to reach skift and nothing else on the tailnet.
+3. On the VM, print its stable id: `tailscale status --json | jq -r .Self.ID`.
+4. On the skift host, bind it. Use a uid no other principal has: reusing one binds the VM to that principal. The command needs skift's database URL, as [skift's deploying guide](https://github.com/steading-ai/skift/blob/main/docs/deploying.md#serve-callers-on-other-machines) shows.
+
+   ```bash
+   skift admin bootstrap <unused uid> technicalpickles --tailscale-node <stable id>
+   ```
+
+5. Pin skift in `runner/mise.toml`, through a PR: `"github:steading-ai/skift" = "0.5.3"`. The first tick that reads skift installs it.
+6. In the VM as `runner`, add skift's address to `~/.config/almanac-runner/env`. `scripts/runner-vm-bootstrap` keeps this line and the one in the next part when it rewrites the file.
+
+   ```bash
+   SKIFT_ADDRESS=http://<skift host>.<tailnet>.ts.net
+   ```
+
+### 2. Switch
+
+1. Decide the GitHub reports that already have a result, with `scripts/almanac-close`. The switch files a node for every Bugsink issue still open, worked or not, and farmhand works each node once. A report closed first doesn't cost a second run.
+2. Pause both timers ("Pausing" below).
+3. Set `BUGSINK_ISSUES_DESTINATION=skift` in prod.env and redeploy, as step 3 of [bugsink-issues](../workflows.md#bugsink-issues) says. Wait for a scan, then check the nodes are there:
+
+   ```bash
+   skift node list -p brineworks -l almanac -l untrusted-input --status open
+   ```
+
+4. In the VM as `runner`, add `FARMHAND_SOURCE=skift` to `~/.config/almanac-runner/env`.
+5. Do a dry run. It reads skift, claims nothing and posts nothing. It does start a model session.
+
+   ```bash
+   systemd-run --user --unit=farmhand-skift-check --collect ~/brined-almanac/scripts/farmhand-run brineworks --dry-run
+   journalctl --user --since -15min
+   ```
+
+   The last line names the `comment.md` it would have posted. Read it.
+6. Run one for real: the same command without `--dry-run`. The log should say `claimed brineworks#N` and then `commented on brineworks#N`. `skift node show brineworks#N` should show the comment and no claim.
+7. Start both timers.
+8. Close each old GitHub issue once its node exists, as step 4 of [bugsink-issues](../workflows.md#bugsink-issues) says.
+
+### Deciding a worked node
+
+Read the latest comment, then do one of these from the Mac. `scripts/almanac-close` is only for GitHub issues.
+
+| The `close` map says | Command | Bugsink |
+|---|---|---|
+| `completed` | `skift complete brineworks#N --result "<why>"` | resolved |
+| `not-planned` | `skift drop brineworks#N --reason other --detail "<why>"` | muted |
+| `hold until <slug#M>` | `skift link <slug#M> brineworks#N` | nothing yet |
+
+To have farmhand work a node again, resolve its result comments. skift has no command for that, only a patch operation, so this finds them and builds the patch. With no result to resolve it answers `a patch needs at least one operation`.
+
+```bash
+skift node show brineworks#N \
+  | jq '{ops: [.comments[]? | select(.resolved_at == null and (.body | test("(?m)^#[ \\t]*almanac-case"))) | {resolve_comment: {comment_id: .id}}]}' \
+  | skift patch apply - -p brineworks
+```
+
+### Going back
+
+Remove `FARMHAND_SOURCE` from the env file. The next tick reads GitHub. Reports filed while the destination was `skift` exist only as nodes, so put `BUGSINK_ISSUES_DESTINATION` back too, with step 5 of [bugsink-issues](../workflows.md#bugsink-issues).
+
+### When a skift tick fails
+
+| Journal says | Cause | Fix |
+|---|---|---|
+| `could not list almanac nodes` | skift is down, or the VM isn't bound to a principal. The line above it has skift's own error | In the VM as `runner`, from `~`: `mise exec -- skift doctor --address <the SKIFT_ADDRESS in the env file>` |
+| `skift ... did not answer in 60s` | skift took the call and sent nothing back | Look at the service on the skift host. The next tick tries again |
+| `did not answer ... with ...` | skift, or something in front of it, sent an answer farmhand can't read. The line quotes the start of it | Run the same read by hand. If skift changed its answer, `scripts/farmhand-skift.sh` has to follow |
+| `could not tell whether ... was claimed` | The claim and the question after it both got no answer | Nothing. If there is a lease, it runs out within 15 minutes |
+| `mise has no skift` | `runner/mise.toml` doesn't pin it | Part 1, step 5 |
+| `lost the lease` | Renewals failed for 15 minutes, or someone released it. The run was stopped and nothing was posted. The line above it has the last error | Nothing, unless it repeats |
+| `passing over brineworks#N: another ready node shares its almanac-key`, and the tick fails with `nothing left to claim` once only such nodes are left | A claim names a node by that label, so it can't choose between two ready nodes that share one. The rest of the queue is still worked | Find the pair and retire one (below) |
+| `the run wrote no ...comment.md`, or `refused ...` | The run ended without a comment that passes the checks. The node went back and the next tick takes it again | Read the file in `~/brined-almanac/.scratch/` |
+| `skip: another worker holds` | Another `almanac` node in that project is claimed | Nothing, or release that claim (below) |
+
+To find nodes that share an `almanac-key`, and retire the spare one, `brineworks#M`. Clear its labels first: dropping a node that still has the `almanac` label mutes its Bugsink issue.
+
+```bash
+skift node show brineworks#N | jq -r '.node.labels[]'
+skift node list -p brineworks -l almanac-key:<hash> --status open | jq -r '.nodes[].reference'
+skift update brineworks#M --label ''
+skift drop brineworks#M --reason superseded --detail "same finding as brineworks#N"
+```
+
+To release a claim nobody is working on:
+
+```bash
+skift node show brineworks#N | jq -r .lease.id
+skift release <that id> --reason preempted
+```
+
 ## The yearly Claude token
 
 `claude setup-token` tokens last a year. Before the date noted in the `claude-setup-token` item,

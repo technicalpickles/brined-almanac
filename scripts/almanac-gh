@@ -13,6 +13,7 @@
 #   scripts/almanac-gh search-code <repo> <query> [--filename <f>] [--extension <e>] [--language <l>] [--json <fields>] [--jq <expr>] [--limit <n>]
 #   scripts/almanac-gh comment <repo> <issue-number> <body-file>
 #   scripts/almanac-gh create <repo> <title> <body-file> [<label>...]
+#   scripts/almanac-gh check-body <body-file>
 #
 # <repo> is brineworks or pickleclaw. <path> is relative to repos/technicalpickles/<repo>/ and
 # may carry a query string. <body-file> must be a regular file under this checkout's .scratch/.
@@ -200,6 +201,12 @@ case $cmd in
       labels+=("--label=$l")
     done
     exec gh issue create -R "technicalpickles/$repo" "--title=$title" --body-file "$body" ${labels[@]+"${labels[@]}"}
+    ;;
+  # The checks comment makes, for scripts/farmhand-skift.sh to make before it posts to a skift node.
+  check-body)
+    [[ $# -eq 1 ]] || usage
+    body=$(check_body_file "$1")
+    check_no_media "$body"
     ;;
   *) usage ;;
 esac
