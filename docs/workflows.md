@@ -76,13 +76,13 @@ A worker is whatever claims nodes from the backlog and does the work. It is a sl
 
 In these docs a worker never means almanac's `Worker` agent profile, which is a capability level for an agent almanac runs inside a workflow.
 
-[mill-tick](mill-tick.md) is what would hand a security finding to mill. It's off, and that page says what a first run needs and what it doesn't protect against.
+[mill-tick](mill-tick.md) is what would hand a security finding to mill. It's off, and that page says what a first run needs and what it doesn't protect against. [ADR 0004](adrs/0004-run-stock-mill-behind-a-tick.md) says why it's built that way.
 
 ### The worker contract
 
 Almanac relies on every worker doing these things, whatever runs it.
 
-- **Claims only what it may.** Ready nodes in fair-game projects, never one labelled `mine`. A repository is fair game or it isn't, declared next to its tier. brineworks and pickleclaw are fair game today. Others join once workers have earned it there.
+- **Claims only what it may.** Ready nodes in fair-game projects, never one labelled `mine`. A repository is fair game for a worker or it isn't. brineworks and pickleclaw are fair game for farmhand today, and its scripts name them. For mill it is declared next to the tier ([tiers.md](tiers.md#what-a-worker-may-take)), and no repository declares it yet. Others join once workers have earned it there.
 - **Holds a claim while it works.** On skift that is a lease, renewed while the work runs, so two workers never hold the same node. At most one worker per repository, so two never edit the same files.
 - **Asks the budget rule before each claim.** `scripts/budget-check` reads `budget.toml` and the transcript ages and says whether a run may start ([vision.md](vision.md) "The budget rule"). A worker that can't call it doesn't run unattended.
 - **Enforces, not just promises, when the input is hostile.** Almanac quotes text an attacker could have written, like a transcript line, a CI log, or someone else's issue body, as a fenced block in the node, and labels the node `untrusted-input`. Almanac tracks that text by type up to the tracker. Past it, the worker has to hold the same line almanac's own `Fixer` agents do (upstream's principle 5 and [ADR 1](https://github.com/steading-ai/almanac/blob/main/docs/adrs/0001-agent-sandbox.md)), by enforcement, not by a sentence in a prompt:

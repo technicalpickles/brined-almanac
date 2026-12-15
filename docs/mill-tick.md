@@ -6,7 +6,7 @@ Without `--run` it prints its decision and reads skift, nothing more. The refusa
 
 ## What it doesn't protect against
 
-There is no sandbox, by choice. mill runs as it is on its `main`.
+There is no sandbox, by choice ([ADR 0004](adrs/0004-run-stock-mill-behind-a-tick.md)). mill runs as it is on its `main`.
 
 - **The agent can read the GitHub token.** mill reads the token from a file in `$CREDENTIALS_DIRECTORY`. The tick passes mill an allowlist of variables and `--env-mode strict`, so neither the token nor that path is in the agent's environment. The agent runs as the same account, though, so it can find and read the file, and everything else the account can read. The token reaches one repository and lasts an hour at most.
 - **The agent has the network.** With the point above, mill doesn't meet the untrusted-input clause of [the worker contract](workflows.md#the-worker-contract). Every security finding counts as untrusted input, so mill takes nothing until a repository declares both `fair_game` and `untrusted_input`, and declaring the second one accepts this gap.
