@@ -13,6 +13,8 @@ permissions=contents=write,pull_requests=write,checks=read,statuses=read,metadat
 # A token lasts an hour. The clock on the wall decides, as GitHub's does: the VM stops when the Mac sleeps.
 renew_after=$((40 * 60))
 give_up_after=$((55 * 60))
+# One mint, op and GitHub together. A renewal that hangs counts as one that failed.
+mint_seconds=120
 
 die() { echo "mill-token: $*" >&2; exit 1; }
 
@@ -33,7 +35,8 @@ revoke() {
 }
 
 finish() {
-  rm -f "$token_file" "$token_file.new"
+  # Revoke whatever the file's fate, so an error here doesn't end this early.
+  rm -f "$token_file" "$token_file.new" || true
   revoke "$token"
   revoke "$previous"
 }
@@ -42,10 +45,15 @@ trap 'exit 0' TERM INT
 
 mint() {
   local fresh
-  fresh=$(OP_SERVICE_ACCOUNT_TOKEN=$op_token "$minter" --vault "$vault" --permissions "$permissions" "$repo") || return 1
-  previous=$token token=$fresh
+  fresh=$(OP_SERVICE_ACCOUNT_TOKEN=$op_token timeout "$mint_seconds" \
+    "$minter" --vault "$vault" --permissions "$permissions" "$repo") || return 1
   # One rename, so mill never reads half a token. The unit's UMask and Group make it root:mill 0640.
-  printf '%s\n' "$token" >"$token_file.new" && mv "$token_file.new" "$token_file" || return 1
+  # A file that can't be written won't be on the next try either, so that ends the unit.
+  if ! { printf '%s\n' "$fresh" >"$token_file.new" && mv "$token_file.new" "$token_file"; }; then
+    revoke "$fresh"
+    die "can't write $token_file"
+  fi
+  previous=$token token=$fresh
   minted=$(date +%s)
   echo "mill-token: minted a token for $repo"
 }
@@ -58,6 +66,8 @@ while :; do
   sleep 30 &
   wait $! || true
   age=$(($(date +%s) - minted))
+  # A clock that went back says nothing about the token's age, so renew now and stop if that fails.
+  ((age >= 0)) || age=$give_up_after
   ((age >= renew_after)) || continue
   mint && continue
   ((age < give_up_after)) || die "the token for $repo is $((age / 60)) minutes old and can't be renewed"

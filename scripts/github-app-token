@@ -61,7 +61,7 @@ api_call() {
   local step=$1 resp code body hint=
   shift
   resp=$(printf 'Authorization: Bearer %s\n' "$jwt" \
-    | curl -sS -H @- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+    | curl -sS --max-time 30 -H @- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
       -w '\n%{http_code}' "$@") || die "$step: request failed (network or TLS)"
   code=${resp##*$'\n'}
   body=${resp%$'\n'*}

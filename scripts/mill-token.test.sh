@@ -53,6 +53,14 @@ until [ "\$(cat "$TMP/now")" -lt "\$(cat "$TMP/until")" ]; do $real_sleep 0.02; 
 echo \$((\$(cat "$TMP/now") + \$1)) >"$TMP/now.new" && mv "$TMP/now.new" "$TMP/now"
 STUB
 printf '#!/usr/bin/env bash\ncat "%s"\n' "$TMP/now" >"$TMP/bin/date"
+# Says how long it was given, and with mint-hangs there, gives up as a real one would at the limit.
+cat >"$TMP/bin/timeout" <<STUB
+#!/usr/bin/env bash
+echo "timeout \$1" >>"$TMP/limits"
+[ ! -e "$TMP/mint-hangs" ] || exit 124
+shift
+exec "\$@"
+STUB
 chmod +x "$TMP/bin"/*
 export PATH="$TMP/bin:$PATH"
 
@@ -68,7 +76,7 @@ wait_for() { for _ in $(seq 1 500); do if eval "$1"; then return 0; fi; "$real_s
 
 # start [op-broken]: run the script for one repository, with the clock stopped at 0 minutes.
 start() {
-  rm -rf "$TMP"/{run,argv,bodies,revoked,ready,op-broken,github-down}
+  rm -rf "$TMP"/{run,argv,bodies,revoked,ready,op-broken,github-down,limits,mint-hangs}
   mkdir "$TMP/run"
   [ $# -eq 0 ] || touch "$TMP/$1"
   echo 1000000 | tee "$TMP/now" >"$TMP/until"
@@ -124,6 +132,43 @@ check "GitHub can't be reached to revoke: says so" yes "$(grep -q 'could not rev
 start op-broken
 ended
 check "first token fails: exits 1, never says ready, no file" "1 0 none" "$rc $(lines "$TMP/ready") $(token)"
+
+start
+wait_for '[ -e "$TMP/ready" ]'
+check "each mint has a time limit" "timeout 120" "$(sort -u "$TMP/limits")"
+touch "$TMP/mint-hangs"
+minutes 45
+check "a mint that runs out of time: keeps the old token and tries again" "ghs_stub1 yes" \
+  "$(token) $(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
+minutes 60
+ended
+check "and stops before the hour" "1 none" "$rc $(token)"
+
+# back <minutes>: the clock jumps back that far, then one stubbed sleep happens.
+back() {
+  local now
+  now=$(($(cat "$TMP/now") - $1 * 60))
+  echo $((now + 30)) >"$TMP/until.new" && echo "$now" >"$TMP/now.new"
+  mv "$TMP/until.new" "$TMP/until" && mv "$TMP/now.new" "$TMP/now"
+  wait_for '[ "$(cat "$TMP/now")" -ge "$(cat "$TMP/until")" ] || ! kill -0 "$pid" 2>/dev/null'
+  "$real_sleep" 0.5
+}
+start
+wait_for '[ -e "$TMP/ready" ]'
+back 60
+check "the clock goes back an hour: renews at once" ghs_stub2 "$(token)"
+touch "$TMP/op-broken"
+back 60
+ended
+check "and when that renewal fails: exits 1, file gone" "1 none" "$rc $(token)"
+
+start
+wait_for '[ -e "$TMP/ready" ]'
+mkdir "$TMP/run/forge-token.new"
+minutes 41
+ended
+check "the file can't be written: exits 1 after one mint, file gone" "1 2 none" "$rc $(lines "$TMP/bodies") $(token)"
+check "  and every token it minted is revoked" "ghs_stub1 ghs_stub2" "$(sort "$TMP/revoked" | tr '\n' ' ' | sed 's/ $//')"
 
 # github-app-token --check: says what the App is and where it's installed, and never asks for a token.
 for case in '200|[]|0 app: stub-app permissions: contents=write,metadata=read installed on: nothing ' \
