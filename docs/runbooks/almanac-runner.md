@@ -247,10 +247,16 @@ Read the latest comment, then do one of these from the Mac. `scripts/almanac-clo
 | The `close` map says | Command | Bugsink |
 |---|---|---|
 | `completed` | `skift complete brineworks#N --result "<why>"` | resolved |
-| `not-planned` | `skift drop brineworks#N --reason "<why>"` | muted |
+| `not-planned` | `skift drop brineworks#N --reason other --detail "<why>"` | muted |
 | `hold until <slug#M>` | `skift link <slug#M> brineworks#N` | nothing yet |
 
-To have farmhand work a node again, resolve its result comment.
+To have farmhand work a node again, resolve its result comments. skift has no command for that, only a patch operation, so this finds them and builds the patch. With no result to resolve it answers `a patch needs at least one operation`.
+
+```bash
+skift node show brineworks#N \
+  | jq '{ops: [.comments[]? | select(.resolved_at == null and (.body | test("(?m)^#[ \\t]*almanac-case"))) | {resolve_comment: {comment_id: .id}}]}' \
+  | skift patch apply - -p brineworks
+```
 
 ### Going back
 
@@ -260,11 +266,31 @@ Remove `FARMHAND_SOURCE` from the env file. The next tick reads GitHub. Reports 
 
 | Journal says | Cause | Fix |
 |---|---|---|
-| `could not list almanac nodes` | skift is down, or the VM isn't bound to a principal. The line above it has skift's own error | `skift doctor` in the VM |
+| `could not list almanac nodes` | skift is down, or the VM isn't bound to a principal. The line above it has skift's own error | In the VM as `runner`, from `~`: `mise exec -- skift doctor --address <the SKIFT_ADDRESS in the env file>` |
+| `skift ... did not answer in 60s` | skift took the call and sent nothing back | Look at the service on the skift host. The next tick tries again |
+| `did not answer ... with ...` | skift, or something in front of it, sent an answer farmhand can't read. The line quotes the start of it | Run the same read by hand. If skift changed its answer, `scripts/farmhand-skift.sh` has to follow |
+| `could not tell whether ... was claimed` | The claim and the question after it both got no answer | Nothing. If there is a lease, it runs out within 15 minutes |
 | `mise has no skift` | `runner/mise.toml` doesn't pin it | Part 1, step 5 |
-| `lost the lease` | Renewals failed for 15 minutes, or someone released it. The run was stopped and nothing was posted | Nothing, unless it repeats |
+| `lost the lease` | Renewals failed for 15 minutes, or someone released it. The run was stopped and nothing was posted. The line above it has the last error | Nothing, unless it repeats |
+| `passing over brineworks#N: another ready node shares its almanac-key`, and the tick fails with `nothing left to claim` once only such nodes are left | A claim names a node by that label, so it can't choose between two ready nodes that share one. The rest of the queue is still worked | Find the pair and retire one (below) |
 | `the run wrote no ...comment.md`, or `refused ...` | The run ended without a comment that passes the checks. The node went back and the next tick takes it again | Read the file in `~/brined-almanac/.scratch/` |
-| `skip: another worker holds` | Another `almanac` node in that project is claimed | Nothing, or release that claim |
+| `skip: another worker holds` | Another `almanac` node in that project is claimed | Nothing, or release that claim (below) |
+
+To find nodes that share an `almanac-key`, and retire the spare one, `brineworks#M`. Clear its labels first: dropping a node that still has the `almanac` label mutes its Bugsink issue.
+
+```bash
+skift node show brineworks#N | jq -r '.node.labels[]'
+skift node list -p brineworks -l almanac-key:<hash> --status open | jq -r '.nodes[].reference'
+skift update brineworks#M --label ''
+skift drop brineworks#M --reason superseded --detail "same finding as brineworks#N"
+```
+
+To release a claim nobody is working on:
+
+```bash
+skift node show brineworks#N | jq -r .lease.id
+skift release <that id> --reason preempted
+```
 
 ## The yearly Claude token
 
