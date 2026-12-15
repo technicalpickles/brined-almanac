@@ -83,7 +83,7 @@ All of them work from a phone. For the ones on the Mac, use an SSH client: conne
 
 **Stop here until skift node `sb#7` is settled.** It reviews what the App's permissions allow on `sb`, the one repository this is for. Don't install the App before that. After it:
 
-5. **Check `main`'s rule.** On `sb`: Settings, Branches. The `main` rule must have "Require a pull request before merging" with one approval, so the App's token can't merge its own pull request. As an admin you can still bypass it.
+5. **Lock `main` and the version tags.** Only you may update `main` on `sb`, so the App's token can't merge its own pull request, and only you may create or move a version tag. `sb#7` has the settings. Required checks alone aren't enough, because the token can merge once they pass.
 6. **Install the App.** On github.com: Settings, Developer settings, GitHub Apps, `technicalpickles-mill`, Install App, technicalpickles, Only select repositories, `sb`.
 7. **Mint a real token once.** On the Mac. It should say `reaches: technicalpickles/sb` and `token removed`.
 
@@ -170,7 +170,7 @@ Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=ALMANAC_BUDGET_TRANSCRIPTS=/var/lib/mill-budget
 ExecStart=/opt/brined-almanac/scripts/mill-tick --run --repo %i
 KillMode=mixed
-# The tick gives mill 60 seconds to stop, then stops what's left.
+# The tick gives mill up to 100 seconds to stop, then stops what's left.
 TimeoutStopSec=2min
 ```
 
@@ -200,7 +200,7 @@ There's no sandbox inside the VM, by choice. Everything `mill` can do, a tricked
 **With the token, while a run lasts:**
 
 - It can read the token and use it directly, for up to an hour each, for anything the App's permissions allow on that one repository. Pull requests write covers opening, commenting on, closing and merging them. Contents write covers more than pushing a branch: tags and releases too. GitHub has no narrower permission for a push.
-- So before you install the App on any repository, check what a push, a tag, a release and a merge set off there, and what asks a person first. Step 5 covers the merge and nothing else.
+- So before you install the App on any repository, check what a push, a tag, a release and a merge set off there, and what asks a person first. Step 5 covers the merge and version tags and nothing else.
 - It can open a pull request that lies. The branch's code also runs in that repository's CI, with whatever secrets its workflows give a branch. It can't change the workflows themselves.
 - A copy of the token sent elsewhere works until the run ends, or for an hour at most if the unit crashed.
 
