@@ -1,0 +1,223 @@
+// The comparison behind audit-lockfiles, which says what the exit codes mean.
+// node audit-lockfiles.cjs BASE REPORT, from the root of the checkout.
+"use strict";
+const { execFileSync, spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const [base, report] = process.argv.slice(2);
+// Inside the checkout, so a version manager picks the repository's own npm.
+const scratch = path.resolve(".git/dependency-audit.tmp");
+
+const NPM = new Set(["package-lock.json", "npm-shrinkwrap.json"]);
+const OTHER = new Set([
+  "bun.lock", "bun.lockb", "Cargo.lock", "composer.lock", "deno.lock", "Gemfile.lock", "go.sum", "gradle.lockfile",
+  "mix.lock", "packages.lock.json", "Package.resolved", "pdm.lock", "Pipfile.lock", "pnpm-lock.yaml",
+  "poetry.lock", "pom.xml", "pubspec.lock", "requirements.txt", "uv.lock", "yarn.lock",
+]);
+
+// npm reports a clean audit when it is offline, and when a registry answers {}. So each audit carries
+// packages that are known to be vulnerable, and counts only if npm reports one. Any one will do, because
+// an advisory can be withdrawn. If all of them are, every audit reads NOT CHECKED until this list changes.
+const PLANTED = { growl: "1.9.2", marsdb: "0.6.11", "node-serialize": "0.0.4" };
+
+// The only .npmrc settings an audit needs: where the registry is, and how to reach it.
+const REGISTRY = /^\s*((@[^=\s]+:)?registry|\/\/[^=]+|(https?-)?proxy|noproxy|ca|cafile|strict-ssl)\s*=/;
+
+const git = (...args) =>
+  execFileSync("git", args, { maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "ignore"] });
+
+const filesAt = (rev) =>
+  git("ls-tree", "-r", "-z", "--name-only", rev).toString().split("\0")
+    .filter((file) => file && !file.split("/").includes("node_modules"));
+
+// Names come from lockfiles and the registry, and a person reads this in a gate.
+const code = (text) => "`" + String(text).replace(/[^\w@/.+-]/g, "?").slice(0, 200) + "`";
+
+function parse(text, what) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${what} is not JSON`);
+  }
+}
+
+// plant adds the known-vulnerable packages the lockfile doesn't already have, and returns their names.
+function plant(manifest, lock) {
+  const text = JSON.stringify(lock);
+  const names = Object.keys(PLANTED).filter((name) => !text.includes(`"${name}"`) && !text.includes(`/${name}"`));
+  for (const name of names) {
+    const version = PLANTED[name];
+    manifest.dependencies = { ...manifest.dependencies, [name]: version };
+    if (lock.packages) {
+      const root = (lock.packages[""] ??= {});
+      root.dependencies = { ...root.dependencies, [name]: version };
+      lock.packages[`node_modules/${name}`] = { version };
+    }
+    if (lock.dependencies || !lock.packages) lock.dependencies = { ...lock.dependencies, [name]: { version } };
+  }
+  return names;
+}
+
+// audit returns a Map of package name to {advisories, copies} for one lockfile at one revision, where
+// copies maps each installed path to its version. It throws if npm gave anything but a report. npmrc is
+// always the base's, so a change can't choose who answers for it.
+function audit(rev, lockfile, files, npmrc) {
+  const manifestFile = path.posix.join(path.posix.dirname(lockfile), "package.json");
+  if (!files.includes(manifestFile)) throw new Error("no package.json beside it");
+  const manifest = parse(git("show", `${rev}:${manifestFile}`), "the package.json beside it");
+  const lock = parse(git("show", `${rev}:${lockfile}`), "it");
+  const planted = plant(manifest, lock);
+  if (!planted.length) throw new Error("it already has every package this check adds to tell whether npm looked");
+
+  const dir = path.join(scratch, rev);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify(manifest));
+  fs.writeFileSync(path.join(dir, path.posix.basename(lockfile)), JSON.stringify(lock));
+  fs.writeFileSync(path.join(dir, ".npmrc"), npmrc);
+  const run = spawnSync(
+    "npm",
+    ["audit", "--json", "--package-lock-only", "--offline=false", "--include=dev", "--include=optional", "--include=peer"],
+    { cwd: dir, encoding: "utf8", maxBuffer: 1 << 30 },
+  );
+  // npm exits 1 both for findings and for a registry it can't reach, so only the document counts.
+  let result;
+  try {
+    result = JSON.parse(run.stdout || "");
+  } catch {
+    throw new Error("npm audit printed no report");
+  }
+  if (result.error || result.auditReportVersion !== 2 || !result.vulnerabilities) {
+    throw new Error("npm audit returned an error");
+  }
+  if (!planted.some((name) => result.vulnerabilities[name]?.nodes?.length)) {
+    throw new Error("npm did not report a package that is known to be vulnerable, so its answer means nothing");
+  }
+  const found = new Map();
+  for (const vulnerable of Object.values(result.vulnerabilities)) {
+    if (planted.includes(vulnerable.name)) continue;
+    // A string in `via` is a package that is only vulnerable through another one, which has its own entry.
+    const advisories = vulnerable.via.filter((via) => typeof via === "object")
+      .map((via) => /GHSA-[\w-]+/.exec(via.url)?.[0] ?? `npm-${via.source}`);
+    if (advisories.length === 0) continue;
+    found.set(vulnerable.name, {
+      advisories: new Set(advisories),
+      copies: new Map(vulnerable.nodes.map((node) => [node, versionAt(lock, node)])),
+    });
+  }
+  return found;
+}
+
+function versionAt(lock, node) {
+  if (lock.packages) return lock.packages[node]?.version ?? "unknown";
+  // lockfileVersion 1 nests copies instead of listing their paths.
+  let at = lock;
+  for (const name of node.split(/(?:^|\/)node_modules\//).slice(1)) at = at?.dependencies?.[name];
+  return at?.version ?? "unknown";
+}
+
+// newCopies lists the vulnerable copies that were not there before. Each copy is paired with an old one
+// that is unchanged, else with one of the same version that moved, else with one that changed in place.
+function newCopies(was = new Map(), is) {
+  const old = [...was];
+  const pair = (same) => ([node, version]) => {
+    const at = old.findIndex(([oldNode, oldVersion]) => same(node === oldNode, version === oldVersion));
+    if (at >= 0) old.splice(at, 1);
+    return at < 0;
+  };
+  return [...is]
+    .filter(pair((node, version) => node && version))
+    .filter(pair((node, version) => version))
+    .filter(pair((node) => node));
+}
+
+const before = filesAt(base);
+const after = filesAt("HEAD");
+const head = git("rev-parse", "HEAD").toString().trim();
+const named = (files, names) => files.filter((file) => names.has(path.posix.basename(file)));
+
+// Lockfiles the change moved, new path to old.
+const lockfiles = new Set([...named(before, NPM), ...named(after, NPM)]);
+const moved = new Map();
+if (lockfiles.size) {
+  const paths = [...lockfiles].map((file) => `:(literal)${file}`);
+  const fields = git("diff", "--name-status", "-z", "--find-renames", "--diff-filter=R", base, "HEAD", "--", ...paths)
+    .toString().split("\0");
+  for (let at = 0; at + 2 < fields.length; at += 3) moved.set(fields[at + 2], fields[at + 1]);
+}
+
+const missed = named(after, OTHER).map((file) => `${code(file)}: this check reads npm lockfiles only`);
+const remaining = [];
+const added = [];
+const cleared = [];
+const audited = [];
+
+for (const lockfile of lockfiles) {
+  if ([...moved.values()].includes(lockfile)) continue;
+  if (!after.includes(lockfile)) {
+    missed.push(`${code(lockfile)}: this change deletes it`);
+    continue;
+  }
+  const old = moved.get(lockfile) ?? lockfile;
+  const rc = path.posix.join(path.posix.dirname(old), ".npmrc");
+  let was, is;
+  try {
+    const npmrc = before.includes(rc)
+      ? git("show", `${base}:${rc}`).toString().split("\n").filter((line) => REGISTRY.test(line)).join("\n")
+      : "";
+    was = before.includes(old) ? audit(base, old, before, npmrc) : new Map();
+    is = audit(head, lockfile, after, npmrc);
+  } catch (error) {
+    missed.push(`${code(lockfile)}: ${error.message}`);
+    continue;
+  }
+  const origin = old === lockfile ? "" : ` (was ${code(old)})`;
+  audited.push(`- ${code(lockfile)}${origin}: ${was.size} vulnerable package(s) before, ${is.size} after`);
+  for (const [name, { advisories, copies }] of is) {
+    remaining.push(`- ${code(name)} in ${code(lockfile)}: ${[...advisories].map(code).join(", ")}`);
+    remaining.push(...[...copies].map(([node, version]) => `  - ${code(node)} ${code(version)}`));
+    const fresh = [...advisories].filter((id) => !was.get(name)?.advisories.has(id));
+    for (const id of fresh) added.push(`- ${code(name)} in ${code(lockfile)}: ${code(id)}`);
+    if (fresh.length) continue;
+    for (const [node, version] of newCopies(was.get(name)?.copies, copies)) {
+      added.push(`- ${code(name)} in ${code(lockfile)}: a new copy, ${code(node)} ${code(version)}`);
+    }
+  }
+  for (const [name, { advisories }] of was) {
+    const gone = [...advisories].filter((id) => !is.get(name)?.advisories.has(id));
+    if (gone.length) cleared.push(`- ${code(name)} in ${code(lockfile)}: ${gone.map(code).join(", ")}`);
+  }
+}
+fs.rmSync(scratch, { recursive: true, force: true });
+
+if (audited.length === 0 && missed.length === 0) missed.push("there is no lockfile this check knows");
+if (audited.length > 0 && remaining.length + cleared.length === 0) {
+  missed.push("npm audit found nothing before the change either, so it says nothing about these alerts");
+}
+
+const packages = remaining.filter((line) => line.startsWith("- ")).length;
+let verdict = `npm audit finds ${packages} vulnerable package(s) left in ${audited.length} npm lockfile(s).`;
+if (audited.length === 0) verdict = "NOT CHECKED: no code has looked at what is still vulnerable.";
+else if (missed.length > 0) verdict = `NOT FULLY CHECKED. ${verdict}`;
+
+const section = (title, lines) => (lines.length ? ["", title, "", ...lines] : []);
+const commits = git("rev-list", "--count", `${base}..HEAD`).toString().trim();
+const text = [
+  verdict,
+  "Only npm lockfiles were read. Other ecosystems and GitHub Actions are unchecked, named below or not.",
+  `Compared base ${code(base)} with ${code(head)}, ${commits} commit(s) later.`,
+  ...section("Added by this change:", added),
+  ...section("Not checked:", missed.map((line) => `- ${line}`)),
+  ...section("Checked:", audited),
+  ...section("Still vulnerable, with every installed copy:", remaining),
+  ...section("Cleared by this change:", cleared),
+].join("\n") + "\n";
+fs.writeFileSync(report, text);
+
+if (added.length) {
+  console.error("This change brings in advisories or vulnerable copies that were not there before. Move to a");
+  console.error("version without them, or undo that package's change and leave its alert.\n");
+}
+console.error(text);
+process.exitCode = added.length ? 1 : missed.length ? 3 : 0;
