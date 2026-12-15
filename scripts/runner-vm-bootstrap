@@ -175,6 +175,10 @@ fi
 dir=$HOME/.config/almanac-runner
 mkdir -p "$dir"
 chmod 700 "$dir"
+# Set by hand when farmhand moves to skift (docs/runbooks/almanac-runner.md). Dropping them here
+# would send it back to GitHub without a word.
+kept=$(grep -E '^(FARMHAND_SOURCE|SKIFT_ADDRESS)=' "$dir/env" 2>/dev/null || true)
+[ -z "$kept" ] || env_body=$env_body$'\n'$kept
 if [ -f "$dir/env" ] && [ "$(cat "$dir/env")" = "$env_body" ]; then say "already: env"; else
   printf '%s\n' "$env_body" >"$dir/env.new"
   mv "$dir/env.new" "$dir/env"

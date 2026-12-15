@@ -1,0 +1,446 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Runs scripts/farmhand-run with FARMHAND_SOURCE=skift against a fake skift, with stub claude, gh,
+# op, git and mise. The default source is scripts/farmhand-run.test.sh's job. The fake keeps its
+# nodes in skift.json and answers the way skift 0.5.3 did on 2026-12-15: a claim takes only
+# filters and answers {} when nothing matches, a dead lease is failed_precondition, a repeated
+# request id writes nothing new, a comment has no time of its own, and a commented node is ready
+# again as soon as its lease is released.
+#
+# Each case gets a fresh directory, $C, so nothing is cleared between cases.
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo_root=$(cd "$here/.." && pwd)
+TMP=$(cd "$(mktemp -d)" && pwd)
+trap 'rm -rf "${TMP:?}"' EXIT
+mkdir -p "$TMP/bin"
+
+cat >"$TMP/skift" <<'STUB'
+#!/usr/bin/env python3
+import json, os, sys, time
+case = os.environ["FAKE_CASE"]
+argv = sys.argv[1:]
+with open(f"{case}/calls", "a") as f:
+    f.write("skift " + " ".join(argv) + "\n")
+
+def die(code, message):
+    print(json.dumps({"code": code, "message": message}), file=sys.stderr)
+    sys.exit(1)
+
+def flags(name):
+    return [argv[i + 1] for i, a in enumerate(argv) if a == name]
+
+def flag(name):
+    return (flags(name) or [""])[0]
+
+def on(name):
+    return os.path.exists(f"{case}/{name}")
+
+def blip(name):
+    """The file <name> holds how many more calls fail."""
+    n = int(open(f"{case}/{name}").read()) if on(name) else 0
+    if n:
+        open(f"{case}/{name}", "w").write(str(n - 1))
+    return n > 0
+
+if on("down"):
+    die("unavailable", "connection refused")
+state = json.load(open(f"{case}/skift.json"))
+nodes = state["nodes"]
+
+def save():
+    json.dump(state, open(f"{case}/skift.json", "w"))
+
+def lease_of(lease):
+    for n in nodes:
+        if lease and n.get("lease") == lease:
+            return n
+    die("failed_precondition", f"lease {lease}: lease is not live")
+
+def view(n):
+    out = {k: v for k, v in n.items() if k not in ("comments", "lease", "blocked")}
+    out["status"] = "open"
+    if n.get("lease"):
+        out["claimed"] = True
+    elif not n.get("blocked"):
+        out["ready"] = True
+    return out
+
+cmd = argv[0]
+if cmd == "node" and argv[1] == "list":
+    print(json.dumps({"nodes": [view(n) for n in nodes if all(l in n["labels"] for l in flags("-l"))]}))
+elif cmd == "node" and argv[1] == "show":
+    n = next((n for n in nodes if n["reference"] == argv[2]), None)
+    if not n:
+        die("not_found", "no such node")
+    unresolved = [c for c in n["comments"] if "resolved_at" not in c]
+    hint = {"unresolved": len(unresolved), "latest_at": "2026-12-05T10:00:00.645479Z"} if unresolved else {}
+    out = {"node": view(n), "inputs": {}, "usage": {}, "comments_hint": hint}
+    if n["comments"]:
+        out["comments"] = n["comments"]
+    print(json.dumps(out))
+elif cmd == "claim":
+    again = next((n for n in nodes if n.get("claim_id") == flag("--request-id") and n.get("lease")), None)
+    if again:
+        print(json.dumps({"node": view(again), "lease": {"id": again["lease"]}}))
+        sys.exit(0)
+    found = [n for n in nodes if "ready" in view(n) and all(l in n["labels"] for l in flags("-l"))]
+    if on("claim-taken"):
+        found = []
+    if on("claim-ignores-filters"):
+        found = [n for n in nodes if "mine" in n["labels"]]
+    if not found:
+        print("{}")
+        sys.exit(0)
+    n = found[0]
+    n["lease"] = "LEASE-" + n["reference"]
+    n["claim_id"] = flag("--request-id")
+    save()
+    if on("claim-slow"):
+        open(f"{case}/claim-landed", "w").close()
+        time.sleep(5)
+    print(json.dumps({"node": view(n), "lease": {"id": n["lease"]}, "comments": {}}))
+elif cmd == "heartbeat":
+    if blip("heartbeat-blips"):
+        die("unavailable", "connection refused")
+    if on("lease-dies"):
+        for n in nodes:
+            n.pop("lease", None)
+        save()
+    lease_of(argv[1])
+    print("{}")
+elif cmd == "comment":
+    if blip("comment-blips"):
+        die("unavailable", "connection refused")
+    body = sys.stdin.read()
+    n = lease_of(flag("--lease"))
+    if n["reference"] != argv[1]:
+        die("failed_precondition", "lease is not the node's current lease")
+    if flag("--request-id") not in state["requests"]:
+        state["requests"].append(flag("--request-id"))
+        n["comments"].append({"id": "c", "body": body})
+    save()
+    print("{}")
+elif cmd == "release":
+    if on("release-fails"):
+        die("unavailable", "connection refused")
+    n = lease_of(argv[1])
+    del n["lease"]
+    state["released"].append(flag("--reason"))
+    save()
+    print("{}")
+else:
+    die("invalid_argument", f"the fake has no {cmd}")
+STUB
+
+# claude: logs its argv, then behaves as the claude-mode file says. The case directory and the files
+# in it come from the prompt, the way a real run learns them.
+cat >"$TMP/bin/claude" <<'STUB'
+#!/usr/bin/env bash
+printf 'claude %s\n' "$*" >>"$FAKE_CASE/calls"
+case "$1 $2" in
+  "auth status") echo '{"loggedIn":true}'; exit 0 ;;
+  "plugin list") echo '[{"id":"pstack@stub","enabled":true}]'; exit 0 ;;
+esac
+env >"$FAKE_CASE/claude-env"
+dir=$(grep -oE '\.scratch/skift-[A-Za-z0-9-]+' <<<"$2" | head -1 || true)
+mode=$(cat "$FAKE_CASE/claude-mode" 2>/dev/null || echo ok)
+if [ -n "$dir" ]; then
+  cp "$dir/node.json" "$FAKE_CASE/node-seen.json"
+  case $mode in
+    no-comment) ;;
+    image) printf '![x](https://example.test/x)\n```yaml\n# almanac-case\n```\n' >"$dir/comment.md" ;;
+    no-block) echo 'looks fine to me' >"$dir/comment.md" ;;
+    *) printf 'The cause.\n\n```yaml\n# almanac-case\nclose:\n  1: completed\n```\n' >"$dir/comment.md" ;;
+  esac
+fi
+case $mode in
+  slow) sleep 2 ;;
+  hang)
+    trap 'echo stopped >"$FAKE_CASE/claude-stopped"; exit 143' TERM
+    touch "$FAKE_CASE/claude-started"
+    for _ in $(seq 300); do sleep 0.1; done
+    ;;
+esac
+echo '{"type":"system","subtype":"init","model":"stub"}'
+is_error=false
+[ "$mode" != error ] || is_error=true
+printf '{"type":"result","subtype":"success","is_error":%s,"num_turns":1,"total_cost_usd":0,"usage":{},"permission_denials":[],"result":"done"}\n' "$is_error"
+STUB
+
+cat >"$TMP/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+printf 'gh %s\n' "$*" >>"$FAKE_CASE/calls"
+case "$1 $2" in "issue list") echo '[{"number":1,"url":"u1","comments":[]}]' ;; esac
+STUB
+cat >"$TMP/bin/op" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in "item list") echo '[]' ;; *) echo stub-token ;; esac
+STUB
+printf '#!/usr/bin/env bash\necho same\n' >"$TMP/bin/git"
+# mise: gh is always installed; skift is when the case put it there.
+cat >"$TMP/bin/mise" <<'STUB'
+#!/usr/bin/env bash
+printf 'mise %s (cwd %s)\n' "$*" "$PWD" >>"$FAKE_CASE/calls"
+[ "$1" = which ] || exit 0
+[ -x "$FAKE_CASE/installs/$2" ] || exit 1
+echo "$FAKE_CASE/installs/$2"
+STUB
+chmod +x "$TMP/bin"/* "$TMP/skift"
+# Resolved before HOME moves, as in farmhand-run.test.sh.
+ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$TMP/bin/python3"
+export PATH="$TMP/bin:$PATH" FARMHAND_SKIFT_RETRY_SECS=0
+
+fails=0
+check() {
+  local name=$1 want=$2 got=$3
+  if [ "$want" = "$got" ]; then
+    echo "ok   $name"
+  else
+    echo "FAIL $name: want [$want] got [$got]"
+    printf '%s\n' "${out:-}" | sed 's/^/     | /'
+    fails=$((fails + 1))
+  fi
+}
+
+# node <number> [extra label]...: a Bugsink report as almanac files one.
+node() {
+  local n=$1 labels
+  shift
+  labels=$(printf '%s\n' almanac "almanac-key:k$n" untrusted-input "$@" | jq -R . | jq -sc .)
+  jq -nc --arg n "$n" --argjson labels "$labels" '{reference: "brineworks#\($n)", number: $n, title: "finding \($n)",
+    body: "service: gog\ntool: calendar\n", priority: "p2", labels: $labels, created_at: "2026-12-01T00:00:00.1Z", comments: []}'
+}
+CASE=$'proof\n```yaml\n# almanac-case\nclose:\n  2: completed\n```\n'
+# worked <node json> [comment]: the same node with a farmhand result, or another comment, on it.
+worked() { jq -c --arg b "${2:-$CASE}" '.comments = [{id: "c0", body: $b}]' <<<"$1"; }
+
+# fresh <node json>...: a new case directory holding these nodes and a copy of what the wrapper
+# reads, since a run writes under its checkout's .scratch/.
+cases=0
+fresh() {
+  cases=$((cases + 1))
+  C="$TMP/case-$cases"
+  repo="$C/repo"
+  mkdir -p "$C/transcripts" "$C/home" "$C/installs" "$repo/scripts" "$repo/.claude" "$repo/runner"
+  touch "$C/calls"
+  printf '%s\n' "$@" | jq -s '{nodes: ., requests: [], released: []}' >"$C/skift.json"
+  cp "$TMP/bin/gh" "$C/installs/gh"
+  cp "$here"/farmhand-run "$here"/budget-check "$here"/almanac-gh "$repo/scripts/"
+  [ ! -e "$here/farmhand-skift.sh" ] || cp "$here/farmhand-skift.sh" "$repo/scripts/"
+  cp "$repo_root/budget.toml" "$repo/"
+  cp "$repo_root/runner/mise.toml" "$repo/runner/"
+  cp "$repo_root"/.claude/*.json "$repo/.claude/"
+  jq -n --arg d "$repo" '{projects: {($d): {hasTrustDialogAccepted: true}}}' >"$C/home/.claude.json"
+  export FAKE_CASE="$C" HOME="$C/home" SKIFT_BIN="$TMP/skift" ALMANAC_RUNNER_ENV="$C/env"
+  export ALMANAC_WORK_LOG_DIR="$C/log" ALMANAC_BUDGET_TRANSCRIPTS="$C/transcripts" FARMHAND_SOURCE=skift
+  unset FARMHAND_HEARTBEAT_SECS
+}
+run_wrapper() {
+  rc=0
+  out=$("$repo/scripts/farmhand-run" "$@" 2>&1) || rc=$?
+}
+called() { grep -c "^$1" "$C/calls" || true; }
+said() { grep -c -- "$1" <<<"$out" || true; }
+marker() { if [ -e "$C/log/.last-ok-brineworks" ]; then echo marker; else echo none; fi; }
+released() { jq -r '.released | join(",")' "$C/skift.json"; }
+leases() { jq '[.nodes[] | select(.lease)] | length' "$C/skift.json"; }
+comments() { jq --arg r "brineworks#$1" '[.nodes[] | select(.reference == $r) | .comments[]] | length' "$C/skift.json"; }
+claude_state() { cat "$C/claude-stopped" 2>/dev/null || echo running; }
+# Every skift call that isn't a read.
+writes() { grep '^skift' "$C/calls" | grep -cv '^skift node ' || true; }
+
+# The setting.
+fresh "$(node 1)"
+unset FARMHAND_SOURCE
+run_wrapper --when-idle brineworks
+check "default-is-github" "0 marker 0 1 1" "$rc $(marker) $(called skift) $(called 'gh issue list') $(called 'claude -p /farmhand brineworks (')"
+
+fresh "$(node 1)"
+export FARMHAND_SOURCE=linear
+run_wrapper --when-idle brineworks
+check "unknown-source" "1 none 0 0 1" "$rc $(marker) $(called skift) $(called 'claude -p') $(said 'FARMHAND_SOURCE is not github or skift')"
+
+# One whole case: claim that node, run, write the result, let go. Nothing else touches the graph.
+fresh "$(node 1)"
+run_wrapper --when-idle brineworks
+check "works-a-node" "0 marker 1 gate 0 0" "$rc $(marker) $(comments 1) $(released) $(leases) $(called 'gh issue')"
+check "only-claim-comment-release" "claim,comment,release" \
+  "$(grep '^skift' "$C/calls" | awk '$2 != "node" {print $2}' | paste -sd, -)"
+check "claim-names-the-node-by-key" "1" "$(called 'skift claim -p brineworks -l almanac -l almanac-key:k1 ')"
+check "prompt-names-the-node" "1" "$(called 'claude -p /farmhand brineworks#1 .*\.claude/skills/farmhand/skift-node\.md')"
+check "run-sees-the-node" "brineworks#1 service: gog" "$(jq -r '"\(.node.reference) \(.node.body | split("\n")[0])"' "$C/node-seen.json" 2>/dev/null || true)"
+check "run-never-sees-the-lease" "0 0" "$(grep -c LEASE "$C/claude-env" || true) $(grep '^claude -p' "$C/calls" | grep -c LEASE || true)"
+check "says-untrusted-input" "1" "$(said 'brineworks#1 is labelled untrusted-input')"
+
+# What it may take. An almanac label alone is not a report: the taskwarrior import put it on plain
+# follow-up tasks. Only a node almanac filed carries almanac-key.
+gate=$(node 4 | jq -c '.assignee_kind = "user"')
+task=$(node 5 | jq -c '.labels = ["almanac"]')
+blocked=$(node 6 | jq -c '.blocked = true')
+fresh "$(node 2 mine)" "$(worked "$(node 3)")" "$gate" "$task" "$blocked" "$(node 7)"
+run_wrapper --when-idle brineworks
+check "takes-only-what-it-may" "0 gate 1 1 0" "$rc $(released) $(comments 7) $(called 'skift claim') $(comments 2)"
+
+fresh "$(node 2 mine)" "$(node 8 ' Mine')" "$(worked "$(node 3)")" "$gate" "$task" "$blocked"
+run_wrapper --when-idle brineworks
+check "nothing-it-may-take" "0 marker 0 0 1" "$rc $(marker) $(writes) $(called 'claude -p') $(said 'skip: no unworked almanac nodes in brineworks')"
+
+# Priority first, then the oldest, as skift orders its own ready set.
+fresh "$(node 10)" "$(node 9)" "$(node 12 | jq -c '.priority = "p1"')"
+run_wrapper brineworks
+check "most-urgent-first" "1 0 0" "$(comments 12) $(comments 9) $(comments 10)"
+fresh "$(node 10)" "$(node 9)"
+run_wrapper brineworks
+check "then-oldest" "1 0" "$(comments 9) $(comments 10)"
+
+# A plain comment is not a result, and a result somebody resolved asks for another pass.
+fresh "$(worked "$(node 1)" 'look at the retry too')"
+run_wrapper brineworks
+check "plain-comment-is-unworked" "0 2" "$rc $(comments 1)"
+fresh "$(worked "$(node 1)" | jq -c '.comments[0].resolved_at = "2026-12-06T00:00:00Z"')"
+run_wrapper brineworks
+check "resolved-result-is-unworked" "0 2" "$rc $(comments 1)"
+
+# The budget rule is asked before the claim, and a busy day still refreshes the awaiting file, which
+# checks/almanac-awaiting reads unchanged.
+held=$'x\n```yaml\n# almanac-case\nclose:\n  3: hold until brined-almanac#57\n```\n'
+fresh "$(node 1)" "$(worked "$(node 2)")" "$(worked "$(node 3)" "$held")"
+touch "$C/transcripts/live.jsonl"
+run_wrapper --when-idle brineworks
+check "budget-before-claim" "0 marker 0 0" "$rc $(marker) $(writes) $(called 'claude -p')"
+check "awaiting-file" "2 2:null 3:brined-almanac#57 brineworks#2 2026-12-05T10:00:00Z" \
+  "$(jq -r '"\(.count) \([.reports[] | "\(.number):\(.hold)"] | join(" ")) \(.reports[0].url) \(.reports[0].latest_comment_at)"' "$C/log/.awaiting-brineworks" 2>/dev/null || true)"
+cp "$C/log/.awaiting-brineworks" "$C/awaiting-both" 2>/dev/null || true
+check "awaiting-check-reads-it" "1" "$( (jq '.reports |= map(select(.hold == null)) | .count = 1' "$C/awaiting-both" >"$C/log/.awaiting-brineworks" \
+  && ALMANAC_WORK_REPOS=brineworks "$repo_root/checks/almanac-awaiting") 2>&1 | grep -c 'WARNING - brineworks 1 waiting (#2 ' || true)"
+
+# One worker per repository: a lease covers one node, so a claim on another one means wait.
+fresh "$(node 1)" "$(node 2 | jq -c '.lease = "someone"')"
+run_wrapper --when-idle brineworks
+check "another-worker-holds-the-repo" "0 marker 0 0 1" "$rc $(marker) $(writes) $(called 'claude -p') $(said 'another worker holds brineworks#2')"
+
+# Between the read and the claim the node can go, or change.
+fresh "$(node 1)"
+touch "$C/claim-taken"
+run_wrapper --when-idle brineworks
+check "taken-first" "0 marker 0 1" "$rc $(marker) $(called 'claude -p') $(said 'skip: brineworks#1 was taken')"
+
+fresh "$(node 1)" "$(node 2 mine)"
+touch "$C/claim-ignores-filters"
+run_wrapper --when-idle brineworks
+check "wrong-node-is-let-go" "1 none 0 preempted 0 0" "$rc $(marker) $(called 'claude -p') $(released) $(leases) $(comments 2)"
+
+# Every way out lets go of the node.
+for mode in error no-comment image no-block; do
+  fresh "$(node 1)"
+  echo "$mode" >"$C/claude-mode"
+  run_wrapper --when-idle brineworks
+  check "lets-go [$mode]" "1 none 0 crash 0" "$rc $(marker) $(comments 1) $(released) $(leases)"
+done
+check "refused-comment-is-kept" "1" "$({ find "$repo/.scratch" -name comment.md 2>/dev/null || true; } | wc -l | tr -d ' ')"
+
+for sig in TERM INT HUP; do
+  fresh "$(node 1)"
+  echo hang >"$C/claude-mode"
+  # A background job ignores INT from the start unless job control is on.
+  set -m
+  "$repo/scripts/farmhand-run" --when-idle brineworks >"$C/out" 2>&1 &
+  pid=$!
+  set +m
+  for _ in $(seq 100); do [ ! -e "$C/claude-started" ] || break; sleep 0.1; done
+  kill "-$sig" "$pid" 2>/dev/null || true
+  rc=0
+  wait "$pid" || rc=$?
+  out=$(cat "$C/out")
+  check "lets-go-on-$sig" "yes none 0 crash 0 stopped" \
+    "$([ "$rc" -gt 128 ] && echo yes || echo "$rc") $(marker) $(comments 1) $(released) $(leases) $(claude_state)"
+done
+
+# A signal can land after the server took the claim and before the wrapper read the answer. systemd
+# signals the whole unit, so the skift call dies with it, and the lease id has to be asked for again.
+fresh "$(node 1)"
+touch "$C/claim-slow"
+set -m
+"$repo/scripts/farmhand-run" --when-idle brineworks >"$C/out" 2>&1 &
+pid=$!
+set +m
+for _ in $(seq 100); do [ ! -e "$C/claim-landed" ] || break; sleep 0.1; done
+kill -TERM -- "-$pid"
+rc=0
+wait "$pid" || rc=$?
+out=$(cat "$C/out")
+check "lets-go-mid-claim" "143 crash 0 0" "$rc $(released) $(leases) $(called 'claude -p')"
+
+# The lease.
+fresh "$(node 1)"
+echo slow >"$C/claude-mode"
+export FARMHAND_HEARTBEAT_SECS=0.3
+run_wrapper brineworks
+check "renews-while-it-runs" "0 gate yes" "$rc $(released) $([ "$(called 'skift heartbeat LEASE-brineworks#1')" -ge 3 ] && echo yes || echo no)"
+
+fresh "$(node 1)"
+echo slow >"$C/claude-mode"
+echo 2 >"$C/heartbeat-blips"
+export FARMHAND_HEARTBEAT_SECS=0.3
+run_wrapper brineworks
+check "rides-out-a-blip" "0 gate 1" "$rc $(released) $(comments 1)"
+
+fresh "$(node 1)"
+echo hang >"$C/claude-mode"
+touch "$C/lease-dies"
+export FARMHAND_HEARTBEAT_SECS=0.3
+run_wrapper --when-idle brineworks
+check "stops-when-the-lease-is-gone" "1 none 0 stopped 0 1" \
+  "$rc $(marker) $(comments 1) $(claude_state) $(called 'skift release') $(said 'lost the lease on brineworks#1')"
+
+fresh "$(node 1)"
+echo 2 >"$C/comment-blips"
+run_wrapper brineworks
+check "comment-retried-as-one-write" "0 1 3 1" \
+  "$rc $(comments 1) $(called 'skift comment') $(sed -n 's/^skift comment.*--request-id //p' "$C/calls" | sort -u | wc -l | tr -d ' ')"
+
+fresh "$(node 1)"
+touch "$C/release-fails"
+run_wrapper --when-idle brineworks
+check "release-failure-is-said" "0 marker 1 1" "$rc $(marker) $(comments 1) $(said 'could not release brineworks#1')"
+
+# No fallback to GitHub, and no repository outside the fair-game list.
+fresh "$(node 1)"
+touch "$C/down"
+run_wrapper --when-idle brineworks
+check "skift-down" "1 none 0 0" "$rc $(marker) $(called 'claude -p') $(called 'gh issue')"
+
+fresh "$(node 1)"
+run_wrapper --when-idle brined-almanac
+check "not-fair-game" "1 0 0 1" "$rc $(called skift) $(called 'claude -p') $(said 'brined-almanac is not a fair-game repository')"
+
+# A person can still point it at one GitHub issue. Nothing is claimed for that.
+fresh "$(node 1)"
+run_wrapper https://github.com/technicalpickles/brineworks/issues/1
+check "issue-url-is-still-github" "0 0 1" "$rc $(called skift) $(called 'claude -p /farmhand https://github.com/technicalpickles/brineworks/issues/1 (')"
+
+fresh "$(node 1)"
+run_wrapper brineworks --dry-run
+check "dry-run-writes-nothing" "0 0 1 1" "$rc $(writes) $(called 'claude -p /farmhand brineworks#1 --dry-run ') $(said 'dry run: .*comment.md was not posted')"
+
+# Runner mode: skift is the binary mise installed, as gh is, and a runner without one fails loudly.
+runner_env() {
+  printf 'op-token' >"$C/op-token"
+  printf 'OP_TOKEN_FILE=%s\nFARMHAND_SOURCE=skift\n' "$C/op-token" >"$C/env"
+  unset FARMHAND_SOURCE SKIFT_BIN
+}
+fresh "$(node 1)"
+runner_env
+cp "$TMP/skift" "$C/installs/skift"
+run_wrapper --when-idle brineworks
+check "runner-works-a-node" "0 marker 1 gate 1 0" \
+  "$rc $(marker) $(comments 1) $(released) $(called 'mise which skift') $(grep '^mise' "$C/calls" | grep -c "(cwd $repo" || true)"
+
+fresh "$(node 1)"
+runner_env
+run_wrapper --when-idle brineworks
+check "runner-without-skift" "1 none 0 1" "$rc $(marker) $(called 'claude -p') $(said 'mise has no skift')"
+
+[ "$fails" -eq 0 ] || exit 1
