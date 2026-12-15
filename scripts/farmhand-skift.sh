@@ -48,7 +48,8 @@ skift_jq='
 skift_cli() {
   local rc=0
   timeout --foreground -s KILL "$skift_call_secs" "$skift_bin" "$@" -o json || rc=$?
-  [[ $rc != 137 ]] || say "skift $1 did not answer in ${skift_call_secs}s" >&2
+  # GNU timeout exits 137 after a KILL, and the uutils one in Ubuntu 26.04 exits 124.
+  [[ $rc != 137 && $rc != 124 ]] || say "skift $1 did not answer in ${skift_call_secs}s" >&2
   return "$rc"
 }
 
