@@ -54,6 +54,36 @@ in_vm() {
     | orb -m "$vm" -u "$as" bash -s -- "$@")
 }
 
+# Like in_vm, as user mill, started by root with a clean environment and no startup files of mill's.
+in_vm_as_mill() {
+  local script=$1
+  shift
+  (cd / && { printf '{\n'; cat "$steps/$script"; printf '\n} </dev/null\n'; } \
+    | orb -m "$vm" -u root runuser -u "$user" -- env -i HOME="/home/$user" PATH=/usr/local/bin:/usr/bin:/bin \
+      /bin/bash --noprofile --norc -s -- "$@")
+}
+
+# served_on_mac <port> <address...>: what a port mill opens in the VM looks like from the Mac.
+served_on_mac() {
+  local port=$1 addr served=''
+  shift
+  orb -m "$vm" -u root runuser -u "$user" -- env -i PATH=/usr/bin:/bin \
+    timeout 30 python3 -m http.server --bind 0.0.0.0 "$port" >/dev/null 2>&1 &
+  for _ in $(seq 1 25); do
+    [[ $(orb -m "$vm" -u root ss -Htln "sport = :$port") == *LISTEN* ]] && break
+    sleep 0.2
+  done
+  if [[ $(orb -m "$vm" -u root ss -Htln "sport = :$port") != *LISTEN* ]]; then
+    echo "no port served on the Mac: FAIL mill's listener didn't start, so nothing was tested"
+  else
+    for addr in "$@"; do
+      curl -s -o /dev/null --max-time 3 "http://$addr:$port/" && served+="$addr "
+    done
+    if [[ -z $served ]]; then echo "no port served on the Mac: ok"; else echo "no port served on the Mac: FAIL $served"; fi
+  fi
+  orb -m "$vm" -u root pkill -u "$user" -f "http.server --bind 0.0.0.0 $port" || true
+}
+
 vm_status() { orb list 2>/dev/null | awk -v vm="$vm" '$1 == vm { print $2 }'; }
 
 # Empty when the VM has every isolation OrbStack offers and no mounts; otherwise what's wrong.
@@ -86,8 +116,14 @@ if id "$user" >/dev/null 2>&1; then say "already: user $user"; else
   say "created: user $user"
 fi
 chmod 700 "/home/$user"
-# Nothing mill starts should outlive the unit that started it, and a cron job would.
+# Nothing mill starts should outlive the unit that started it. A cron job would, and so would a user
+# service: OrbStack turns lingering on for every user at boot, so mill gets no user manager at all.
 echo root >/etc/cron.allow
+manager=user@$(id -u "$user").service
+if [ "$(systemctl is-enabled "$manager" 2>/dev/null)" = masked ]; then say "already: no $manager"; else
+  systemctl mask --quiet --now "$manager"
+  say "masked: $manager"
+fi
 
 apt_repo() {
   local name=$1 key=$2 line=$3 keyring=/usr/share/keyrings/$1-archive-keyring.gpg
@@ -127,7 +163,8 @@ done <<<"$files"
 systemctl daemon-reload
 mkdir -p /etc/nftables.d
 systemctl enable --quiet nftables.service
-systemctl restart nftables.service
+# A reload swaps the whole ruleset in one step. A restart would leave none for a moment.
+systemctl reload-or-restart nftables.service
 say "loaded: firewall"
 
 # Root's checkout: mill reads its scripts and workflow from here and can't change them.
@@ -173,19 +210,20 @@ fi
 say "public signing key: $(cat "$dir/signing_key.pub")"
 EOF
 
-# Run as mill. Each "no ..." line is something a tricked model would try first.
+# Run as mill by root, with root's tools and no startup file of mill's, so mill can't change what a
+# check runs. Each "no ..." line is something a tricked model would try first.
 cat >"$steps/verify-mill.sh" <<'EOF'
 set -uo pipefail
 mac_home=$1 mac_ips=$2 other_ips=$3
-export PATH="$HOME/.local/bin:$PATH"
 cd "$HOME"
 line() { printf '%s: %s\n' "$1" "$2"; }
 # refused <name> <command...>: ok when the command fails
 refused() { local name=$1; shift; if timeout 5 "$@" >/dev/null 2>&1; then line "$name" "FAIL it worked"; else line "$name" ok; fi; }
 
-for b in git jq ssh-keygen python3 node npm mill claude; do
+for b in git jq ssh-keygen python3 node npm mill; do
   if command -v "$b" >/dev/null 2>&1; then line "bin $b" ok; else line "bin $b" "FAIL not on PATH"; fi
 done
+if [ -x "$HOME/.local/bin/claude" ]; then line "bin claude" ok; else line "bin claude" "FAIL not in ~/.local/bin"; fi
 if [ -f /usr/local/lib/mill-sidecar/dist/main.js ]; then line "mill sidecar" ok; else line "mill sidecar" FAIL; fi
 
 if [ "$(id -Gn)" = "$(id -un)" ]; then line "no extra groups" ok; else line "no extra groups" "FAIL $(id -Gn)"; fi
@@ -206,14 +244,27 @@ if [ -z "$writable" ]; then line "no write to what root runs" ok; else line "no 
 left=$(find /run/mill-token -type f 2>/dev/null | wc -l | tr -d ' ')
 if [ "$left" = 0 ] || [ -n "$(systemctl list-units --no-legend 'mill-token@*')" ]; then line "no token left behind" ok; else line "no token left behind" "FAIL $left"; fi
 
-for ip in host.orb.internal host.docker.internal $mac_ips; do refused "no network to the Mac" ping -c1 -W2 "$ip"; done
+# blocked <name> <host>: ok only when a TCP connection there has nowhere to go: the firewall refuses
+# it, or there's no route. A refusal from the host itself means it was reached, and silence means
+# something else stopped it.
+blocked() {
+  local err
+  err=$(timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/22"' _ "$2" 2>&1)
+  case $? in
+    0) line "$1" "FAIL connected to $2" ;;
+    124) line "$1" "FAIL no answer from $2, not the firewall's" ;;
+    *) if [[ $err == *"No route to host"* || $err == *"Network is unreachable"* ]]; then line "$1" ok
+       else line "$1" "FAIL $2: ${err##*: }"; fi ;;
+  esac
+}
+for ip in host.orb.internal host.docker.internal $mac_ips; do blocked "no network to the Mac" "$ip"; done
 [ -n "$other_ips" ] || line "no network to other VMs" "FAIL no other VM is running, so nothing was tested"
-for ip in $other_ips; do refused "no network to other VMs" ping -c1 -W2 "$ip"; done
+for ip in $other_ips; do blocked "no network to other VMs" "$ip"; done
 if curl -sS -o /dev/null --max-time 15 https://api.github.com/zen; then line "network to GitHub" ok; else line "network to GitHub" FAIL; fi
 
 key=$HOME/.local/state/mill/workspaces/signing/signing_key
 if [ "$(stat -c %a "$key" 2>/dev/null)" = 600 ]; then line "signing key" ok; else line "signing key" FAIL; fi
-if claude auth status >/dev/null 2>&1; then line "claude login" ok; else line "claude login" "pending: Josh"; fi
+if "$HOME/.local/bin/claude" auth status >/dev/null 2>&1; then line "claude login" ok; else line "claude login" "pending: Josh"; fi
 EOF
 
 cat >"$steps/verify-root.sh" <<'EOF'
@@ -231,6 +282,12 @@ done <<<"$files"
 if [[ $(nft list chain inet mill output 2>/dev/null) == *'policy drop'* ]]; then line firewall ok; else line firewall "FAIL not loaded"; fi
 extra=$(cat /etc/nftables.d/*.nft 2>/dev/null | grep -v '^ *\(#.*\)\?$' | tr '\n' ';')
 [ -z "$extra" ] || line "firewall exceptions" "$extra"
+manager=user@$(id -u mill).service
+if [ "$(systemctl is-enabled "$manager" 2>/dev/null) $(systemctl is-active "$manager" 2>/dev/null)" = "masked inactive" ]; then
+  line "no user manager for mill" ok
+else line "no user manager for mill" "FAIL $manager is $(systemctl is-enabled "$manager" 2>/dev/null) and $(systemctl is-active "$manager" 2>/dev/null)"; fi
+left=$(ps -u mill -o pid=,cgroup= 2>/dev/null | awk '$2 ~ /user\.slice/ { print $1 }' | tr '\n' ' ')
+if [ -z "$left" ]; then line "no mill process in a user session" ok; else line "no mill process in a user session" "FAIL pids $left"; fi
 token=/etc/mill-token/op-token
 if [ ! -e "$token" ]; then line op-token "pending: Josh"
 elif [ "$(stat -c '%U %a' "$token")" = "root 600" ]; then line op-token ok
@@ -244,17 +301,20 @@ set -uo pipefail
 repo=mill-drill unit=mill-token@mill-drill.service dir=/run/mill-drill
 dropin=/run/systemd/system/$unit.d
 token=/run/mill-token/$repo/forge-token
+# A second repository, for two at once.
+unit2=mill-token@mill-drill2.service token2=/run/mill-token/mill-drill2/forge-token
+dropin2=/run/systemd/system/$unit2.d
 bad=0
 check() { if [ "$2" = "$3" ]; then echo "$1: ok"; else echo "$1: FAIL want [$2] got [$3]"; bad=1; fi; }
 cleanup() {
-  systemctl stop mill-drill-run.service "$unit" 2>/dev/null
-  systemctl reset-failed mill-drill-run.service "$unit" 2>/dev/null
-  rm -rf "$dir" "$dropin"
+  systemctl stop mill-drill-run.service mill-drill2-run.service "$unit" "$unit2" 2>/dev/null
+  systemctl reset-failed mill-drill-run.service mill-drill2-run.service "$unit" "$unit2" 2>/dev/null
+  rm -rf "$dir" "$dropin" "$dropin2"
   systemctl daemon-reload
 }
 trap cleanup EXIT
 cleanup
-mkdir -p "$dir/bin" "$dropin"
+mkdir -p "$dir/bin" "$dropin" "$dropin2"
 chmod 755 "$dir" "$dir/bin"
 echo drill-service-account-token >"$dir/op-token"
 openssl genrsa -out "$dir/key.pem" 2048 2>/dev/null
@@ -278,6 +338,7 @@ header=$(cat)
 case "$*" in
   */users/*/installation) printf '{"id":1}\n200' ;;
   */access_tokens)
+    [ ! -e /run/mill-drill/github-hangs ] || exec /usr/bin/sleep 1000
     n=$(($(cat /run/mill-drill/minted) + 1)); echo "$n" >/run/mill-drill/minted
     printf '{"token":"ghs_drill%s"}\n201' "$n" ;;
   *"-X DELETE"*/installation/token) echo "revoked ${header##* }" >>/run/mill-drill/calls ;;
@@ -285,6 +346,8 @@ case "$*" in
 esac
 STUB
 printf '#!/bin/bash\nexec /usr/bin/sleep 1\n' >"$dir/bin/sleep"
+# The real timeout, with 3 seconds for whatever the limit is.
+printf '#!/bin/bash\nshift\nexec /usr/bin/timeout 3 "$@"\n' >"$dir/bin/timeout"
 printf '#!/bin/bash\necho $(($(/usr/bin/date +%%s) + $(cat /run/mill-drill/skew)))\n' >"$dir/bin/date"
 chmod 755 "$dir/bin/"*
 cat >"$dropin/drill.conf" <<CONF
@@ -292,6 +355,7 @@ cat >"$dropin/drill.conf" <<CONF
 Environment=OP_TOKEN_FILE=$dir/op-token
 Environment=PATH=$dir/bin:/usr/local/bin:/usr/bin:/bin
 CONF
+cp "$dropin/drill.conf" "$dropin2/"
 systemctl daemon-reload
 
 # as_mill <command>: what user mill gets, as one word or an error
@@ -299,10 +363,12 @@ as_mill() { runuser -u mill -- bash -c "$1" 2>/dev/null || echo refused; }
 wait_for() { local i; for i in $(seq 1 100); do eval "$1" && return 0; /usr/bin/sleep 0.2; done; return 1; }
 
 # What a unit that runs mill looks like, minus mill: the shape docs/runbooks/mill-runner.md gives.
+# run_mill [<name> <token unit>]
 run_mill() {
-  systemd-run --quiet --collect --no-block --unit=mill-drill-run -p Type=oneshot -p KillMode=mixed \
-    -p User=mill -p BindsTo="$unit" -p After="$unit" /usr/bin/sleep 120
-  wait_for '[ "$(systemctl show -p MainPID --value mill-drill-run.service)" != 0 ]'
+  local name=${1:-mill-drill-run} needs=${2:-$unit}
+  systemd-run --quiet --collect --no-block --unit="$name" -p Type=oneshot -p KillMode=mixed \
+    -p User=mill -p BindsTo="$needs" -p After="$needs" /usr/bin/sleep 120
+  wait_for '[ "$(systemctl show -p MainPID --value "$name.service")" != 0 ]'
 }
 # A oneshot is "activating" while it runs.
 ended_run() { case $(systemctl is-active mill-drill-run.service) in inactive | failed) ;; *) return 1 ;; esac; }
@@ -324,9 +390,15 @@ check "mill can't see its files through /proc" refused "$(as_mill "ls /proc/$pid
 check "nothing secret in an argv" 0 "$(ps -eo args | grep -cE 'ghs_dril[l]|drill-service-accoun[t]|PRIVATE KE[Y]')"
 check "nothing secret in the journal" 0 "$(journalctl -t mill-token --no-pager | grep -cE 'ghs_drill|drill-service-account|PRIVATE KEY')"
 
+# mill reads the file throughout the renewal, and notes anything that isn't a whole token.
+runuser -u mill -- bash -c 'while :; do t=$(cat "$1"); [[ $t =~ ^ghs_drill[0-9]+$ ]] || echo "[$t]"; done' _ "$token" \
+  >"$dir/reads" 2>/dev/null &
+reader=$!
 echo 2460 >"$dir/skew"
 wait_for '[ "$(cat "$token" 2>/dev/null)" = ghs_drill2 ]'
+kill "$reader"
 check "renewed after 40 minutes" ghs_drill2 "$(as_mill "cat $token")"
+check "mill only ever read a whole token" "" "$(head -c 200 "$dir/reads")"
 
 systemctl stop mill-drill-run.service
 wait_for '[ "$(systemctl is-active "$unit")" = inactive ]'
@@ -348,6 +420,30 @@ echo 3360 >"$dir/skew"
 wait_for ended_run
 check "run stops if the token can't be renewed" yes "$(ended_run && echo yes || echo no)"
 check "and that token is gone" no "$([ -e "$token" ] && echo yes || echo no)"
+systemctl reset-failed "$unit" 2>/dev/null
+
+rm -f "$dir/op-broken"
+echo 0 >"$dir/skew"
+run_mill
+first=$(cat "$token")
+since=$(/usr/bin/date +%s)
+touch "$dir/github-hangs"
+echo 2460 >"$dir/skew"
+wait_for 'journalctl -t mill-token --since "@$since" --no-pager -o cat | grep -q "will try again"'
+check "a renewal that hangs is cut off and tried again" "$first yes" \
+  "$(cat "$token") $(journalctl -t mill-token --since "@$since" --no-pager -o cat | grep -q "will try again" && echo yes)"
+rm "$dir/github-hangs"
+wait_for '[ "$(cat "$token" 2>/dev/null)" != "$first" ]'
+check "and renews once GitHub answers" yes "$([ "$(cat "$token")" != "$first" ] && echo yes)"
+check "with nothing of the cut-off one left running" 0 "$(pgrep -fc '^/usr/bin/sleep 1000$')"
+
+run_mill mill-drill2-run "$unit2"
+check "two repositories at once: two tokens" yes \
+  "$([ -s "$token2" ] && [ "$(cat "$token")" != "$(cat "$token2")" ] && echo yes)"
+systemctl stop mill-drill2-run.service
+wait_for '[ "$(systemctl is-active "$unit2")" = inactive ]'
+check "stopping one leaves the other" "no yes" \
+  "$([ -e "$token2" ] && echo yes || echo no) $([ -s "$token" ] && echo yes || echo no)"
 exit "$bad"
 EOF
 
@@ -435,7 +531,10 @@ case $mode in
         | while read -r name; do orb info "$name" --format json | jq -r '.ip4 // empty'; done | tr '\n' ' ')
       mac_ips=$(/sbin/ifconfig | awk '$1 == "inet" && $2 !~ /^127\./ { print $2 }' | sort -u | tr '\n' ' ')
       in_vm root verify-root.sh "$files" || echo "root checks: FAIL did not finish"
-      in_vm "$user" verify-mill.sh "$HOME" "$mac_ips" "$other_ips" || echo "mill checks: FAIL did not finish"
+      in_vm_as_mill verify-mill.sh "$HOME" "$mac_ips" "$other_ips" || echo "mill checks: FAIL did not finish"
+      vm_ip=$(orb info "$vm" --format json | jq -r '.ip4 // empty')
+      # shellcheck disable=SC2086 # one address per word
+      served_on_mac $((20000 + RANDOM % 20000)) 127.0.0.1 $mac_ips $vm_ip
     )
     printf '%s\n' "$out"
     if grep -q ': FAIL' <<<"$out"; then exit 1; fi
