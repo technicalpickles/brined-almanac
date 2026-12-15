@@ -11,6 +11,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Date, OffsetDateTime, UtcOffset};
 
 use crate::routing::Project;
+use crate::skift_nodes::{Nodes, OpenTitles};
 use crate::tiers::{Tiers, WATCHED_BY_SECURITY_ALERTS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +225,10 @@ pub struct RepoRead {
 /// Always provided, because almanac checks a scan's providers at startup. `None` means no token.
 pub struct AlertsClient(pub Option<GithubClient>);
 
+/// Where the scan asks which findings are already open nodes: `Some` when tasks go to skift, and
+/// `None` otherwise, which leaves every finding to file as before.
+pub struct OpenNodes(pub Option<Nodes>);
+
 fn failed(repo: &Slug, err: &Error) -> StepError {
     StepError(format!("{repo}: {err}"))
 }
@@ -430,19 +435,28 @@ fn coverage_finding(reads: &[(Slug, RepoRead)]) -> Option<(String, Value)> {
     ))
 }
 
+fn alerts_of(read: &RepoRead) -> Vec<Alert> {
+    let mut alerts = vec![];
+    for side in [&read.dependabot, &read.secrets] {
+        if let Coverage::On(found) = side {
+            alerts.extend(found.iter().cloned());
+        }
+    }
+    alerts
+}
+
+/// `held` names the repositories that file nothing overdue this scan.
 fn overdue_findings(
     reads: &[(Slug, RepoRead)],
     today: Date,
+    held: &BTreeSet<String>,
 ) -> Result<Vec<(String, Value)>, StepError> {
     let mut out = vec![];
     for (repo, read) in reads {
-        let mut alerts = vec![];
-        for side in [&read.dependabot, &read.secrets] {
-            if let Coverage::On(found) = side {
-                alerts.extend(found.iter().cloned());
-            }
+        if held.contains(&repo.to_string()) {
+            continue;
         }
-        out.extend(overdue_finding(repo, &alerts, today)?);
+        out.extend(overdue_finding(repo, &alerts_of(read), today)?);
     }
     Ok(out)
 }
@@ -453,7 +467,7 @@ pub fn findings(
     reads: &[(Slug, RepoRead)],
     today: Date,
 ) -> Result<Vec<(String, Value)>, StepError> {
-    let mut out = overdue_findings(reads, today)?;
+    let mut out = overdue_findings(reads, today, &BTreeSet::new())?;
     out.extend(coverage_finding(reads));
     Ok(out)
 }
@@ -463,6 +477,14 @@ pub fn findings(
 pub struct Tick {
     pub reads: Vec<(Slug, RepoRead)>,
     pub failed: Vec<StepError>,
+    /// What has overdue alerts or coverage gaps but an archived skift project, as log lines.
+    pub archived: Vec<String>,
+    /// Repositories whose overdue finding is an open node, or has no project to go to.
+    held: BTreeSet<String>,
+    /// The same for the coverage finding.
+    coverage_held: bool,
+    /// Whether `skip_filed` ran, so an open node and not the delivery id stops a second filing.
+    asked_skift: bool,
 }
 
 impl Tick {
@@ -470,6 +492,10 @@ impl Tick {
         let mut tick = Tick {
             reads: vec![],
             failed: vec![],
+            archived: vec![],
+            held: BTreeSet::new(),
+            coverage_held: false,
+            asked_skift: false,
         };
         for (repo, result) in results {
             match result {
@@ -480,18 +506,91 @@ impl Tick {
         tick
     }
 
+    /// Asks skift which findings are already open nodes, so a changed alert set does not file the
+    /// same work again. Once the node is done or dropped, the next scan files the set as it
+    /// stands, unless that same set was already filed earlier the same UTC day. Then the first
+    /// scan of the next day files it. `findings` says why.
+    ///
+    /// A repository whose nodes cannot be read moves to `failed`, as a repository whose alerts
+    /// cannot be read does, so it files nothing, holds the coverage task, and is logged with the
+    /// rest. Only a repository with something overdue is checked, and coverage only when it would
+    /// otherwise be filed.
+    ///
+    /// An archived project is a decision and not a failure, so it holds back only its own finding.
+    pub async fn skip_filed(&mut self, nodes: &Nodes, today: Date) {
+        self.asked_skift = true;
+        for (repo, read) in std::mem::take(&mut self.reads) {
+            if overdue(&alerts_of(&read), today).is_empty() {
+                self.reads.push((repo, read));
+                continue;
+            }
+            // A name that is no project is reported by `findings`, as it always was.
+            let Ok(project) = project_of(&repo) else {
+                self.reads.push((repo, read));
+                continue;
+            };
+            match nodes.open_titles(project.to_string().as_str()).await {
+                Ok(OpenTitles::Titles(titles)) => {
+                    let name = repo.to_string();
+                    if titles
+                        .iter()
+                        .any(|t| overdue_subject(t) == Some(name.as_str()))
+                    {
+                        self.held.insert(name);
+                    }
+                    self.reads.push((repo, read));
+                }
+                Ok(OpenTitles::Archived) => {
+                    self.archived.push(format!(
+                        "{repo} has overdue alerts, but its skift project {project} is archived"
+                    ));
+                    self.held.insert(repo.to_string());
+                    self.reads.push((repo, read));
+                }
+                Err(why) => self.failed.push(StepError(format!("{repo}: {why}"))),
+            }
+        }
+        if self.failed.is_empty() && coverage_finding(&self.reads).is_some() {
+            match nodes.open_titles(COVERAGE_PROJECT).await {
+                Ok(OpenTitles::Titles(titles)) => {
+                    self.coverage_held = titles.iter().any(|t| is_coverage_title(t));
+                }
+                Ok(OpenTitles::Archived) => {
+                    self.archived.push(format!(
+                        "alerts are off somewhere, but the skift project {COVERAGE_PROJECT} is archived"
+                    ));
+                    self.coverage_held = true;
+                }
+                Err(why) => self.failed.push(StepError(format!("coverage: {why}"))),
+            }
+        }
+    }
+
     /// Every repository failing points at the token or GitHub, so that still fails the scan. The
     /// coverage digest spans every repository, so a partial read holds it rather than file a
     /// coverage task for a set that is missing a repository.
+    ///
+    /// Almanac's store never forgets a delivery id and drops a repeat without a word, so an id
+    /// made of the set alone could file that set only once, ever. After `skip_filed`, the id also
+    /// carries the UTC day. Within a day it still stops a rescan from filing again before the
+    /// first node lands, and a node closed with its alerts still open comes back at most once a
+    /// day. Without skift nothing says whether a task is still open, so the id stays the set's
+    /// own and the set files once.
     pub fn findings(&self, today: Date) -> Result<Vec<(String, Value)>, StepError> {
         if self.reads.is_empty() && !self.failed.is_empty() {
             let all: Vec<&str> = self.failed.iter().map(|e| e.0.as_str()).collect();
             return Err(StepError(all.join("; ")));
         }
-        if self.failed.is_empty() {
-            return findings(&self.reads, today);
+        let mut out = overdue_findings(&self.reads, today, &self.held)?;
+        if self.failed.is_empty() && !self.coverage_held {
+            out.extend(coverage_finding(&self.reads));
         }
-        overdue_findings(&self.reads, today)
+        if self.asked_skift {
+            for (delivery_id, _) in &mut out {
+                delivery_id.push_str(&format!("~{today}"));
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -556,16 +655,24 @@ pub async fn scan(scanner: &Scanner) -> Result<Vec<Scanned<SecurityFinding>>, St
         return Ok(vec![]);
     };
     let tiers = scanner.get::<Tiers>()?;
+    let open = scanner.get::<OpenNodes>()?;
     let mut results = vec![];
     for repo in tiers.watched(WATCHED_BY_SECURITY_ALERTS) {
         results.push((repo.clone(), read_repo(github, repo).await));
     }
-    let tick = Tick::new(results);
+    let mut tick = Tick::new(results);
+    let today = OffsetDateTime::now_utc().date();
+    if let Some(nodes) = &open.0 {
+        tick.skip_filed(nodes, today).await;
+    }
     for err in &tick.failed {
         eprintln!("security-alerts: skipping {}", err.0);
     }
+    for why in &tick.archived {
+        eprintln!("security-alerts: filing nothing: {why}");
+    }
     Ok(tick
-        .findings(OffsetDateTime::now_utc().date())?
+        .findings(today)?
         .into_iter()
         .map(|(delivery_id, payload)| Scanned::new(delivery_id, payload))
         .collect())
@@ -664,6 +771,56 @@ pub async fn security_alerts(_cx: &Cx, event: &SecurityFinding) -> Result<Facts,
     Ok(facts(event))
 }
 
+const TITLE_PREFIX: &str = "security-alerts: ";
+
+/// The title of a repository's overdue task. `overdue_subject` reads it back, so keep them
+/// together: the scan finds an open task by this title.
+pub fn overdue_title(counts: &Counts, subject: &Slug) -> Title {
+    title!(
+        "security-alerts: {} overdue on {} ({})",
+        counts.total(),
+        subject,
+        counts
+    )
+}
+
+/// The repository an overdue title names, or `None` for any other title.
+pub fn overdue_subject(title: &str) -> Option<&str> {
+    let rest = title.strip_prefix(TITLE_PREFIX)?;
+    let (count, rest) = rest.split_once(' ')?;
+    if count.is_empty() || !count.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (subject, counts) = rest.strip_prefix("overdue on ")?.split_once(" (")?;
+    let named = !subject.is_empty() && !subject.contains(char::is_whitespace);
+    (named && counts.ends_with(')')).then_some(subject)
+}
+
+/// The title of the one task that lists the repositories where alerts are off.
+pub fn coverage_title(repositories: u64) -> Title {
+    if repositories == 1 {
+        title!(
+            "security-alerts: alerts are off on {} repository",
+            repositories
+        )
+    } else {
+        title!(
+            "security-alerts: alerts are off on {} repositories",
+            repositories
+        )
+    }
+}
+
+/// Whether `title` is one `coverage_title` builds, for any count.
+pub fn is_coverage_title(title: &str) -> bool {
+    let count = title
+        .strip_prefix(TITLE_PREFIX)
+        .and_then(|rest| rest.strip_prefix("alerts are off on "))
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|count| count.parse::<u64>().ok());
+    count.is_some_and(|count| coverage_title(count).to_string() == title)
+}
+
 pub fn policy(facts: &Facts) -> Vec<Effect> {
     match facts {
         Facts::Overdue {
@@ -672,12 +829,7 @@ pub fn policy(facts: &Facts) -> Vec<Effect> {
             counts,
             body,
         } => vec![Effect::File {
-            title: title!(
-                "security-alerts: {} overdue on {} ({})",
-                counts.total(),
-                subject,
-                counts
-            ),
+            title: overdue_title(counts, subject),
             target: target.clone(),
             body: body.clone(),
         }],
@@ -686,17 +838,7 @@ pub fn policy(facts: &Facts) -> Vec<Effect> {
             repositories,
             body,
         } => vec![Effect::File {
-            title: if *repositories == 1 {
-                title!(
-                    "security-alerts: alerts are off on {} repository",
-                    repositories
-                )
-            } else {
-                title!(
-                    "security-alerts: alerts are off on {} repositories",
-                    repositories
-                )
-            },
+            title: coverage_title(*repositories),
             target: target.clone(),
             body: body.clone(),
         }],

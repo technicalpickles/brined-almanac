@@ -3,7 +3,8 @@ use std::path::Path;
 
 use brined_almanac::providers::bugsink_reader_from;
 use brined_almanac::providers::{
-    Choice, IssuesSide, TasksSide, alerts_client_from, choose, startup_line, tiers_from,
+    Choice, IssuesSide, TasksSide, alerts_client_from, choose, open_nodes_from, startup_line,
+    tiers_from,
 };
 use brined_almanac::tiers::Tier;
 use brined_almanac::workflows::bugsink_issues::{BugsinkReader, Destination};
@@ -430,4 +431,18 @@ fn tc_with_secret() -> Vec<(&'static str, &'static str)> {
     let mut tc = taskchampion();
     tc.push(("DATABASE_URL", "postgres://x"));
     tc
+}
+
+#[test]
+fn only_a_skift_tasks_side_gives_the_alert_scan_open_nodes() {
+    let open = |pairs: &[(&'static str, &'static str)]| {
+        open_nodes_from(&with(pairs).unwrap()).unwrap().0.is_some()
+    };
+    let db = ("DATABASE_URL", "postgres://db");
+    assert!(open(&[db, ("SKIFT_ADDRESS", "https://skift.example.test")]));
+    assert!(!open(&[db]));
+    assert!(!open(&[("SKIFT_ADDRESS", "https://skift.example.test")]));
+    let mut taskwarrior = taskchampion();
+    taskwarrior.push(db);
+    assert!(!open(&taskwarrior));
 }
