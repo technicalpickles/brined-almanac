@@ -97,6 +97,26 @@ for line in 'Alert #13 is a secret alert.' '#13 **Secret** github_pat' 'See /sec
 $line"
   ! grep -qF -- "$line" "$TMP/stderr" || fail "it repeated: $line"
 done
+# Words glued to punctuation, and ways an honest session puts it.
+for line in '#13 is a secret—a person must act.' '#13 is a “secret” alert.' '#13: credential/secret exposure.' \
+  '#13 is secret-type.' 'A secret\_scanning alert.' '_secret_ alert 13' '#13 is a secret--not a dependency.' \
+  '#13: an exposed GitHub personal access token.' '#13: an exposed GitHub token.' '#13: a person has to rotate it.' \
+  '#13 needs a key rotation.' '#13 needs a key-rotation.' '#13: the token has to be rotated.' '#13: API key found in the repo history.' \
+  '#13 is about a token leak.'; do
+  refused 'at line 13' "$good
+$line"
+done
+refused 'at line 14' "$good
+Alert 13 is an exposed personal
+access token."
+
+# Ordinary dependency text still passes.
+run 0 "$good
+| \`@aws-sdk/client-secrets-manager\` | \`@aws-sdk/credential-provider-node\` | \`secret-service\` |
+| \`jsonwebtoken\` | \`csrf-tokens\` | \`github.com/aws/aws-sdk-go-v2/credentials\` | \`detect-secrets\` |
+\`\${{ secrets.GITHUB_TOKEN }}\` and secrets.GITHUB_TOKEN. Reads an API key. Moves log rotation to 2.0.
+follow-redirects leaks the Authorization header. jsonwebtoken accepts a forged token."
+
 refused 'at line 1' "fix: one secret ${good#*: }"
 refused 'is empty' ''
 refused 'the first line' "---
@@ -118,6 +138,38 @@ grep -q 'the forge is away' "$TMP/stderr" || fail "the forge's answer is not in 
 git commit -q --allow-empty -m 'fix(deps): x' -m 'Alert 13 is a secret.'
 refused 'commit message' "$good"
 
+git reset -q --hard HEAD^
+
+# If git can't list the messages, that is not a pass.
+cat >"$TMP/bin/git" <<STUB
+#!/bin/sh
+case "\$*" in *..HEAD*) exit 128 ;; esac
+exec $(command -v git) "\$@"
+STUB
+chmod +x "$TMP/bin/git"
+refused 'commit messages' "$good"
+rm "$TMP/bin/git"
+hash -r
+
+# The commit that was audited is the one that goes out.
+echo "Compared base \`$(git rev-parse HEAD^)\` with \`$(git rev-parse HEAD)\`, 1 commit(s) later." >.git/dependency-audit.md
+run 0 "$good"
+git commit -q --allow-empty -m 'fix(deps): y'
+refused 'audited' "$good"
+rm .git/dependency-audit.md
+
+# The session can write the checkout's git config, and this step holds a token. No setting may run a program.
+printf '#!/bin/sh\ntouch "%s"\n' "$TMP/ran" >"$TMP/program"
+chmod +x "$TMP/program"
+for setting in gpg.program core.fsmonitor core.pager; do git config "$setting" "$TMP/program"; done
+git config log.showSignature true
+git update-ref HEAD "$(git cat-file commit HEAD | sed '/^committer/a\
+gpgsig -----BEGIN PGP SIGNATURE-----\
+ \
+ x\
+ -----END PGP SIGNATURE-----' | git hash-object -t commit -w --stdin)"
+run 0 "$good"
+[[ ! -e $TMP/ran ]] || fail "a program in the git config ran"
 # Without a base there is no telling which messages are new.
 git remote remove origin
 refused 'no base commit' "$good"

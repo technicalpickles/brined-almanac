@@ -13,8 +13,8 @@
 # What is code and what is the model's word:
 #   code   the commit exists and the tree is clean. For npm lockfiles, what
 #          npm audit still finds, and that the change added nothing vulnerable.
-#          The pull request has its sections and none of a few words that
-#          would give away a secret alert.
+#          The pull request has its sections and nothing on a list of words
+#          that would give away a secret alert.
 #   model  which alerts the node lists, which of them were cleared, why the
 #          rest were left, and that the build and tests passed. mill gives a
 #          check nothing from the node, so no check can judge those.
@@ -242,7 +242,7 @@ steps:
         effort: medium
         tools:
           allow: [Glob, Grep, Read, Write]
-          # No shell: the commit that was audited is the one that is pushed.
+          # No shell. open-pr refuses a commit other than the one the audit names.
           deny:
             - Agent
             - Artifact
@@ -309,39 +309,34 @@ steps:
           Pull request: {{.PullRequest}}
           Finding: {{.NodeRef}} ({{.NodeTitle}})
 
-          Merge the pull request first. Then complete THIS node, not
-          {{.NodeRef}}.
-
-          What each action does:
-
-          - Complete this node: mill marks {{.NodeRef}} done when it next runs
-            it, merged or not. It does not check. Every alert on it is then
-            off the backlog, the ones that were left included, so file what
-            still needs doing first.
-          - Try again from the start: run `mill restart {{.NodeRef}}`, then
-            complete this node, in that order. The restart closes the pull
-            request and deletes its branch. No new run starts until this node
-            is complete, and after a restart completing it approves nothing.
-          - Turn the work down for good: close {{.NodeRef}}, then this node,
-            which stays open otherwise. mill ends the run, closes the pull
-            request and deletes its branch at its next sweep or run of
-            {{.NodeRef}}, not at once.
-          - Drop this node: don't. Under `mill work` nothing picks the run up
-            again, and {{.NodeRef}} stays open and stuck, after a restart too.
-            Reopen this node to undo it.
-          - At a `mill run` prompt: merge, then answer y. Any other answer also
-            marks {{.NodeRef}} done, and leaves the pull request open.
-
           Before you merge:
 
           - Read the pull request's title, body and commits for anything about
-            a secret alert. A script looked for a few words, no more.
+            a secret alert. A script looked only for a list of words.
           - Check that the base commit below is on the default branch. The
             session could have moved it.
-          - Compare two accounts. The model's is the Left section of the pull
-            request, and in full the fix-alerts artifact on {{.NodeRef}}, which
-            also has any secret alert. Code's is below: what the audit found
-            in the npm lockfiles. It can't see the alert list.
+          - Compare the pull request's Left section, the model's account, with
+            the audit below, which is code's. The audit reads npm lockfiles only
+            and can't see the alert list. The model's full account, any secret
+            alert included, is the fix-alerts artifact on {{.NodeRef}}.
+
+          Then merge, file what is left, and complete THIS node, not
+          {{.NodeRef}}. mill then marks {{.NodeRef}} done at its next run, merged
+          or not, and every alert on it leaves the backlog.
+
+          If you won't merge, either of these closes the pull request and
+          deletes its branch:
+
+          - To try again, run `mill restart {{.NodeRef}}`, then complete this
+            node. That approves nothing, and no new run starts until you do it.
+          - To turn the work down, close {{.NodeRef}}, then complete this node.
+            mill acts at its next sweep or run of {{.NodeRef}}, not at once.
+
+          Don't drop this node. Under `mill work` that leaves {{.NodeRef}} open
+          and stuck, after a restart too. Reopening this node undoes it.
+
+          At a `mill run` prompt, merge, then answer y. Any other answer also
+          marks {{.NodeRef}} done, and leaves the pull request open.
 
           {{artifact "audit-report" | head 80}}
       deny_result: A person answered no. The pull request was left open and not merged by this run, so its alerts are not fixed.

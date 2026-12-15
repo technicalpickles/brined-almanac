@@ -29,8 +29,9 @@ prose from it into the body. Describe anything ignored in your own words.
 
 Never mention a secret alert, not even by number. A pull request can be
 public, and fix-alerts' summary already records it on the node. The check
-refuses words such as secret, leaked, credential and revoke, so write an
-advisory that uses one another way.
+refuses words such as secret, leaked, credential and revoke, and talk of a key
+or token that leaked or has to be rotated, so write an advisory that uses one
+another way.
 
 Use the repository's pull request template if one exists, from the list
 below, and make sure its sections cover everything in the list that

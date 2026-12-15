@@ -9,6 +9,10 @@
 #
 # It refuses text that seems to mention a secret alert, before anything is
 # pushed. That is a list of words, not a proof.
+#
+# The session can write the checkout's git config, and this step holds a
+# token. So the commits are read with rev-list, which runs no program from
+# that config. git log can.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -19,15 +23,30 @@ refuse() {
   exit 1
 }
 
-# secret_lines prints the number of each line on stdin that has one of the words. A package called
-# client-secrets-manager is fine, because only whole words count.
+# secret_lines prints the number of each line on stdin that has one of the words or phrases. Only whole
+# words count, so client-secrets-manager is fine. So is a dotted path or a scoped name that ends in one.
 secret_lines() {
   perl -ne '
-    for my $word (split /[\s`"\x27()\[\]{}<>|,]+/) {
-      $word =~ s/^[*_#~]+|[*_~.:;!?]+$//g;
-      if ($word =~ /^(secrets?|secret[-_](alerts?|scanning)|leaked|revok\w+|credentials?|github_pat\w*)$/i
-          || $word =~ /secret[-_]scanning|gh[a-z]_\w{20}|AKIA[0-9A-Z]{16}|^-----BEGIN/i) { print "$.\n"; last }
-    }'
+    BEGIN {
+      $word = qr/secrets?|(secret|credential)[-_](alerts?|scanning|types?|related|leaks?|exposure)|leaked|revok\w+|credentials?|github_pat\w*/i;
+      $token = qr/secret[-_]scanning|gh[a-z]_\w{20}|AKIA[0-9A-Z]{16}|-----BEGIN/i;
+      my $key = qr/(?<![\w-])(api[ -])?(key|token|password)s?/;
+      $phrase = join "|", "personal access token", "exposed (?!(the|an?|its|their|your) )([\\w-]+ ){0,3}$key\\b",
+        "$key\\b.(leak|rotat)", "\\b(be|needs?|must) rotat", "\\brotat(e|ing) (it|them|this|that|the $key)\\b",
+        "$key .{0,40}\\b(repo|repository|git|commit) history\\b";
+    }
+    s/\\(?=[[:punct:]])//g;
+    my $hit = /$token/;
+    my @words = grep { length } split /[^\w@.\/-]+|(?<=\w)--+/;
+    for (@words) {
+      s/^_+|[_.]+$//g;
+      $hit ||= grep { /^($word)$/ } /[@.]/ ? $_ : split m{/};
+    }
+    # A phrase can run over the end of a line.
+    my $text = "@words";
+    $hit ||= "$last $text" =~ /$phrase/i;
+    $last = $hit ? "" : $text;
+    print "$.\n" if $hit'
 }
 
 # quote prints stdin as a JSON string.
@@ -44,11 +63,17 @@ for heading in 'What moved' Left Audit 'Not tested'; do
 done
 lines=$(secret_lines <"$file")
 [[ -z $lines ]] || refuse "$file seems to mention a secret alert, at line ${lines//$'\n'/, }.
-A pull request can be public. Take it out, and write around these words: secret, leaked, credential, revoke."
+A pull request can be public. Take it out, and write around these words: secret, leaked, credential, revoke, and a key or token
+that leaked or has to be rotated."
 
 base=$(git merge-base HEAD origin/HEAD 2>/dev/null) || refuse "there is no base commit to list the new commits from."
-[[ -z $(git log --format=%B "$base..HEAD" | secret_lines) ]] ||
+messages=$(git rev-list --format=%B --encoding=UTF-8 "$base..HEAD") || refuse "git can't list the commit messages."
+[[ -z $(secret_lines <<<"$messages") ]] ||
   refuse "a commit message seems to mention a secret alert. It can't be changed here, so a person has to look."
+
+# The audit names no commit when it checked nothing.
+audited=$(sed -n 's/^Compared base .* with .\([0-9a-f]\{40,\}\).*/\1/p' .git/dependency-audit.md 2>/dev/null) || true
+[[ -z $audited || $audited == "$(git rev-parse HEAD)" ]] || refuse "the commit here is not the one that was audited, $audited."
 
 # verb NAME posts stdin to one of the workspace's verbs. The forge or the network can be away for a moment.
 verb() {

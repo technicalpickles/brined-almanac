@@ -192,6 +192,40 @@ git commit -q --allow-empty -m change
 run 0
 has '`growl` in `package-lock.json`'
 
+# A repository that already has all of them leaves the check with nothing to plant, and the report says so.
+checkout has-every-canary
+others='"node_modules/growl": {"version": "1.9.2"}, "node_modules/marsdb": {"version": "0.6.11"}, "node_modules/node-serialize": {"version": "0.0.4"},'
+sed "s|\"node_modules/mkdirp\": |$others &|" package-lock.json >"$TMP/l"
+cp "$TMP/l" package-lock.json
+commit
+git update-ref refs/remotes/origin/main HEAD
+git commit -q --allow-empty -m change
+run 3
+[[ $report == 'NOT CHECKED'* ]] || fail "has-every-canary: $report"
+has '`package-lock.json`: it already has every package this check adds'
+hasnt 'npm did not report'
+
+# The session can write the checkout's git config. No setting may run a program, and in a partial clone git
+# would fetch an object that is missing.
+checkout git-config
+mkdir web
+git mv package.json package-lock.json web/
+lock - 1.2.8 >web/package-lock.json
+echo '*.json diff=x filter=x' >.gitattributes
+commit
+printf '#!/bin/sh\ntouch "%s"\n' "$TMP/ran" >"$TMP/program"
+chmod +x "$TMP/program"
+git config log.showSignature true
+git config remote.origin.promisor true
+for setting in gpg.program core.fsmonitor core.pager diff.external diff.x.command diff.x.textconv remote.origin.uploadpack; do
+  git config "$setting" "$TMP/program"
+done
+"$here/audit-lockfiles" 2>"$TMP/stderr" || fail "git-config: $(cat "$TMP/stderr")"
+gone=$(git rev-parse origin/HEAD:package-lock.json)
+rm -f ".git/objects/${gone:0:2}/${gone:2}"
+"$here/audit-lockfiles" 2>"$TMP/stderr" && fail "git-config: it read a missing lockfile"
+[[ ! -e $TMP/ran ]] || fail "a program in the git config ran"
+
 # npm itself honours offline in the user's own settings unless it is told not to.
 checkout user-offline
 export npm_config_offline=true

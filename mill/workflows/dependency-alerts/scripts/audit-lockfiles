@@ -20,6 +20,8 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cd "$(git rev-parse --show-toplevel)"
 report=.git/dependency-audit.md
+# The session can write the checkout's git config, and a fetch of a missing object would run a program from it.
+export GIT_NO_LAZY_FETCH=1
 rm -f "$report"
 
 not_checked() {

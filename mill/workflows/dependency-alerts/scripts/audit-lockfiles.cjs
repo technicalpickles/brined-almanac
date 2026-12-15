@@ -68,6 +68,7 @@ function audit(rev, lockfile, files, npmrc) {
   const manifest = parse(git("show", `${rev}:${manifestFile}`), "the package.json beside it");
   const lock = parse(git("show", `${rev}:${lockfile}`), "it");
   const planted = plant(manifest, lock);
+  if (!planted.length) throw new Error("it already has every package this check adds to tell whether npm looked");
 
   const dir = path.join(scratch, rev);
   fs.rmSync(dir, { recursive: true, force: true });
