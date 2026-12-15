@@ -8,10 +8,10 @@
 #   fair_game = ["mill"]      # optional: workers that may claim nodes for this repository
 #   untrusted_input = ["mill"] # optional: those of them that may also take untrusted-input nodes
 #
-# fair_game is read by scripts/mill-tick, and no repository declares it today. Turning mill on for
-# a repository is adding that line, nothing else does. untrusted_input needs fair_game, and is for
-# a repository whose runs meet the untrusted-input clause of the worker contract in
-# docs/workflows.md: no network and no credentials for the agent that reads the node.
+# fair_game is read by scripts/mill-tick, and no repository declares it today. untrusted_input needs
+# fair_game. Every security finding counts as untrusted input, so mill takes none without both. mill
+# does not meet the untrusted-input clause of the worker contract in docs/workflows.md: its agent has
+# the network and can read the token. docs/mill-tick.md says what declaring it accepts.
 #
 # local/tiers.toml uses the same schema for private repositories.
 # Code defines the tiers (src/tiers.rs); this file only assigns repositories to them.

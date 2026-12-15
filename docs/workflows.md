@@ -76,6 +76,8 @@ A worker is whatever claims nodes from the backlog and does the work. It is a sl
 
 In these docs a worker never means almanac's `Worker` agent profile, which is a capability level for an agent almanac runs inside a workflow.
 
+[mill-tick](mill-tick.md) is what would hand a security finding to mill. It's off, and that page says what a first run needs and what it doesn't protect against.
+
 ### The worker contract
 
 Almanac relies on every worker doing these things, whatever runs it.
