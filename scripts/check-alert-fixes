@@ -1,88 +1,102 @@
 #!/usr/bin/env python3
-"""Say whether a repository's dependency alerts are really fixed, from its lockfiles.
+"""Say whether a repository's dependency alerts are really fixed, from the lockfiles in a commit.
 
-  scripts/check-alert-fixes --checkout DIR [--base REF] [--json] [ALERTS_FILE | -]
+  scripts/check-alert-fixes --checkout DIR [--commit REF] [--ranges FILE] [--base REF] [--json]
+                            [ALERTS_FILE | -]
 
 ALERTS_FILE holds the alert lines the security-alerts workflow writes, one per line:
 
   #12 high fast-uri (package-lock.json) GHSA-4c8g-83qw-93j6, fixed in 3.1.3, 47 days, https://...
 
-With no file, or with "-", the alert text comes from stdin. A markdown code fence around the
-lines, blank lines, and the "[time] almanac run-N:0" header of a node comment are skipped.
-Every other line is reported, so nothing is dropped silently.
+With no file, or with "-", the alert text comes from stdin. A markdown code fence, blank lines and
+the "[time] almanac run-N:0" header of a node comment are skipped. Every other line is reported.
 
-Each alert is checked against the lockfile its line names, read from the working tree of
-DIR. Read-only: it runs no package manager, makes no network call, and writes nothing.
-Supported lockfiles are package-lock.json (and npm-shrinkwrap.json), Cargo.lock and uv.lock.
+Everything is read from one commit (--commit, HEAD by default), never from the working tree, with
+git commands that run no hook, filter, pager or fetch. No package manager, no network, no writes.
+
+--ranges FILE holds the advisories' full version ranges, a JSON array of GitHub advisory objects.
+An alert line carries one fix, while its advisory can have one per release line, so without the
+ranges nothing present in a lockfile is called fixed. Fetch them in a step of its own:
+
+  gh api --paginate 'repos/OWNER/REPO/dependabot/alerts?state=open&per_page=100' > alerts.json &&
+    jq -s '[.[][].security_advisory]' alerts.json > ranges.json
+
+An alert whose advisory is not in the file, or does not name its fix, is "cannot tell".
 
 Verdict per alert:
 
-  fixed             every resolved version of the package is at or above its fix
-  still vulnerable  some resolved version is below the fix, on the fix's own release line
-  gone              the package is not in the lockfile at all
-  cannot tell       the lockfile cannot settle it; the reason is printed
+  fixed             every copy is a checked registry copy outside every range of the advisory
+  still vulnerable  some copy is inside a range (without --ranges: below the fix, on its patch line)
+  gone              no copy is in the lockfile, and nothing in it or its manifests asks for one
+  cannot tell       anything else; the reason is printed
 
-A package can resolve at several versions in one lockfile. All of them count.
+A registry copy is checked when its source is the public registry, its download name carries the
+same package and version, and its hash was never recorded for another version in the lockfile's
+history. Fixed and gone also need a whole lockfile: every dependency in it resolves, and it agrees
+with the manifests (package.json, Cargo.toml, pyproject.toml) in the same commit.
 
-An advisory can have a separate fix per release line (3.1.3 for 3.x, 5.1.7 for 5.x), while an
-alert line carries one. A resolved version at or above the stated fix is fixed. A version
-below it on the same release line is still vulnerable. A version on a lower release line is
-judged against that line's own fix when another alert line for the same advisory and package
-names one. Otherwise it is "cannot tell", never a pass and never a fail: this script has no
-advisory data and will not guess. A release line is the major version, or major 0 plus the
-minor version for 0.x. For PyPI it is the epoch and first release number.
-Git-sourced entries below the fix are also "cannot tell": the commit may carry the fix.
+Supported lockfiles are package-lock.json and npm-shrinkwrap.json (lockfileVersion 2 and 3),
+Cargo.lock and uv.lock. With --ranges, a package in a judged lockfile that falls inside an
+advisory no alert line names is listed too, without changing the exit code: the workflow's lines
+are only the overdue alerts, so it was not part of what is being graded.
 
-With --base REF, the lockfiles the alerts name are also compared with their copies at REF, and
-packages whose resolved versions changed but that no alert for that lockfile named are listed.
-That is the unrelated movement a reviewer wants to see. It does not affect the verdict.
+--base REF also lists what changed in the lockfiles since REF: the versions, sources, hashes and
+number of copies of every package, and lockfiles added, removed or of a kind this cannot read.
+It never changes a verdict or the exit code.
 
 Exit codes:
   0   every alert is fixed or gone
-  1   at least one alert is still vulnerable (wins over 2)
+  1   at least one is still vulnerable (wins over 2)
   2   none is still vulnerable, but at least one cannot be told, or no alert line was found
-  64  bad usage, unreadable alert text or an unusable --base ref
+  64  bad usage: unreadable alert text or ranges, or a ref or checkout that is not usable
+  70  a bug in this script; nothing was judged
 """
 
 import argparse
+import base64
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
-import tomllib
-from pathlib import Path, PurePosixPath
+from collections import Counter
+from pathlib import Path
+from urllib.parse import unquote
 
-EXIT_OK, EXIT_VULNERABLE, EXIT_CANNOT_TELL, EXIT_USAGE = 0, 1, 2, 64
+EXIT_OK, EXIT_VULNERABLE, EXIT_CANNOT_TELL, EXIT_USAGE, EXIT_BUG = 0, 1, 2, 64, 70
 
 FIXED, VULNERABLE, GONE, CANNOT_TELL = "fixed", "still_vulnerable", "gone", "cannot_tell"
 LABELS = {FIXED: "fixed", VULNERABLE: "still vulnerable", GONE: "gone", CANNOT_TELL: "cannot tell"}
 
 
 class LockError(Exception):
-    """A lockfile that cannot be read or does not look like its type."""
+    """A lockfile or manifest that cannot be read or does not look like its type."""
 
 
-# --- versions --------------------------------------------------------------------------------
-# A version parses to (key, line): key orders versions, line names the release line.
+class UsageError(Exception):
+    """Input from the person running this that cannot be used."""
+
+
+# --- versions and ranges -----------------------------------------------------------------------
+# A version is a tuple that sorts in its ecosystem's order. A range is a list of alternatives, each
+# a list of (operator, version) that must all hold.
 
 SEMVER = re.compile(
-    r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?"
+    r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?", re.ASCII
 )
+RELEASE = (1,)  # sorts above every prerelease of the same number
+
+
+def prerelease(text):
+    return (0,) + tuple((0, int(i)) if i.isdigit() else (1, i) for i in text.split("."))
 
 
 def parse_semver(text):
-    m = SEMVER.fullmatch(text.strip())
+    m = SEMVER.fullmatch(text)
     if not m:
         raise ValueError(f"{text!r} is not a semantic version")
-    major, minor, patch = int(m[1]), int(m[2]), int(m[3])
-    if m[4] is None:
-        pre = (1,)  # a release sorts above any prerelease of the same number
-    else:
-        pre = (0,) + tuple((0, int(i)) if i.isdigit() else (1, i) for i in m[4].split("."))
-    key = (major, minor, patch, pre)
-    line = (major,) if major else (0, minor)
-    return key, line
+    return int(m[1]), int(m[2]), int(m[3]), prerelease(m[4]) if m[4] else RELEASE
 
 
 PEP440 = re.compile(
@@ -92,562 +106,1117 @@ PEP440 = re.compile(
     (?P<pre>[-_.]?(?P<pre_l>alpha|a|beta|b|preview|pre|c|rc)[-_.]?(?P<pre_n>[0-9]+)?)?
     (?P<post>(?:-(?P<post_n1>[0-9]+))|(?:[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n2>[0-9]+)?))?
     (?P<dev>[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>[0-9]+)?)?
-    (?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?""",
-    re.VERBOSE | re.IGNORECASE,
+    (?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?""",
+    re.VERBOSE | re.IGNORECASE | re.ASCII,
 )
 PRE_RANK = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2, "pre": 2, "preview": 2}
+PEP_RELEASE = ((1, 0, 0), (-1, 0), (1, 0))  # no pre, post or dev part
 
 
 def parse_pep440(text):
-    m = PEP440.fullmatch(text.strip())
+    """The local part (+cu121) is dropped: a rebuild of 2.5.1 is as vulnerable as 2.5.1."""
+    m = PEP440.fullmatch(text)
     if not m:
         raise ValueError(f"{text!r} is not a PEP 440 version")
-    epoch = int(m["epoch"] or 0)
     release = [int(p) for p in m["release"].split(".")]
-    trimmed = list(release)
-    while len(trimmed) > 1 and trimmed[-1] == 0:
-        trimmed.pop()
-    has_pre = m["pre_l"] is not None
-    has_post = m["post"] is not None
-    has_dev = m["dev_l"] is not None
-    if has_pre:
+    while len(release) > 1 and release[-1] == 0:
+        release.pop()
+    pre, post, dev = PEP_RELEASE
+    if m["pre_l"]:
         pre = (0, PRE_RANK[m["pre_l"].lower()], int(m["pre_n"] or 0))
-    elif not has_post and has_dev:
+    elif m["dev_l"] and not m["post"]:
         pre = (-1, 0, 0)  # 1.0.dev1 sorts below 1.0a1
-    else:
-        pre = (1, 0, 0)
-    post = (0, int(m["post_n1"] or m["post_n2"] or 0)) if has_post else (-1, 0)
-    dev = (0, int(m["dev_n"] or 0)) if has_dev else (1, 0)
-    if m["local"] is None:
-        local = (0,)
-    else:
-        segs = re.split(r"[-_.]", m["local"].lower())
-        local = (1,) + tuple((1, int(s), "") if s.isdigit() else (0, 0, s) for s in segs)
-    return (epoch, tuple(trimmed), pre, post, dev, local), (epoch, release[0])
+    if m["post"]:
+        post = (0, int(m["post_n1"] or m["post_n2"] or 0))
+    if m["dev_l"]:
+        dev = (0, int(m["dev_n"] or 0))
+    return int(m["epoch"] or 0), tuple(release), pre, post, dev
 
 
-ECOSYSTEMS = {
-    "package-lock.json": ("npm", parse_semver),
-    "npm-shrinkwrap.json": ("npm", parse_semver),
-    "Cargo.lock": ("cargo", parse_semver),
-    "uv.lock": ("pypi", parse_pep440),
-}
+def parse_version(eco, text):
+    return parse_pep440(text) if eco == "pypi" else parse_semver(text)
+
+
+def plain_release(eco, version):
+    """The version without its prerelease, post or dev part: 2.0.0 for 2.0.0-rc.1."""
+    return version[:2] + PEP_RELEASE if eco == "pypi" else version[:3] + (RELEASE,)
+
+
+def patch_line(eco, version):
+    if eco != "pypi":
+        return version[:2]
+    return version[0], (version[1] + (0,))[:2]
+
+
+PARTIAL = r"[v=]?(?:\d+|[xX*])(?:\.(?:\d+|[xX*]))*(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
+COMPARATOR = re.compile(rf"\s*([<>]=?|[=^]|~>?|)\s*({PARTIAL})\s*,?", re.ASCII)
+HYPHEN = re.compile(rf"\s*({PARTIAL})\s+-\s+({PARTIAL})\s*", re.ASCII)
+
+
+def semver_bounds(op, text, bare):
+    """One comparator as [(operator, version)]. The version may be partial, as in ~1.2 or 1.x."""
+    body = text.lstrip("v=").split("+")[0]
+    number, _, pre = body.partition("-")
+    parts = number.split(".")
+    nums = []
+    for part in parts:
+        if not part.isdigit():
+            break
+        nums.append(int(part))
+    if len(parts) > 3:
+        raise ValueError(f"{text!r} has too many parts")
+    if not nums:
+        if op in ("<", ">"):
+            raise ValueError(f"{op}{text!r} is not a range")
+        return []
+    op = op or ("=" if len(nums) < len(parts) else bare)
+    low = (*nums, 0, 0)[:3] + (prerelease(pre) if pre else RELEASE,)
+
+    def below(i):  # everything under the next number at position i, its prereleases included
+        return "<", (*nums[:i], nums[i] + 1, 0, 0)[:3] + ((0,),)
+
+    last = len(nums) - 1
+    if op == "^":
+        return [(">=", low), below(next((i for i, n in enumerate(nums) if n), last))]
+    if op in ("~", "~>"):
+        return [(">=", low), below(min(1, last))]
+    if op == "<=" and last < 2:
+        return [below(last)]
+    if op == "=" and last < 2:
+        return [(">=", low), below(last)]
+    return [(op, low)]
+
+
+def semver_range(text, bare):
+    """An npm or cargo requirement, or a GitHub range. bare is what a lone version means."""
+    alternatives = []
+    for part in text.split("||"):
+        hyphen = HYPHEN.fullmatch(part)
+        if hyphen:
+            alternatives.append(semver_bounds(">=", hyphen[1], bare) + semver_bounds("<=", hyphen[2], bare))
+            continue
+        bounds, at = [], 0
+        while part[at:].strip():
+            m = COMPARATOR.match(part, at)
+            if not m:
+                raise ValueError(f"{text!r} is not a version range")
+            bounds += semver_bounds(m[1], m[2], bare)
+            at = m.end()
+        alternatives.append(bounds)
+    return alternatives
+
+
+PEP_CLAUSE = re.compile(r"\s*(===|==|~=|!=|<=|>=|=|<|>)\s*([^\s,]+)\s*")
+
+
+def pep440_range(text):
+    bounds = []
+    for clause in filter(str.strip, text.strip().strip("()").split(",")):
+        m = PEP_CLAUSE.fullmatch(clause)
+        if not m:
+            raise ValueError(f"{text!r} is not a version range")
+        op, version = m[1].rstrip("=") if m[1] in ("==", "===") else m[1], m[2]
+        op = op or "="
+        if version.endswith(".*") and op in ("=", "!="):
+            bounds.append(("in" if op == "=" else "not in", release_prefix(version[:-2])))
+        elif op == "~=":
+            bounds.append((">=", parse_pep440(version)))
+            bounds.append(("in", release_prefix(re.match(r"(?:\d+!)?\d+(?:\.\d+)*", version)[0].rpartition(".")[0])))
+        else:
+            bounds.append((op, parse_pep440(version)))
+    return [bounds]
+
+
+def release_prefix(text):
+    epoch, _, release = text.rpartition("!")
+    return int(epoch or 0), tuple(int(p) for p in release.split("."))
+
+
+def holds(op, bound, version):
+    if op in ("in", "not in"):
+        epoch, prefix = bound
+        padded = version[1] + (0,) * len(prefix)
+        return ((version[0], padded[: len(prefix)]) == (epoch, prefix)) == (op == "in")
+    return {
+        "=": version == bound,
+        "!=": version != bound,
+        "<": version < bound,
+        "<=": version <= bound,
+        ">": version > bound,
+        ">=": version >= bound,
+    }[op]
+
+
+def in_range(alternatives, version):
+    return any(all(holds(op, bound, version) for op, bound in bounds) for bounds in alternatives)
+
+
+def parse_requirement(eco, text):
+    return pep440_range(text) if eco == "pypi" else semver_range(text, "^" if eco == "cargo" else "=")
 
 
 def normalize_name(eco, name):
     if eco == "pypi":
         return re.sub(r"[-_.]+", "-", name).lower()
-    return name
+    return name.replace("_", "-").lower() if eco == "cargo" else name
 
 
-# --- lockfile readers ------------------------------------------------------------------------
-# Each reader returns a list of Instance, one per place a package resolves.
+# --- the commit under judgment -----------------------------------------------------------------
 
 
-class Instance:
-    def __init__(self, name, version, kind="registry", where="", note=""):
-        self.name = name
-        self.version = version  # None when the lockfile records no version
-        self.kind = kind  # registry, git or local
-        self.where = where
-        self.note = note
+class Commit:
+    """One commit's files, read with git plumbing that runs nothing the repository configures.
+
+    rev-parse, ls-tree, rev-list and cat-file blob never touch the index or the working tree, so
+    no fsmonitor, hook, filter, textconv or pager applies. The environment closes the rest:
+    replace refs and grafts that would swap objects, lazy fetches that would run a transport, and
+    a parent directory's repository standing in for a checkout that has none.
+    """
+
+    def __init__(self, checkout, ref):
+        self.root = Path(checkout).resolve()
+        found = self.git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}", ok=False)
+        if found is None:
+            raise UsageError(f"{ref} is not a commit in {checkout}")
+        self.sha = found.decode().strip()
+        self.blobs = {}
+        self.files = {}  # path -> (mode, blob)
+        for row in self.git("ls-tree", "-r", "-z", self.sha).split(b"\0")[:-1]:
+            meta, _, path = row.partition(b"\t")
+            mode, _, blob = meta.decode().split(" ")
+            self.files[os.fsdecode(path)] = (mode, blob)
+
+    def git(self, *args, ok=True):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(
+            GIT_CEILING_DIRECTORIES=str(self.root.parent),
+            GIT_NO_REPLACE_OBJECTS="1",
+            GIT_GRAFT_FILE=os.devnull,
+            GIT_NO_LAZY_FETCH="1",
+            GIT_ALLOW_PROTOCOL="none",
+            GIT_OPTIONAL_LOCKS="0",
+            GIT_LITERAL_PATHSPECS="1",
+        )
+        command = ["git", "-c", "core.commitGraph=false", *args]
+        done = subprocess.run(command, cwd=self.root, env=env, capture_output=True, stdin=subprocess.DEVNULL)
+        if done.returncode == 0:
+            return done.stdout
+        if not ok:
+            return None
+        raise UsageError(f"git {args[0]} failed in {self.root}: {os.fsdecode(done.stderr).strip()}")
+
+    def read(self, path):
+        if path not in self.files:
+            raise LockError(f"{path} is not in the commit")
+        mode, blob = self.files[path]
+        if mode not in ("100644", "100755"):
+            raise LockError(f"{path} is a symlink or submodule, not a file")
+        return self.blob(blob).decode("utf-8")
+
+    def blob(self, sha):
+        if sha not in self.blobs:
+            self.blobs[sha] = self.git("cat-file", "blob", sha)
+        return self.blobs[sha]
+
+    def history(self, path):
+        """Every version of path in the commit's ancestry, as text."""
+        listed = self.git("rev-list", "--objects", "--full-history", self.sha, "--", path).splitlines()
+        wanted = os.fsencode(path)
+        blobs = {row.split(b" ", 1)[0].decode() for row in listed if row.partition(b" ")[2] == wanted}
+        return [self.blob(b).decode("utf-8", "replace") for b in sorted(blobs)]
+
+    def members(self, folder, patterns, excluded, manifest):
+        """Folders below folder that hold a manifest and match a workspace glob."""
+        wanted = [glob_regex(p) for p in patterns if not p.startswith("!")]
+        dropped = [glob_regex(p.removeprefix("!")) for p in patterns if p.startswith("!")]
+        dropped += [glob_regex(p) for p in excluded]
+        out = []
+        for path in self.files:
+            where, name = posixpath.split(path)
+            if name != manifest or not (folder == "" or where.startswith(folder + "/")):
+                continue
+            rel = posixpath.relpath(where or ".", folder or ".")
+            if rel != "." and "node_modules" not in rel.split("/"):
+                if any(r.fullmatch(rel) for r in wanted) and not any(r.fullmatch(rel) for r in dropped):
+                    out.append(rel)
+        return sorted(out)
 
 
-def read_npm(text):
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as e:
-        raise LockError(f"not valid JSON: {e}") from None
+def glob_regex(pattern):
+    out = ""
+    for piece in re.split(r"(\*\*/?|\*|\?)", posixpath.normpath(pattern)):
+        out += {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}.get(piece, re.escape(piece))
+    return re.compile(out)
+
+
+def join(folder, *parts):
+    return posixpath.normpath(posixpath.join(folder, *parts))
+
+
+# --- shapes shared by the lockfile readers -----------------------------------------------------
+
+
+def typed(table, key, kind, default=None):
+    """table[key], which must be of the given kind when it is present."""
+    if not isinstance(table, dict):
+        raise LockError("an entry is not a table")
+    value = table.get(key, default)
+    if value is not None and not isinstance(value, kind):
+        raise LockError(f"{key!r} holds an unexpected {type(value).__name__}")
+    return value
+
+
+def strings(table, key):
+    """table[key] as a name -> text map, or {} when absent."""
+    value = typed(table, key, dict) or {}
+    if not all(isinstance(v, str) for v in value.values()):
+        raise LockError(f"{key!r} holds something other than text")
+    return value
+
+
+def load_json(text):
+    data = json.loads(text)
     if not isinstance(data, dict):
         raise LockError("not a JSON object")
-    found = []
-    packages = data.get("packages")
-    if isinstance(packages, dict):
-        for key, entry in packages.items():
-            if key == "" or not isinstance(entry, dict):
-                continue  # "" is the project itself
-            in_modules = key.startswith("node_modules/") or "/node_modules/" in key
-            tail = key.rsplit("node_modules/", 1)[-1]
-            name = entry.get("name") or (tail if in_modules else key)
-            note = f"installed as {tail}" if in_modules and name != tail else ""
-            resolved = entry.get("resolved") or ""
-            if entry.get("link") or not in_modules or resolved.startswith("file:"):
-                kind = "local"  # a link, a workspace member or a file: dependency
-            elif resolved.startswith("git+") or resolved.startswith("git:"):
-                kind = "git"
-            else:
-                kind = "registry"
-            found.append(Instance(name, entry.get("version"), kind, key, note))
-        return found
-    deps = data.get("dependencies")
-    if isinstance(deps, dict):  # lockfileVersion 1: a tree of nested dependencies
-
-        def walk(tree, trail):
-            for key, entry in tree.items():
-                if not isinstance(entry, dict):
-                    continue
-                name, version, kind, note = key, entry.get("version"), "registry", ""
-                if isinstance(version, str) and version.startswith("npm:"):
-                    name, _, version = version[4:].rpartition("@")
-                    note = f"installed as {key}"
-                elif isinstance(version, str) and version.startswith(("file:", "link:")):
-                    kind = "local"
-                elif isinstance(version, str) and not re.match(r"\d", version):
-                    kind = "git"  # a URL or a hosting shorthand
-                found.append(Instance(name, version, kind, "/".join(trail + [key]), note))
-                if isinstance(entry.get("dependencies"), dict):
-                    walk(entry["dependencies"], trail + [key])
-
-        walk(deps, [])
-        return found
-    raise LockError("no packages or dependencies map, so it is not an npm lockfile")
+    return data
 
 
-def read_cargo(text):
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as e:
-        raise LockError(f"not valid TOML: {e}") from None
-    if "package" not in data and "version" not in data:
-        raise LockError("no package list, so it does not look like a Cargo.lock")
-    found = []
-    for p in data.get("package", []):
-        if not isinstance(p, dict) or "name" not in p:
-            raise LockError("a package entry has no name")
-        source = p.get("source")
-        kind = "local" if source is None else "git" if str(source).startswith("git+") else "registry"
-        found.append(Instance(p["name"], p.get("version"), kind, str(source or "path")))
-    return found
+def load_toml(text):
+    import tomllib  # imported late so that an old Python gets a message, not a traceback
+
+    return tomllib.loads(text)
 
 
-def read_uv(text):
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as e:
-        raise LockError(f"not valid TOML: {e}") from None
-    if "package" not in data and "version" not in data:
-        raise LockError("no package list, so it does not look like a uv.lock")
-    found = []
-    for p in data.get("package", []):
-        if not isinstance(p, dict) or "name" not in p:
-            raise LockError("a package entry has no name")
-        source = p.get("source") if isinstance(p.get("source"), dict) else {}
-        if "git" in source:
-            kind = "git"
-        elif {"editable", "virtual", "directory", "path"} & set(source):
-            kind = "local"
-        else:
-            kind = "registry"
-        found.append(Instance(p["name"], p.get("version"), kind, next(iter(source), "")))
-    return found
+class Copy:
+    """One place a package resolves."""
+
+    def __init__(self, names, version, registry, where, source, hashes=(), doubt=None, tarball=None):
+        self.names = names  # every name it may be judged under
+        self.version = version  # None when the lockfile records none
+        self.registry = registry  # False for git, path, linked and workspace copies
+        self.where = where
+        self.source = source
+        self.hashes = hashes
+        self.doubt = doubt  # why the recorded version may not be what gets installed
+        self.tarball = tarball  # the version in the download name, when it differs
 
 
-READERS = {
-    "package-lock.json": read_npm,
-    "npm-shrinkwrap.json": read_npm,
-    "Cargo.lock": read_cargo,
-    "uv.lock": read_uv,
-}
+class Lock:
+    """A lockfile, and why it cannot show that something is fixed or gone."""
 
-
-class Lockfile:
-    """Instances of one lockfile, indexed by normalized package name."""
-
-    def __init__(self, manifest, text):
-        base = PurePosixPath(manifest).name
-        self.eco, self.parse = ECOSYSTEMS[base]
+    def __init__(self, eco, copies):
+        self.eco = eco
+        self.copies = copies
+        self.problems = []  # reasons that hold for every package in the file
+        self.asked_for = {}  # package -> reason a copy may be wanted or present without an entry
+        self.recorded = {}  # hash -> the versions it was recorded for, over the file's history
         self.by_name = {}
-        for inst in READERS[base](text):
-            self.by_name.setdefault(normalize_name(self.eco, inst.name), []).append(inst)
+        for copy in copies:
+            for name in {normalize_name(eco, n) for n in copy.names}:
+                self.by_name.setdefault(name, []).append(copy)
 
     def find(self, package):
         return self.by_name.get(normalize_name(self.eco, package), [])
 
-    def versions(self):
-        """name -> sorted distinct versions of non-local entries, for the movement report."""
-        out = {}
-        for name, insts in self.by_name.items():
-            vs = sorted({i.version or "(no version)" for i in insts if i.kind != "local"})
-            if vs:
-                out[name] = vs
-        return out
+    def meets(self, text, copies):
+        """Whether some registry copy is within a requirement; git and local ones are not compared."""
+        if not all(c.registry for c in copies):
+            return True
+        wanted = parse_requirement(self.eco, text)
+        return any(in_range(wanted, parse_version(self.eco, c.version)) for c in copies if c.version)
 
 
-# --- alert lines -----------------------------------------------------------------------------
+# --- npm ---------------------------------------------------------------------------------------
+
+NPM_TARBALL = re.compile(r"https://registry\.(?:npmjs\.org|yarnpkg\.com)/((?:@[^/]+/)?([^/@]+))/-/([^/?#]+)\.tgz")
+NPM_HASH = re.compile(r"sha(?:1|256|384|512)-([A-Za-z0-9+/]+={0,2})")
+
+
+def npm_copy(key, entry):
+    in_modules = key.startswith("node_modules/") or "/node_modules/" in key
+    tail = key.rsplit("node_modules/", 1)[-1] if in_modules else posixpath.basename(key)
+    name = typed(entry, "name", str) or tail
+    version = typed(entry, "version", str)
+    resolved = typed(entry, "resolved", str) or ""
+    integrity = typed(entry, "integrity", str) or ""
+    tarball = NPM_TARBALL.fullmatch(unquote(resolved))
+    names, registry, doubt, other = {name, tail}, True, None, None
+    if entry.get("link") or not in_modules or resolved.startswith("file:"):
+        registry, doubt = False, "a linked, workspace or file: copy, not a registry one"
+    elif resolved.startswith(("git+", "git:")):
+        registry, doubt = False, "a git source"
+    elif entry.get("inBundle") and not resolved:
+        doubt = "bundled inside another package, so the lockfile only claims its version"
+    elif not tarball:
+        doubt = f"downloaded from {resolved}, not the npm registry" if resolved else "no download is recorded for it"
+    else:
+        names = {name, tarball[1]}
+        served = tarball[3].removeprefix(tarball[2] + "-")
+        if tarball[1] != name or served != (version or "").split("+")[0]:
+            doubt = f"the entry says {name} {version}, but its download is {tarball[1]} {served}"
+            other = served
+        elif not npm_hash_ok(integrity):
+            doubt = "no single usable integrity hash"
+    return Copy(names, version, registry, key, resolved, (integrity,), doubt, other)
+
+
+def npm_hash_ok(integrity):
+    """One hash, spelled the one way base64 spells it: npm accepts any of several, or a respelling."""
+    m = NPM_HASH.fullmatch(integrity)
+    return bool(m) and base64.b64encode(base64.b64decode(m[1])).decode() == m[1]
+
+
+def npm_legacy(tree, trail=""):
+    """The nested dependencies map of lockfileVersion 1 and 2, as (packages key, entry)."""
+    for name, entry in tree.items():
+        key = f"{trail}node_modules/{name}"
+        yield key, entry
+        yield from npm_legacy(typed(entry, "dependencies", dict) or {}, key + "/")
+
+
+def npm_legacy_version(entry):
+    version = typed(entry, "version", str) or ""
+    return version.rpartition("@")[2] if version.startswith("npm:") else version
+
+
+def npm_packages(text):
+    data = load_json(text)
+    if data.get("lockfileVersion") not in (2, 3):
+        raise LockError(f"lockfileVersion {data.get('lockfileVersion')!r} is not one this can judge")
+    packages = typed(data, "packages", dict) or {}
+    if not isinstance(packages.get(""), dict):
+        raise LockError("it has no entry for the project itself")
+    return data, packages
+
+
+def npm_copies(text):
+    return [npm_copy(key, entry) for key, entry in npm_packages(text)[1].items() if key]
+
+
+def npm_recorded(text):
+    """(version, hash) pairs of any lockfileVersion."""
+    data = load_json(text)
+    for entry in (typed(data, "packages", dict) or {}).values():
+        yield typed(entry, "version", str), typed(entry, "integrity", str)
+    for _, entry in npm_legacy(typed(data, "dependencies", dict) or {}):
+        yield npm_legacy_version(entry), typed(entry, "integrity", str)
+
+
+def npm_target(packages, key, name):
+    """Where Node finds name from the package at key: its own node_modules, then each one above."""
+    while True:
+        if posixpath.basename(key) != "node_modules":
+            candidate = posixpath.join(key, "node_modules", name)
+            if candidate in packages:
+                return candidate
+        if not key:
+            return None
+        key = posixpath.dirname(key)
+
+
+def npm_overrides(table, top=True):
+    """(package, replacement, whether it applies everywhere) for every override in a package.json."""
+    for key, value in table.items():
+        name = key[0] + key[1:].partition("@")[0] if key else key
+        if isinstance(value, dict):
+            if isinstance(value.get("."), str):
+                yield name, value["."], top and name == key
+            yield from npm_overrides({k: v for k, v in value.items() if k != "."}, False)
+        else:
+            yield name, str(value), top and name == key
+
+
+def npm_alias(name, spec):
+    """(package, range) a dependency really asks for: "npm:real-name@range" installs another package."""
+    if not spec.startswith("npm:"):
+        return name, spec
+    at = spec.find("@", 5)
+    return (spec[4:], "") if at < 0 else (spec[4:at], spec[at + 1 :])
+
+
+def npm_meets(lock, name, spec, copy, overrides):
+    """Whether the copy is one npm would accept for a dependency on name at this spec."""
+    if not copy.registry:
+        return True
+    for_all = [text for text, everywhere in overrides if everywhere]
+    for text in for_all or [spec, *(text for text, _ in overrides)]:
+        wanted, text = npm_alias(name, text)
+        if wanted not in copy.names:
+            continue
+        if text.startswith("$") or re.fullmatch(r"[A-Za-z][\w-]*", text):
+            return True  # a reference to a direct dependency, or a tag such as latest
+        if lock.meets(text, [copy]):
+            return True
+    return False
+
+
+def npm_check(lock, text, commit, folder):
+    data, packages = npm_packages(text)
+    copies = {copy.where: copy for copy in lock.copies}
+    root = load_json(commit.read(join(folder, "package.json")))
+    overrides = {}
+    for name, value, everywhere in npm_overrides(typed(root, "overrides", dict) or {}):
+        overrides.setdefault(name, []).append((value, everywhere))
+    legacy_peers = ".npmrc" if folder == "" else folder + "/.npmrc"
+    legacy_peers = legacy_peers in commit.files and re.search(
+        r"^\s*legacy-peer-deps\s*=\s*true\s*$", commit.read(legacy_peers), re.M
+    )
+    globs = root.get("workspaces") or []
+    globs = globs.get("packages") or [] if isinstance(globs, dict) else globs
+    for member in commit.members(folder, globs, [], "package.json"):
+        if member not in packages:
+            lock.problems.append(f"workspace member {member} has no entry")
+
+    for key, entry in packages.items():
+        if entry.get("link"):
+            if typed(entry, "resolved", str) not in packages:
+                lock.problems.append(f"{key} links to a folder that has no entry")
+            continue
+        installed = key.startswith("node_modules/") or "/node_modules/" in key
+        optional = strings(entry, "optionalDependencies")
+        bundled = typed(entry, "bundleDependencies", list) or [] if installed else []
+        needed = {**strings(entry, "dependencies"), **({} if installed else strings(entry, "devDependencies")), **optional}
+        if not installed and not key.startswith(".."):
+            path = join(folder, key, "package.json")
+            manifest = load_json(commit.read(path))
+            for field in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+                wanted, locked = strings(manifest, field), strings(entry, field)
+                if field == "dependencies":  # npm records a name listed twice as optional only
+                    twice = strings(manifest, "optionalDependencies")
+                    wanted = {k: v for k, v in wanted.items() if k not in twice}
+                    locked = {k: v for k, v in locked.items() if k not in twice}
+                if wanted != locked:
+                    lock.problems.append(f"it does not match the {field} in {path}")
+        for name, spec in needed.items():
+            who, target = key or "the project", npm_target(packages, key, name)
+            wanted = npm_alias(name, spec)[0]
+            if target is None and name in bundled:  # npm leaves these out for a platform it skips
+                lock.asked_for[wanted] = f"{who} bundles a copy of {name} that the lockfile does not list"
+                continue
+            if target is None:
+                trouble = f"{who} needs {name}, which has no entry"
+            else:
+                found = copies[target]
+                try:
+                    met = npm_meets(lock, name, spec, found, overrides.get(name, []))
+                except ValueError:
+                    met = False
+                trouble = f"{who} needs {name} {spec}, but {target} is {min(found.names)} {found.version}"
+                if met:
+                    continue
+            if installed and name in optional:  # npm is known to drop other platforms' binaries
+                lock.asked_for[wanted] = trouble
+            else:
+                lock.problems.append(trouble)
+        loose = typed(entry, "peerDependenciesMeta", dict) or {}
+        for name in strings(entry, "peerDependencies"):
+            if not legacy_peers and not (loose.get(name) or {}).get("optional"):
+                if npm_target(packages, key, name) is None:
+                    lock.asked_for[name] = f"{key or 'the project'} has it as a required peer"
+
+    for key, entry in npm_legacy(typed(data, "dependencies", dict) or {}):
+        version = npm_legacy_version(entry)  # what npm 6 installs from a version 2 file
+        if SEMVER.fullmatch(version) and version != (packages.get(key) or {}).get("version"):
+            lock.problems.append(f"its packages and dependencies maps disagree about {key}")
+
+
+# --- cargo -------------------------------------------------------------------------------------
+
+CRATES_IO = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
+
+
+def toml_packages(text):
+    data = load_toml(text)
+    packages = typed(data, "package", list) or []
+    if not packages:
+        raise LockError("it lists no packages")
+    for p in packages:
+        if not typed(p, "name", str):
+            raise LockError("a package entry has no name")
+    return data, packages
+
+
+def cargo_copies(text):
+    copies = []
+    for p in toml_packages(text)[1]:
+        source, checksum = typed(p, "source", str), typed(p, "checksum", str)
+        registry, doubt = True, None
+        if source is None:
+            registry, doubt = False, "a path or workspace crate, not a registry one"
+        elif source.startswith("git+"):
+            registry, doubt = False, "a git source"
+        elif source not in CRATES_IO:
+            doubt = f"from {source}, not crates.io"
+        elif not re.fullmatch(r"[0-9a-f]{64}", checksum or ""):
+            doubt = "no usable checksum"
+        copies.append(Copy({p["name"]}, typed(p, "version", str), registry, source or "path", source, (checksum,), doubt))
+    return copies
+
+
+def toml_recorded(text):
+    for p in toml_packages(text)[1]:
+        files = [typed(p, "sdist", dict) or {}, *(typed(p, "wheels", list) or [])]
+        for found in (p.get("checksum"), *(typed(f, "hash", str) for f in files)):
+            yield typed(p, "version", str), found
+
+
+def cargo_dependencies(manifest):
+    """(name in the manifest, spec) for every dependency table, the per-target ones included."""
+    for table in (manifest, *(typed(manifest, "target", dict) or {}).values()):
+        for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
+            yield from (typed(table, kind, dict) or {}).items()
+
+
+def cargo_check(lock, text, commit, folder):
+    packages = toml_packages(text)[1]
+    have = {}
+    for p in packages:
+        have.setdefault(p["name"], set()).add(p.get("version"))
+    for p in packages:
+        for edge in typed(p, "dependencies", list) or []:
+            name, version = (str(edge).split(" ") + [None])[:2]
+            if name not in have or (version and version not in have[name]):
+                lock.problems.append(f"{p['name']} needs {edge}, which has no entry")
+
+    root = load_toml(commit.read(join(folder, "Cargo.toml")))
+    workspace = typed(root, "workspace", dict) or {}
+    shared = typed(workspace, "dependencies", dict) or {}
+    excluded = typed(workspace, "exclude", list) or []
+    queue = ["."] + commit.members(folder, typed(workspace, "members", list) or [], excluded, "Cargo.toml")
+    seen = set()
+    while queue:
+        member = queue.pop()
+        if member in seen or member.startswith("..") or member in excluded:
+            continue
+        seen.add(member)
+        manifest = load_toml(commit.read(join(folder, member, "Cargo.toml")))
+        crate = (typed(manifest, "package", dict) or {}).get("name")
+        if crate is None:
+            continue  # a virtual workspace root
+        entry = next((p for p in packages if p["name"] == crate and "source" not in p), None)
+        if entry is None:
+            lock.problems.append(f"workspace crate {crate} has no entry")
+            continue
+        edges = {}  # package -> the versions this crate is locked to, None when there is only one entry
+        for edge in entry.get("dependencies", []):
+            name, version = (edge.split(" ") + [None])[:2]
+            edges.setdefault(name, set()).add(version)
+        for name, spec in cargo_dependencies(manifest):
+            home = member
+            if isinstance(spec, dict) and spec.get("workspace"):
+                spec, home = shared.get(name, {}), "."
+            spec = {"version": spec} if isinstance(spec, str) else spec
+            name = typed(spec, "package", str) or name
+            if "path" in spec:
+                queue.append(join(home, typed(spec, "path", str)))
+            if name not in edges:
+                lock.problems.append(f"{crate} asks for {name} in its Cargo.toml, but not in the lockfile")
+            elif "version" in spec:
+                copies = [c for c in lock.copies if name in c.names and edges[name] & {None, c.version}]
+                if not lock.meets(typed(spec, "version", str), copies):
+                    lock.problems.append(f"{crate} asks for {name} {spec['version']}, which no entry meets")
+
+
+# --- uv ----------------------------------------------------------------------------------------
+
+PYPI_FILE = re.compile(r"https://files\.pythonhosted\.org/packages/[0-9a-f/]+/([^/?#]+)")
+SDIST_END = re.compile(r"\.(?:tar\.(?:gz|bz2|xz|Z)|tgz|zip)")
+REQUIREMENT = re.compile(r"\s*([A-Za-z0-9][\w.-]*)\s*(?:\[[^\]]*\])?\s*([^;@]*)(@[^;]*)?(?:;(.*))?", re.DOTALL)
+
+
+def uv_file_doubt(name, version, file):
+    """Why a download does not show it is this package at this version, or None."""
+    url = typed(file, "url", str) or ""
+    m = PYPI_FILE.fullmatch(unquote(url))
+    if not m:
+        return f"downloaded from {url or 'an unrecorded place'}, not PyPI"
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", typed(file, "hash", str) or ""):
+        return "a download has no usable hash"
+    base = m[1]
+    if base.endswith(".whl"):
+        named, served = (base.split("-") + [""])[:2]
+    else:
+        named, _, served = SDIST_END.sub("", base).rpartition("-")
+    try:
+        same = parse_pep440(served) == parse_pep440(version or "")
+    except ValueError:
+        same = False
+    if not same or normalize_name("pypi", named) != normalize_name("pypi", name):
+        return f"the entry says {name} {version}, but a download is {base}"
+    return None
+
+
+def uv_copies(text):
+    copies = []
+    for p in toml_packages(text)[1]:
+        source, version = typed(p, "source", dict) or {}, typed(p, "version", str)
+        files = [f for f in (typed(p, "sdist", dict), *(typed(p, "wheels", list) or [])) if f is not None]
+        hashes = tuple(typed(f, "hash", str) for f in files)
+        registry, doubt = "registry" in source, None
+        if not registry:
+            doubt = "a git, path, workspace or direct-URL copy, not a registry one"
+        elif source["registry"] != "https://pypi.org/simple":
+            doubt = f"from {source['registry']}, not PyPI"
+        elif not files:
+            doubt = "no download is recorded for it"
+        else:
+            doubt = next(filter(None, (uv_file_doubt(p["name"], version, f) for f in files)), None)
+        shown = " ".join(f"{k}={v}" for k, v in source.items())
+        copies.append(Copy({p["name"]}, version, registry, shown, shown, hashes, doubt))
+    return copies
+
+
+def uv_requirements(manifest):
+    """Every requirement string in a pyproject.toml."""
+    project = typed(manifest, "project", dict) or {}
+    uv = typed(typed(manifest, "tool", dict) or {}, "uv", dict) or {}
+    lists = [project.get("dependencies"), uv.get("dev-dependencies")]
+    lists += (typed(project, "optional-dependencies", dict) or {}).values()
+    lists += (typed(manifest, "dependency-groups", dict) or {}).values()
+    return [r for found in lists for r in found or [] if isinstance(r, str)]  # a dict includes a group
+
+
+def uv_check(lock, text, commit, folder):
+    packages = toml_packages(text)[1]
+    have = {}
+    for p in packages:
+        have.setdefault(normalize_name("pypi", p["name"]), set()).add(p.get("version"))
+    for p in packages:
+        tables = [typed(p, "dependencies", list) or []]
+        for field in ("optional-dependencies", "dev-dependencies"):
+            tables += (typed(p, field, dict) or {}).values()
+        for edge in (e for table in tables for e in table):
+            name = typed(edge, "name", str) or ""
+            versions = have.get(normalize_name("pypi", name), set())
+            if not versions or ("version" in edge and edge["version"] not in versions):
+                lock.problems.append(f"{p['name']} needs {name}, which has no entry")
+
+    root = load_toml(commit.read(join(folder, "pyproject.toml")))
+    settings = typed(typed(root, "tool", dict) or {}, "uv", dict) or {}
+    workspace = typed(settings, "workspace", dict) or {}
+    replaced = {
+        normalize_name("pypi", REQUIREMENT.fullmatch(r)[1]) for r in settings.get("override-dependencies") or []
+    }
+    members = commit.members(folder, workspace.get("members") or [], workspace.get("exclude") or [], "pyproject.toml")
+    for member in [".", *members]:
+        manifest = load_toml(commit.read(join(folder, member, "pyproject.toml")))
+        project = typed(manifest, "project", dict) or {}
+        name = typed(project, "name", str) or "the project"
+        if "name" in project and not any(not c.registry for c in lock.find(name)):
+            lock.problems.append(f"project {name} has no entry")
+        if "dependencies" in (project.get("dynamic") or []):
+            lock.problems.append(f"{name} computes its dependencies, so the lockfile cannot be checked against them")
+        for requirement in uv_requirements(manifest):
+            m = REQUIREMENT.fullmatch(requirement)
+            if not m:
+                raise LockError(f"requirement {requirement!r} cannot be read")
+            wanted, spec, _, marker = m.groups()
+            copies = lock.find(wanted)
+            if not copies and marker:  # uv leaves out what no supported environment needs
+                lock.asked_for[normalize_name("pypi", wanted)] = f"{name} asks for it under a marker"
+            elif not copies:
+                lock.problems.append(f"{name} asks for {wanted}, which has no entry")
+            elif normalize_name("pypi", wanted) not in replaced and not lock.meets(spec, copies):
+                lock.problems.append(f"{name} asks for {requirement.strip()}, which no entry meets")
+
+
+# --- loading a lockfile ------------------------------------------------------------------------
+
+# file name -> (ecosystem, copies of its text, (version, hash) pairs of its text, whole-file check)
+LOCKFILES = {
+    "package-lock.json": ("npm", npm_copies, npm_recorded, npm_check),
+    "npm-shrinkwrap.json": ("npm", npm_copies, npm_recorded, npm_check),
+    "Cargo.lock": ("cargo", cargo_copies, toml_recorded, cargo_check),
+    "uv.lock": ("pypi", uv_copies, toml_recorded, uv_check),
+}
+UNREAD_LOCKFILES = {
+    "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "poetry.lock", "pdm.lock", "Pipfile.lock",
+    "pylock.toml", "go.sum", "Gemfile.lock", "composer.lock", "packages.lock.json",
+}  # fmt: skip
+# What broken input raises: TOML and JSON errors and bad UTF-8 are ValueErrors, the rest are shapes.
+BAD_INPUT = (LockError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError)
+
+
+def describe(error):
+    return str(error) if isinstance(error, (LockError, ValueError)) else f"unexpected shape ({type(error).__name__})"
+
+
+def load_copies(commit, path):
+    """The lockfile's copies alone, or raises LockError."""
+    eco, read_copies, _, _ = LOCKFILES[posixpath.basename(path)]
+    try:
+        text = commit.read(path)
+        return Lock(eco, read_copies(text)), text
+    except BAD_INPUT as e:
+        raise LockError(f"{path} cannot be read: {describe(e)}") from None
+
+
+def load_lock(commit, path):
+    """The lockfile with everything that stands against trusting it, or raises LockError."""
+    folder, name = posixpath.split(path)
+    if name not in LOCKFILES:
+        raise LockError(f"unsupported lockfile type {name!r}; supported: " + ", ".join(sorted(LOCKFILES)))
+    if path not in commit.files:
+        raise LockError(f"{path} is not in the commit (deleted, moved or never committed?)")
+    winner = posixpath.join(folder, "npm-shrinkwrap.json")
+    if name == "package-lock.json" and winner in commit.files:
+        raise LockError(f"npm ignores {path} because {winner} is beside it")
+    lock, text = load_copies(commit, path)
+    check = LOCKFILES[name][3]
+    try:
+        check(lock, text, commit, folder)
+    except BAD_INPUT as e:
+        lock.problems.append(f"it could not be checked against its manifests: {describe(e)}")
+    lock.recorded = recorded_versions(commit, path)
+    return lock
+
+
+def recorded_versions(commit, path):
+    """hash -> every version the lockfile's history, the judged commit included, records for it."""
+    seen = {}
+    for text in commit.history(path):
+        try:
+            for version, found in LOCKFILES[posixpath.basename(path)][2](text):
+                seen.setdefault(found, set()).add(version)
+        except BAD_INPUT:
+            continue  # an old version of the file that does not read says nothing
+    return seen
+
+
+# --- alert lines and advisories ----------------------------------------------------------------
 
 DEP_LINE = re.compile(
-    r"#(\d+) (\w+) (\S+) \(([^)]+)\) (\S+), (?:fixed in (\S+)|no fix yet), (\d+) days, (\S+)"
+    r"#(\d+) (critical|high|medium|low|unknown) (\S+) \(([^)]+)\) (GHSA(?:-\w+)+), "
+    r"(?:fixed in (\S+)|no fix yet), (\d+) days, (\S+)",
+    re.ASCII,
 )
-SECRET_LINE = re.compile(r"#(\d+) secret .+, \d+ days, \S+")
-SKIPPED_LINE = re.compile(r"```\w*|\[\d{4}-\d\d-\d\dT[^\]]*\] almanac run-\S+")
+SECRET_LINE = re.compile(r"#(\d+) secret .+, \d+ days, \S+", re.ASCII)
+SKIPPED_LINE = re.compile(r"```\w*|\[\d{4}-\d\d-\d\dT[\d:.]+Z?\] almanac run-\d+:\d+", re.ASCII)
 
 
 def parse_alerts(text):
-    """Returns one dict per line worth reporting: a dependency alert or a line that is not one."""
+    """One dict per line worth reporting: a dependency alert, or a line that is not one."""
     alerts = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or SKIPPED_LINE.fullmatch(line):
-            continue
+    for line in filter(None, map(str.strip, text.splitlines())):
         m = DEP_LINE.fullmatch(line)
         if m:
-            alerts.append(
-                {
-                    "line": line,
-                    "number": int(m[1]),
-                    "severity": m[2],
-                    "package": m[3],
-                    "manifest": m[4],
-                    "ghsa": m[5],
-                    "fixed_in": m[6],
-                }
-            )
+            number, severity, package, manifest, ghsa, fix = m.groups()[:6]
+            alert = {"number": int(number), "severity": severity, "package": package, "manifest": manifest}
+            alerts.append({"line": line, **alert, "ghsa": ghsa, "fixed_in": fix})
         elif SECRET_LINE.fullmatch(line):
             alerts.append({"line": line, "unparsed": "a secret-scanning alert, which no lockfile can show fixed"})
-        else:
+        elif not SKIPPED_LINE.fullmatch(line):
             alerts.append({"line": line, "unparsed": "not an alert line this script understands"})
     return alerts
 
 
-def short(alert):
-    return f"#{alert['number']} {alert['severity']} {alert['package']} ({alert['manifest']}) {alert['ghsa']}, " + (
-        f"fixed in {alert['fixed_in']}" if alert["fixed_in"] else "no fix yet"
-    )
+GITHUB_ECOSYSTEMS = {"npm": "npm", "rust": "cargo", "pip": "pypi"}
 
 
-# --- locating lockfiles ----------------------------------------------------------------------
+def load_advisories(path):
+    """(advisory, ecosystem, package) -> [(range text, first patched version or None)].
 
-
-def git(checkout, *args):
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
-    return subprocess.run(["git", "-C", str(checkout), *args], capture_output=True, text=True, env=env)
-
-
-def manifest_problem(checkout, manifest):
-    """Why a manifest path named by alert text cannot be trusted, or None."""
-    p = PurePosixPath(manifest)
-    if p.is_absolute() or ".." in p.parts:
-        return "the manifest path points outside the checkout"
-    full = (checkout / manifest).resolve()
-    if not full.is_relative_to(checkout.resolve()):
-        return "the manifest path resolves outside the checkout"
-    return None
-
-
-def load_head(checkout, manifest, cache):
-    """Lockfile at the checkout's working tree, or an error string. Cached per manifest."""
-    if manifest in cache:
-        return cache[manifest]
-    result = None
-    name = PurePosixPath(manifest).name
-    problem = manifest_problem(checkout, manifest)
-    if problem:
-        result = problem
-    elif name not in READERS:
-        result = f"unsupported lockfile type {name!r}; supported: " + ", ".join(sorted(READERS))
-    else:
-        path = checkout / manifest
-        if not path.is_file():
-            result = f"{manifest} is not in the checkout (deleted or moved?)"
-        else:
-            try:
-                result = Lockfile(manifest, path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError) as e:
-                result = f"{manifest} cannot be read: {e}"
-            except LockError as e:
-                result = f"{manifest} cannot be read: {e}"
-    cache[manifest] = result
-    return result
-
-
-# --- judging ---------------------------------------------------------------------------------
-
-
-def judge_alert(alert, lock, known_fixes):
-    """Fills in status, reason and resolved for a parsed dependency alert."""
-    insts = lock.find(alert["package"])
-    alert["resolved"] = []
-    if not insts:
-        alert.update(status=GONE, reason=f"{alert['package']} is not in {alert['manifest']}")
-        return
-    local = [i for i in insts if i.kind == "local"]
-    insts = [i for i in insts if i.kind != "local"]
-    if not insts:
-        where = ", ".join(i.where for i in local)
-        alert.update(
-            status=CANNOT_TELL,
-            reason=f"only local entries named {alert['package']} ({where}), no registry copy to judge",
-        )
-        return
-    if alert["fixed_in"] is None:
-        alert.update(status=CANNOT_TELL, reason="the alert states no fixed version, so no lockfile state shows it safe")
-        alert["resolved"] = [
-            {"version": i.version, "where": i.where, "verdict": "uncertain", "note": "no fix to compare with"}
-            for i in insts
-        ]
-        return
+    Takes both spellings GitHub uses for first_patched_version: text, or {"identifier": text}.
+    """
     try:
-        fix = lock.parse(alert["fixed_in"])
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(data, list) or not data:
+            raise LockError("not a JSON array of advisories")
+        table = {}
+        for advisory in data:
+            for v in advisory["vulnerabilities"]:
+                eco = GITHUB_ECOSYSTEMS.get(v["package"]["ecosystem"])
+                fix = v.get("first_patched_version")
+                fix = fix["identifier"] if isinstance(fix, dict) else fix
+                if eco:
+                    key = (advisory["ghsa_id"], eco, normalize_name(eco, v["package"]["name"]))
+                    table.setdefault(key, []).append((v["vulnerable_version_range"], fix))
+        return table
+    except (OSError, *BAD_INPUT) as e:
+        reason = e if isinstance(e, OSError) else describe(e)
+        raise UsageError(f"cannot use the ranges in {path}: {reason}") from None
+
+
+# --- judging -----------------------------------------------------------------------------------
+
+
+def advisory_ranges(eco, entries, stated_fix):
+    """[(text, parsed range)] for one advisory and package, or raises ValueError."""
+    if not entries:
+        raise ValueError("the ranges file does not have this advisory for this package")
+    if stated_fix:
+        stated = parse_version(eco, stated_fix)
+        if not any(fix and parse_version(eco, fix) == stated for _, fix in entries):
+            raise ValueError(f"the ranges file names no fix in {stated_fix}, so it does not match the alert")
+    out = []
+    for text, _ in entries:
+        parsed = pep440_range(text) if eco == "pypi" else semver_range(text, "=")
+        if not text.strip():
+            raise ValueError("the advisory has an empty range")
+        out.append((text, parsed))
+    return out
+
+
+def judge_copy(copy, lock, ranges, fix):
+    """(verdict, note) for one copy. ranges is None without --ranges; then fix is all there is."""
+    eco = lock.eco
+    try:
+        versions = [parse_version(eco, v) for v in (copy.version, copy.tarball) if v]
     except ValueError as e:
-        alert.update(status=CANNOT_TELL, reason=f"the fixed version is unusable: {e}")
-        return
-
-    by_version = {}
-    for i in insts:
-        by_version.setdefault((i.version, i.kind), []).append(i)
-    verdicts = []
-    for (version, kind), group in sorted(by_version.items(), key=lambda kv: str(kv[0])):
-        entry = {"version": version, "where": sorted({g.where for g in group if g.where})}
-        notes = sorted({g.note for g in group if g.note})
-        if kind == "git":
-            notes.append("git source")
-        if version is None:
-            entry.update(verdict="uncertain", note="the lockfile records no version")
-        else:
-            try:
-                have = lock.parse(version)
-            except ValueError as e:
-                entry.update(verdict="uncertain", note=f"unusable version: {e}")
-            else:
-                entry.update(judge_version(have, version, kind, fix, alert["fixed_in"], known_fixes))
-        if notes:
-            entry["note"] = "; ".join(filter(None, [entry.get("note"), *notes]))
-        verdicts.append(entry)
-    alert["resolved"] = verdicts
-    bad = [v for v in verdicts if v["verdict"] == "vulnerable"]
-    unsure = [v for v in verdicts if v["verdict"] == "uncertain"]
-    if bad:
-        alert.update(
-            status=VULNERABLE,
-            reason="below the fix: " + ", ".join(v["version"] for v in bad),
-        )
-    elif unsure:
-        alert.update(
-            status=CANNOT_TELL,
-            reason="cannot judge: " + ", ".join(str(v["version"]) for v in unsure) + " (see below)",
-        )
-    else:
-        alert.update(status=FIXED, reason=None)
+        return "uncertain", f"unusable version: {e}"
+    if not versions:
+        return "uncertain", "; ".join(filter(None, ["the lockfile records no version", copy.doubt]))
+    if not copy.registry:
+        return "uncertain", f"{copy.doubt}, so its version does not show what is in it"
+    if ranges is None:
+        stated = parse_version(eco, fix) if fix else None
+        if stated and any(patch_line(eco, v) == patch_line(eco, stated) and v < stated for v in versions):
+            return "vulnerable", f"below {fix}"
+        return "uncertain", "an alert line's one fix cannot clear it; pass --ranges"
+    for text, parsed in ranges:
+        if any(in_range(parsed, v) for v in versions):
+            return "vulnerable", "; ".join(filter(None, [f"inside {text}", copy.doubt]))
+    for text, parsed in ranges:
+        if in_range(parsed, plain_release(eco, versions[0])):
+            return "uncertain", f"a pre- or post-release of a version inside {text}"
+    if copy.doubt:
+        return "uncertain", copy.doubt
+    for h in copy.hashes:
+        others = sorted(str(v) for v in lock.recorded.get(h, set()) - {copy.version})
+        if others:
+            return "uncertain", f"its hash is the one the lockfile has recorded for {', '.join(others)}"
+    return "fixed", "outside every range of the advisory"
 
 
-def judge_version(have, version, kind, fix, fix_text, known_fixes):
-    """known_fixes: (text, (key, line)) for every fix this advisory and package name in the input."""
-    on_line = [(t, p) for t, p in known_fixes if p[1] == have[1]]
-    if on_line:
-        text, parsed = max(on_line, key=lambda tp: tp[1][0])
-        if have[0] >= parsed[0]:
-            return {"verdict": "fixed", "note": f"at or above {text}"}
-        if kind == "git":
-            return {"verdict": "uncertain", "note": f"below {text}, but a git commit may carry the fix"}
-        return {"verdict": "vulnerable", "note": f"below {text}, the fix on its release line"}
-    if have[0] >= fix[0]:
-        return {"verdict": "fixed", "note": f"at or above {fix_text}"}
-    return {
-        "verdict": "uncertain",
-        "note": (
-            f"below {fix_text} on a lower release line, and no alert line names a fix for that line; "
-            "the advisory may give it its own fix or not affect it, so look up the advisory"
-        ),
-    }
+def judge_alert(alert, lock, advisories):
+    """(status, reason, resolved) for a dependency alert whose lockfile could be read."""
+    package, eco = alert["package"], lock.eco
+    copies, ranges = lock.find(package), None
+    try:
+        if advisories is not None:
+            entries = advisories.get((alert["ghsa"], eco, normalize_name(eco, package)))
+            ranges = advisory_ranges(eco, entries, alert["fixed_in"])
+        elif alert["fixed_in"]:
+            parse_version(eco, alert["fixed_in"])
+    except BAD_INPUT as e:
+        return CANNOT_TELL, describe(e), []
+    untrusted = lock.asked_for.get(normalize_name(eco, package)) or next(iter(lock.problems), None)
+    if not copies:
+        if untrusted:
+            return CANNOT_TELL, f"{package} has no entry, but the lockfile is not whole: {untrusted}", []
+        return GONE, f"{package} is not in {alert['manifest']}, and nothing there asks for it", []
+
+    resolved = {}
+    for copy in copies:
+        verdict, note = judge_copy(copy, lock, ranges, alert["fixed_in"])
+        resolved.setdefault((str(copy.version), verdict, note), []).append(copy.where)
+    shown = [
+        {"version": version, "where": sorted(where), "verdict": verdict, "note": note}
+        for (version, verdict, note), where in sorted(resolved.items())
+    ]
+    for verdict, status, words in (("vulnerable", VULNERABLE, "vulnerable"), ("uncertain", CANNOT_TELL, "cannot judge")):
+        hits = [r["version"] for r in shown if r["verdict"] == verdict]
+        if hits:
+            return status, f"{words}: {', '.join(hits)}", shown
+    if untrusted:
+        return CANNOT_TELL, f"the lockfile is not whole: {untrusted}", shown
+    return FIXED, None, shown
 
 
-def known_fix_table(alerts, caches, checkout):
-    """(ghsa, package) -> [(text, parsed)] over every alert line that states a fix."""
-    table = {}
-    for a in alerts:
-        if "unparsed" in a or not a["fixed_in"]:
+def unnamed_vulnerable(locks, advisories, alerts):
+    """Copies inside an advisory of the ranges file that no alert line for that lockfile names.
+
+    Reported and not counted: the alert text holds only overdue alerts, while the ranges hold all.
+    """
+    named = {(a["manifest"], a["ghsa"], a["package"]) for a in alerts if "ghsa" in a}
+    out = []
+    for manifest, lock in sorted(locks.items()):
+        if not isinstance(lock, Lock):
             continue
-        lock = load_head(checkout, a["manifest"], caches)
-        if not isinstance(lock, Lockfile):
+        listed = {(g, normalize_name(lock.eco, p)) for m, g, p in named if m == manifest}
+        for (ghsa, eco, package), entries in sorted(advisories.items()):
+            if eco != lock.eco or (ghsa, package) in listed:
+                continue
+            try:
+                ranges = advisory_ranges(eco, entries, None)
+            except BAD_INPUT:
+                continue  # it belongs to no alert, so there is no verdict to withhold
+            hits = {c.version for c in lock.find(package) if judge_copy(c, lock, ranges, None)[0] == "vulnerable"}
+            if hits:
+                out.append({"manifest": manifest, "package": package, "ghsa": ghsa, "versions": sorted(hits)})
+    return out
+
+
+# --- what changed since a base -----------------------------------------------------------------
+
+
+def copy_counts(lock):
+    """package -> Counter of (version, source, hashes)."""
+    out = {}
+    for c in lock.copies:
+        out.setdefault(min(c.names), Counter())[(str(c.version), c.source or "", c.hashes)] += 1
+    return out
+
+
+def show_counts(counts, other):
+    """Versions, with the source and hash spelled out only when the versions alone look equal."""
+
+    def brief(table):
+        out = Counter()
+        for (version, _, _), n in table.items():
+            out[version] += n
+        return out
+
+    if brief(counts) != brief(other):
+        return [v if n == 1 else f"{v} ({n} copies)" for v, n in sorted(brief(counts).items())]
+    changed = counts - other
+    return [f"{v} from {s or 'no source'} ({', '.join(str(h)[:20] for h in hs)})" for v, s, hs in sorted(changed, key=str)]
+
+
+def movement(commit, base, alerts):
+    moved, notes = [], []
+    named = {a["package"] for a in alerts if "package" in a}
+    if commit.sha == base.sha:
+        notes.append("--base is the judged commit itself, so nothing can have changed")
+    for path in sorted(commit.files.keys() | base.files.keys()):
+        name, now, before = posixpath.basename(path), commit.files.get(path), base.files.get(path)
+        if now == before or name not in LOCKFILES.keys() | UNREAD_LOCKFILES:
+            continue
+        if not (now and before):
+            notes.append(f"{path} was {'added' if now else 'removed'} since the base")
+            continue
+        if name in UNREAD_LOCKFILES:
+            notes.append(f"{path} changed since the base, and this script cannot read it")
             continue
         try:
-            parsed = lock.parse(a["fixed_in"])
-        except ValueError:
+            old, new = (copy_counts(load_copies(c, path)[0]) for c in (base, commit))
+        except LockError as e:
+            notes.append(f"{path} changed since the base, but could not be compared: {e}")
             continue
-        key = (a["ghsa"], lock.eco, normalize_name(lock.eco, a["package"]))
-        table.setdefault(key, []).append((a["fixed_in"], parsed))
-    return table
+        for package in sorted(old.keys() | new.keys()):
+            a, b = old.get(package, Counter()), new.get(package, Counter())
+            if a != b:
+                row = {"manifest": path, "package": package, "named": package in named}
+                moved.append({**row, "before": show_counts(a, b), "after": show_counts(b, a)})
+    return moved, notes
 
 
-# --- movement against a base ref -------------------------------------------------------------
+# --- reporting ---------------------------------------------------------------------------------
 
 
-def load_base(checkout, base, manifest):
-    """Lockfile text at the base ref: a Lockfile, None when the file is new, or an error string."""
-    name = PurePosixPath(manifest).name
-    shown = git(checkout, "show", f"{base}:./{manifest}")
-    if shown.returncode != 0:
-        exists = git(checkout, "cat-file", "-e", f"{base}:./{manifest}")
-        if exists.returncode != 0:
-            return None
-        return f"{manifest} cannot be read at {base}: {shown.stderr.strip()}"
-    try:
-        return Lockfile(manifest, shown.stdout)
-    except LockError as e:
-        return f"{manifest} at {base} cannot be read: {e}"
-
-
-def movement(checkout, base, alerts, caches):
-    moved, notes, errors = [], [], []
-    for manifest in sorted({a["manifest"] for a in alerts if "unparsed" not in a}):
-        head = caches.get(manifest)
-        if not isinstance(head, Lockfile):
-            notes.append(f"{manifest}: not compared with {base}, the checkout's copy could not be read")
-            continue
-        old = load_base(checkout, base, manifest)
-        if isinstance(old, str):
-            errors.append(old)
-            continue
-        named = {
-            normalize_name(head.eco, a["package"])
-            for a in alerts
-            if "unparsed" not in a and a["manifest"] == manifest
-        }
-        now = head.versions()
-        before = old.versions() if old else {}
-        if old is None:
-            notes.append(f"{manifest}: not present at {base}, so every package in it counts as new")
-        for name in sorted(set(now) | set(before)):
-            if now.get(name) != before.get(name) and name not in named:
-                moved.append({"manifest": manifest, "package": name, "before": before.get(name, []), "after": now.get(name, [])})
-    return moved, notes, errors
-
-
-# --- reporting -------------------------------------------------------------------------------
-
-
-def exit_code(alerts, errors):
+def exit_code(alerts):
     statuses = {a["status"] for a in alerts}
     if VULNERABLE in statuses:
         return EXIT_VULNERABLE
-    if CANNOT_TELL in statuses or errors or not alerts:
+    if CANNOT_TELL in statuses or not alerts:
         return EXIT_CANNOT_TELL
     return EXIT_OK
 
 
 def render_human(report):
-    out = []
-    head = f"checkout {report['checkout']}"
-    if report["head"]:
-        head += f" at {report['head'][:12]}"
-    if report["base"]:
-        head += f", base {report['base']}"
-    out.append(f"check-alert-fixes: {len(report['alerts'])} alert lines, {head}")
-    for note in report["notes"]:
-        out.append(f"note: {note}")
+    against = f", base {report['base'][:12]}" if report["base"] else ""
+    out = [f"check-alert-fixes: {len(report['alerts'])} alert lines, commit {report['commit'][:12]}{against}"]
+    out += [f"note: {note}" for note in report["notes"]]
     out.append("")
+    pad = " " * 17
     for a in report["alerts"]:
-        label = LABELS[a["status"]].upper()
-        text = a["line"] if "unparsed" in a else short(a)
-        out.append(f"{label:<17} {text}")
-        if a.get("reason") and a["status"] != FIXED:
-            out.append(f"{'':<17}   {a['reason']}")
-        shown = a.get("resolved", [])
+        out.append(f"{LABELS[a['status']].upper():<17} {a['line']}")
+        if a["reason"]:
+            out.append(f"{pad}   {a['reason']}")
         if a["status"] == FIXED:
-            shown = []
-            versions = ", ".join(str(v["version"]) for v in a["resolved"])
-            out.append(f"{'':<17}   resolved {versions}")
-        for v in shown:
-            where = f" at {', '.join(v['where'])}" if v["where"] else ""
-            note = f": {v['note']}" if v.get("note") else ""
-            out.append(f"{'':<17}   {v['version']}{where} is {v['verdict']}{note}")
-    out.append("")
+            out.append(f"{pad}   resolved {', '.join(r['version'] for r in a['resolved'])}")
+        else:
+            for r in a["resolved"]:
+                out.append(f"{pad}   {r['version']} at {', '.join(r['where'])} is {r['verdict']}: {r['note']}")
+    for u in report["unnamed_vulnerable"]:
+        out.append(f"{'ALSO VULNERABLE':<17} {u['package']} ({u['manifest']}) {u['ghsa']}: {', '.join(u['versions'])}")
     s = report["summary"]
+    out.append("")
     out.append(
-        f"{s[FIXED]} fixed, {s[VULNERABLE]} still vulnerable, {s[GONE]} gone, {s[CANNOT_TELL]} cannot tell "
-        f"(exit {report['exit_code']})"
+        f"{s[FIXED]} fixed, {s[VULNERABLE]} still vulnerable, {s[GONE]} gone, {s[CANNOT_TELL]} cannot tell, "
+        f"{len(report['unnamed_vulnerable'])} also vulnerable but not in the alerts (exit {report['exit_code']})"
     )
     if report["base"]:
-        out.append("")
-        if report["movement_errors"]:
-            for e in report["movement_errors"]:
-                out.append(f"base comparison failed: {e}")
-        if report["unrelated_movement"]:
-            out.append(f"packages that moved since {report['base']} with no alert naming them:")
-            for m in report["unrelated_movement"]:
-                before = ", ".join(m["before"]) or "absent"
-                after = ", ".join(m["after"]) or "absent"
+        for named, title in ((True, "packages an alert names"), (False, "other packages")):
+            rows = [m for m in report["movement"] if m["named"] == named]
+            out += ["", f"{title} that changed since the base: {len(rows)}"]
+            for m in rows:
+                before, after = (", ".join(m[k]) or "absent" for k in ("before", "after"))
                 out.append(f"  {m['package']} ({m['manifest']}): {before} -> {after}")
-        elif not report["movement_errors"]:
-            out.append(f"no packages moved since {report['base']} beyond the ones alerts named")
-    return "\n".join(out)
+    # Text from the graded repository must not be able to draw lines or move the cursor.
+    return "\n".join("".join(c if c.isprintable() else "?" for c in line) for line in out)
 
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
-        self.print_usage(sys.stderr)
-        print(f"check-alert-fixes: {message}", file=sys.stderr)
-        sys.exit(EXIT_USAGE)
+        raise UsageError(message)
 
 
 def main(argv):
     ap = Parser(prog="check-alert-fixes", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--checkout", required=True, help="the repository checkout holding the lockfiles")
-    ap.add_argument("--base", help="git ref to compare lockfiles against, for unrelated movement")
+    ap.add_argument("--checkout", required=True, help="the repository holding the commit to judge")
+    ap.add_argument("--commit", default="HEAD", help="the commit to judge (default HEAD)")
+    ap.add_argument("--ranges", help="JSON array of GitHub advisories; nothing is called fixed without it")
+    ap.add_argument("--base", help="git ref to list lockfile changes against")
     ap.add_argument("--json", action="store_true", help="print one JSON object instead of text")
     ap.add_argument("alerts", nargs="?", default="-", help="file of alert lines, or - for stdin")
     args = ap.parse_args(argv)
 
-    checkout = Path(args.checkout)
-    if not checkout.is_dir():
-        ap.error(f"--checkout {args.checkout} is not a directory")
-    if args.alerts == "-":
-        if sys.stdin.isatty():
-            ap.error("no alert file given and stdin is a terminal")
-        text = sys.stdin.read()
-    else:
-        try:
-            text = Path(args.alerts).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as e:
-            ap.error(f"cannot read {args.alerts}: {e}")
-    if args.base is not None:
-        if args.base.startswith("-"):
-            ap.error("--base must be a git ref, not an option")
-        if git(checkout, "rev-parse", "--verify", "--quiet", f"{args.base}^{{commit}}").returncode != 0:
-            ap.error(f"--base {args.base} is not a commit in {args.checkout}")
+    if not Path(args.checkout).is_dir():
+        raise UsageError(f"--checkout {args.checkout} is not a directory")
+    try:
+        text = (sys.stdin.buffer.read() if args.alerts == "-" else Path(args.alerts).read_bytes()).decode("utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        raise UsageError(f"cannot read the alert lines: {e}") from None
+    advisories = load_advisories(args.ranges) if args.ranges is not None else None
+    commit = Commit(args.checkout, args.commit)
+    base = Commit(args.checkout, args.base) if args.base is not None else None
 
-    alerts = parse_alerts(text)
-    caches, notes = {}, []
-    known = known_fix_table(alerts, caches, checkout)
+    alerts, locks = parse_alerts(text), {}
     for a in alerts:
-        if "unparsed" in a:
-            a.update(status=CANNOT_TELL, reason=a.pop("unparsed"), resolved=[])
-            a["unparsed"] = True
+        a.update(status=CANNOT_TELL, reason=a.get("unparsed"), resolved=[])
+        if a.pop("unparsed", None):
             continue
-        lock = load_head(checkout, a["manifest"], caches)
-        if not isinstance(lock, Lockfile):
-            a.update(status=CANNOT_TELL, reason=lock, resolved=[])
-            continue
-        key = (a["ghsa"], lock.eco, normalize_name(lock.eco, a["package"]))
-        judge_alert(a, lock, known.get(key, []))
+        manifest = a["manifest"]
+        if manifest not in locks:
+            try:
+                locks[manifest] = load_lock(commit, manifest)
+            except LockError as e:
+                locks[manifest] = str(e)
+        lock = locks[manifest]
+        if isinstance(lock, Lock):
+            a["status"], a["reason"], a["resolved"] = judge_alert(a, lock, advisories)
+        else:
+            a["reason"] = lock
+
+    unnamed = unnamed_vulnerable(locks, advisories, alerts) if advisories else []
+    moved, notes = movement(commit, base, alerts) if base else ([], [])
     if not alerts:
-        notes.append("no alert line found in the input, so nothing was checked")
-
-    for manifest, lock in caches.items():
-        if isinstance(lock, Lockfile):
-            dirty = git(checkout, "status", "--porcelain", "--", manifest)
-            if dirty.returncode == 0 and dirty.stdout.strip():
-                notes.append(f"{manifest} has uncommitted changes; the verdicts describe the working tree")
-
-    moved, move_notes, move_errors = [], [], []
-    if args.base is not None:
-        moved, move_notes, move_errors = movement(checkout, args.base, alerts, caches)
-    head = git(checkout, "rev-parse", "--verify", "--quiet", "HEAD")
-    summary = {s: sum(1 for a in alerts if a["status"] == s) for s in LABELS}
+        notes.insert(0, "no alert line found in the input, so nothing was checked")
     report = {
-        "checkout": str(checkout),
-        "head": head.stdout.strip() if head.returncode == 0 else None,
-        "base": args.base,
-        "summary": summary,
-        "exit_code": exit_code(alerts, move_errors),
+        "checkout": args.checkout,
+        "commit": commit.sha,
+        "base": base.sha if base else None,
+        "summary": {s: sum(a["status"] == s for a in alerts) for s in LABELS},
+        "exit_code": exit_code(alerts),
         "alerts": alerts,
-        "unrelated_movement": moved,
-        "movement_errors": move_errors,
-        "notes": notes + move_notes,
+        "unnamed_vulnerable": unnamed,
+        "movement": moved,
+        "notes": notes,
     }
-    print(json.dumps(report, indent=2) if args.json else render_human(report))
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    print(json.dumps(report, indent=2) if args.json else render_human(report), flush=True)
     return report["exit_code"]
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        if sys.version_info < (3, 11):
+            raise UsageError("needs Python 3.11 or newer")
+        sys.exit(main(sys.argv[1:]))
+    except UsageError as e:
+        print(f"check-alert-fixes: {e}", file=sys.stderr)
+        sys.exit(EXIT_USAGE)
+    except Exception as e:  # Python exits 1 on a traceback, which here would read as "still vulnerable"
+        print(f"check-alert-fixes: internal error, nothing was judged: {e!r}", file=sys.stderr)
+        sys.exit(EXIT_BUG)
