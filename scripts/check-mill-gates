@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/check-mill-gates [ROOT]
+
+Fail if any mill workflow under ROOT (default mill/workflows) has a key named
+`auto`. In mill, `auto` on a gate is an approval policy that closes the gate
+without a person. Almanac's workflows keep a person on every gate, so the key
+may not appear anywhere in a workflow.yaml. Nothing stricter than that is
+needed, and nothing looser is safe: a flow-style gate (`gate: {auto: true}`),
+a quoted key and a nested one are all caught, because the check looks for
+the key and not for the gate.
+
+Lines whose first non-blank character is `#` are comments and are skipped.
+A key that arrives some other way, such as a YAML merge from an anchor, is
+not seen. mill's own workflow loader is the authority on what a file means.
+
+Exits 1 on a hit and prints path:line: text. Exits 1 if ROOT has no
+workflow.yaml at all, so the check cannot go quiet by the directory moving.
+Read-only.
+USAGE
+}
+
+case "${1:-}" in
+  -h | --help)
+    usage
+    exit 0
+    ;;
+esac
+
+if [[ $# -gt 1 ]]; then
+  usage >&2
+  exit 2
+fi
+
+if [[ $# -eq 1 ]]; then
+  root=$1
+else
+  repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || {
+    echo "check-mill-gates: not inside a git repository" >&2
+    exit 2
+  }
+  root=$repo_root/mill/workflows
+fi
+
+if [[ ! -d $root ]]; then
+  echo "check-mill-gates: $root is not a directory" >&2
+  exit 1
+fi
+
+found=0
+failed=0
+while IFS= read -r file; do
+  found=$((found + 1))
+  hits=$(awk '
+    /^[[:space:]]*#/ { next }
+    /(^|[][{},[:space:]-])["'\'']?auto["'\'']?[[:space:]]*:/ { printf "%s:%d: %s\n", FILENAME, FNR, $0 }
+  ' "$file")
+  if [[ -n $hits ]]; then
+    failed=1
+    echo "$hits" >&2
+  fi
+done < <(find "$root" -name workflow.yaml -type f | sort)
+
+if [[ $found -eq 0 ]]; then
+  echo "check-mill-gates: no workflow.yaml under $root" >&2
+  exit 1
+fi
+
+if [[ $failed -ne 0 ]]; then
+  echo "check-mill-gates: a gate may not have an auto policy; a person decides every mill gate" >&2
+  exit 1
+fi
+
+echo "check-mill-gates: $found workflow(s), no auto key"

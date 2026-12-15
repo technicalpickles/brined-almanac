@@ -1,0 +1,152 @@
+# dependency-alerts: work the node almanac's security-alerts workflow files,
+# and hand back a pull request a person merges.
+#
+# Derived from steading-ai/mill's workflows/quick-fix at a9e2626. Kept from
+# it: toolchain, commit, clean-tree and pr (the last with its own body
+# rules). Replaced: gather-context and implement became read-alerts and
+# fix-alerts. Changed: the last step is a gate with no auto policy that
+# closes on the person's answer, so mill never merges and never catches the
+# branch up on its own. quick-fix's `merge` auto-approves and then merges.
+#
+# The node's alert list is a fenced block almanac labels untrusted. It is
+# data. Every instruction, and the definition of done, lives in the skills
+# below, never in the node.
+#
+# mill gives a check step nothing from the node: a check is an argv run in
+# the workspace, with no node text in its environment, arguments or
+# templates, and no verb reads the node. So nothing here compares the alert
+# list with the lockfile in code. read-alerts and fix-alerts do it, and the
+# gate shows a person the result. clean-tree is the one deterministic check.
+#
+# Not enforced here: the untrusted-input clause of the worker contract
+# (docs/workflows.md). All steps share one session, so the node text sits in
+# the context of the step that has a shell, and that shell reaches the
+# network through mill's proxy. The tool lists narrow it, nothing more.
+name: dependency-alerts
+scope: org
+steps:
+  - name: toolchain
+    kind: preparatory
+    check:
+      command:
+        - sh
+        - -c
+        - mise trust /work && mise install
+    evidence: exit
+    capabilities:
+      - exec
+    timeout: 20m
+
+  - name: read-alerts
+    kind: skill
+    session: implement
+    skill: read-alerts
+    evidence: artifact
+    capabilities:
+      - read
+    harness:
+      claude:
+        model: sonnet
+        effort: medium
+        tools:
+          allow:
+            - Glob
+            - Grep
+            - Read
+    retries: 2
+    timeout: 15m
+
+  - name: fix-alerts
+    kind: skill
+    session: implement
+    skill: fix-alerts
+    evidence: artifact
+    capabilities:
+      - read
+      - write
+      - exec
+    harness:
+      claude:
+        model: sonnet
+        effort: high
+        tools:
+          allow:
+            - Bash
+            - Edit
+            - Glob
+            - Grep
+            - Read
+            - Write
+    retries: 3
+    timeout: 2h
+
+  - name: commit
+    kind: skill
+    session: implement
+    skill: commit
+    evidence: commit
+    capabilities:
+      - write
+    harness:
+      claude:
+        model: sonnet
+        effort: medium
+    retries: 2
+    timeout: 15m
+
+  - name: clean-tree
+    kind: check
+    check:
+      command:
+        - scripts/clean-tree
+      exit:
+        - 0
+      stdout: none
+      feedback: revise
+    evidence: exit
+    capabilities:
+      - exec
+    on_failure: revise commit
+    retries: 0
+    timeout: 2m
+
+  - name: pr
+    kind: skill
+    session: implement
+    skill: pr
+    evidence: url
+    capabilities:
+      - forge
+    harness:
+      claude:
+        model: sonnet
+        effort: medium
+    retries: 2
+    timeout: 15m
+
+  # A person decides. No auto policy, ever: scripts/check-mill-gates in this
+  # repository fails if one appears under mill/workflows. The step closes on
+  # the gate's answer, not on the forge's checks, so mill neither merges nor
+  # pushes a catch-up. The person merges, or the repository's rules do.
+  - name: merge-decision
+    kind: gate
+    gate:
+      ask:
+        title: 'Merge {{.NodeRef}}?'
+        body: |
+          {{.NodeRef}} ({{.NodeTitle}}) has a pull request.
+
+          Pull request: {{.PullRequest}}
+
+          Read what moved, what was left and why, and what was not tested in
+          the pull request body. Check the lockfile diff against the alerts
+          yourself: mill checked only that the tree is clean.
+
+          mill does not merge. Merge the pull request or close it, then
+          complete this node to finish the run. Drop it to leave the branch
+          open; the run records the denial on {{.NodeRef}} and stops.
+      deny_result: Merge denied by a person; the branch and its pull request are left open.
+    evidence: gate
+    on_failure: revise fix-alerts
+    retries: 1
+    timeout: 168h
