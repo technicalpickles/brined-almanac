@@ -15,7 +15,7 @@ case "\$1" in
   list) cat "$TMP/list" ;;
   info) cat "$TMP/info" ;;
   create) echo "\$*" >>"$TMP/created"; echo "mill-runner running" >"$TMP/list" ;;
-  -m) cat >/dev/null; echo "\$4" >>"$TMP/entered" ;;
+  -m) cat >>"$TMP/scripts"; echo "\$4" >>"$TMP/entered"; printf '%s\n' "\${@: -1}" >>"$TMP/last-args" ;;
   *) exit 1 ;;
 esac
 STUB
@@ -31,7 +31,7 @@ check() {
 }
 # run <orb list> <vm config> [args...]
 run() {
-  rm -f "$TMP"/{created,entered}
+  rm -f "$TMP"/{created,entered,scripts,last-args}
   echo "$1" >"$TMP/list"
   printf '{"record":{"config":%s}}' "$2" >"$TMP/info"
   shift 2
@@ -61,5 +61,16 @@ for args in "--try-app" "--try-app x;id" "--try-app a/b" "--nope"; do
   run "mill-runner running" "$good" $args
   check "refuses [$args]" "2 " "$rc $(entered)"
 done
+
+# The tick's unit is installed as it is in the checkout, and nothing the bootstrap sends to the VM
+# enables or starts it. Only --verify, as mill, tries to start one, and must be refused.
+run "mill-runner running" "$good"
+unit=$here/../mill/vm/mill-tick@.service
+check "installs the tick's unit, root's, 0644" "yes" \
+  "$(grep -qxF "/etc/systemd/system/mill-tick@.service 644 $(base64 <"$unit" | tr -d '\n')" "$TMP/last-args" && echo yes || echo no)"
+check "never enables or starts a tick" "0" "$(grep -cE 'systemctl[^|;]*(enable|start|restart)[^|;]*mill-tick' "$TMP/scripts" || true)"
+check "the tick's unit has nothing to enable it by" "0" "$(grep -c '^\[Install\]' "$unit" || true)"
+check "the tick's unit needs its token" "BindsTo=mill-token@%i.service After=mill-token@%i.service" \
+  "$(grep -E '^(BindsTo|After)=' "$unit" | tr '\n' ' ' | sed 's/ $//')"
 
 [ "$fails" -eq 0 ] || exit 1

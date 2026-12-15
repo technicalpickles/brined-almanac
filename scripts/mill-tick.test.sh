@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Runs a copy of scripts/mill-tick in a temp checkout with stub budget-check, github-app-token,
-# mill and skift, and fixture tiers.toml files. The stubs record what they were called with, so each
+# Runs a copy of scripts/mill-tick in a temp checkout with stub budget-check, mill and skift, a token
+# where root's unit would deliver it, and fixture tiers.toml files. The stubs record what they were called with, so each
 # case checks the decision and also what reached argv, the environment and the logs.
 #
 # The stub mill refuses the arguments real mill refuses. The last section builds real mill at the
 # commit below and holds the stub, and the tick's own command, against it. Real mill only ever sees
 # sockets that don't exist. Without Go or a network that section is skipped, and says so loudly.
-MILL_COMMIT=a9e2626
+MILL_COMMIT=6be2b20
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$here/.." && pwd)
@@ -24,9 +24,10 @@ R=$TMP/repo
 mkdir -p "$R/scripts" "$TMP/bin"
 cp "$repo_root/budget.toml" "$R/budget.toml"
 TOKEN=ghs_stubtokenvalue
+ADDRESS=http://skift.test:7777
 export ALMANAC_MILL_LOG_DIR=$TMP/log ALMANAC_BUDGET_TRANSCRIPTS=$TMP/transcripts
-export MILL_SIDECAR=$TMP/sidecar.js SKIFT_SOCKET=$TMP/skift.sock
-unset SKIFT_ADDRESS SKIFT_CONFIG SKIFT_PROJECT
+export MILL_SIDECAR=$TMP/sidecar.js SKIFT_ADDRESS=$ADDRESS CREDENTIALS_DIRECTORY=$TMP/creds
+unset SKIFT_SOCKET SKIFT_CONFIG SKIFT_PROJECT
 mkdir -p "$ALMANAC_BUDGET_TRANSCRIPTS"
 : >"$MILL_SIDECAR"
 
@@ -37,15 +38,6 @@ if [ -e "$TMP/budget-rc" ]; then echo "boom" >&2; exit "\$(cat "$TMP/budget-rc")
 if [ -e "$TMP/budget-says" ]; then cat "$TMP/budget-says"; exit 0; fi
 echo '{"decision":"run","window":"07-24","idle_minutes_required":30,"idle_minutes":90,"reason":"idle 90m"}'
 STUB
-# Each call prints another token: ghs_stubtokenvalue1, then 2, and so on.
-cat >"$R/scripts/github-app-token" <<STUB
-#!/usr/bin/env bash
-echo "github-app-token \$*" >>"$TMP/calls"
-n=\$(grep -c '^github-app-token' "$TMP/calls")
-if [ -e "$TMP/mint-fails" ] && [ "\$n" -ge "\$(cat "$TMP/mint-fails")" ]; then echo "HTTP 401: Bad credentials" >&2; exit 1; fi
-if [ -e "$TMP/mint-hangs" ]; then : >"$TMP/minting"; exec sleep 60; fi
-if [ -e "$TMP/mint-says" ]; then cat "$TMP/mint-says"; else echo "$TOKEN\$n"; fi
-STUB
 # worker-does holds Python for mill to run once its arguments pass. step() starts a child the way
 # mill starts a step: in a process group of its own.
 cat >"$TMP/bin/mill" <<STUB
@@ -55,7 +47,8 @@ from pathlib import Path
 TMP = Path("$TMP")
 STUB
 cat >>"$TMP/bin/mill" <<'STUB'
-VALUED = {"--project", "--workflow", "--workflow-dir", "--origin", "--skift-socket", "--socket", "--env-mode"}
+VALUED = {"--project", "--workflow", "--workflow-dir", "--origin", "--skift-socket", "--skift-address", "--socket",
+          "--env-mode"}
 SWITCHES = {"--no-ask", "--dry-run"}
 
 def die(why):
@@ -88,6 +81,9 @@ if len(nodes) != 1:
 if "--dry-run" in flags:
     (TMP / "dry-run-argv").write_text("\n".join(sys.argv[1:]))
     (TMP / "dry-run-env").write_text("\n".join(os.environ))
+    if (TMP / "mill-dry-run-hangs").exists():
+        (TMP / "dry-running").touch()
+        time.sleep(60)
     if (TMP / "mill-dry-run-fails").exists():
         die("workflow dependency-alerts is not pushed")
     sys.exit(0)
@@ -112,14 +108,15 @@ token = creds / "forge-token"
 (TMP / "pids").write_text(f"{os.getpid()}\n")
 (TMP / "worker-argv").write_text("\n".join(sys.argv[1:]) + "\n")
 (TMP / "worker-env").write_text("".join(f"{k}={v}\n" for k, v in os.environ.items()))
-(TMP / "worker-token").write_text(f"{token.stat().st_mode & 0o777:o} {creds.stat().st_mode & 0o777:o} {token.read_text()}")
+(TMP / "worker-token").write_text(token.read_text())
 (TMP / "worker-file").write_text(str(token))
 (TMP / "worker-stdin").write_text("null" if os.fstat(0).st_rdev == os.stat("/dev/null").st_rdev else "other")
 if (TMP / "worker-does").exists():
     exec((TMP / "worker-does").read_text())
 STUB
-# `node show` answers only when it is asked the way mill will ask: on mill's socket, with no other
-# address or config in the way. Before mill ran it gives the listed node, and after it after.json.
+# It answers only when it is asked the way mill asks: at mill's address, with no socket, project or
+# configuration file in the way. `node show` gives the listed node before mill ran, and after.json
+# after it.
 cat >"$TMP/bin/skift" <<STUB
 #!/usr/bin/env python3
 import json, os, sys
@@ -130,6 +127,10 @@ cat >>"$TMP/bin/skift" <<'STUB'
 args = sys.argv[1:]
 with open(TMP / "skift-calls", "a") as f:
     f.write(" ".join(args) + "\n")
+env = os.environ
+if env.get("SKIFT_ADDRESS") != "http://skift.test:7777" or "SKIFT_SOCKET" in env or "SKIFT_PROJECT" in env \
+        or json.loads(Path(env.get("SKIFT_CONFIG", "/nonexistent")).read_text()) != {}:
+    sys.exit("skift stub: that is not the server mill talks to")
 if (TMP / "skift-fails").exists() and " ".join(args[:2]) in (TMP / "skift-fails").read_text():
     sys.exit('{"code":"unavailable"}')
 
@@ -140,8 +141,6 @@ def value(flag):
     return [args[i + 1] for i, a in enumerate(args) if a == flag]
 
 def page(key, items, **more):
-    if os.environ.get("SKIFT_PROJECT"):
-        items = []
     print(json.dumps({**({key: items} if items else {}), **more}))
 
 raw = TMP / f"raw-{args[1]}-{args[0]}"
@@ -157,9 +156,6 @@ elif args[:2] == ["node", "list"] and value("-l") == ["almanac"]:
 elif args[:2] == ["node", "list"] and value("-p") and value("--status") == ["open"]:
     page("nodes", [n for n in load("others.json") if n["reference"].split("#")[0] in value("-p")])
 elif args[:2] == ["node", "show"]:
-    config = Path(os.environ.get("SKIFT_CONFIG", "/nonexistent"))
-    if "SKIFT_ADDRESS" in os.environ or os.environ.get("SKIFT_SOCKET") != f"{TMP}/skift.sock" or json.loads(config.read_text()):
-        sys.exit("skift stub: that is not the server mill talks to")
     if (TMP / "worker-argv").exists():
         print(json.dumps({"node": load("after.json")}))
     elif (TMP / "seen.json").exists():
@@ -181,14 +177,13 @@ check() { # check NAME WANT GOT
   if [ "$2" = "$3" ]; then pass "$1"; else fail "$1" "want [$2] got [$3]"; fi
 }
 has() { # has NAME FILE PATTERN: the file contains the fixed string
-  if grep -qF -- "$3" "$2"; then pass "$1"; else fail "$1" "[$3] not in $2:"; sed 's/^/     /' "$2"; fi
+  if grep -qF -- "$3" "$2"; then pass "$1"; else fail "$1" "[$3] not in $2:"; sed 's/^/     /' "$2" || true; fi
 }
 lacks() {
   if grep -qF -- "$3" "$2"; then fail "$1" "[$3] found in $2"; else pass "$1"; fi
 }
 there() { [ -e "$1" ] && echo yes || echo no; }
-minted() { grep -c '^github-app-token' "$TMP/calls" || true; }
-token_dirs() { find "$ALMANAC_MILL_LOG_DIR/run" -name 'tick-*' 2>/dev/null | wc -l | tr -d ' '; }
+runs() { ticks 'map(select(.event == "start")) | length' 2>/dev/null || echo 0; }
 await() { # await FILE: until it exists
   local _
   for _ in $(seq 200); do [ -e "$1" ] && return; sleep 0.1; done
@@ -217,8 +212,12 @@ reset() {
   local pid
   for pid in $(cat "$TMP/pids" 2>/dev/null || true); do kill -KILL "$pid" 2>/dev/null || true; done
   rm -rf "$TMP/log" "$R/local" "$R/mill"
-  rm -f "$TMP"/{calls,skift-calls,pids,minting,out,err} "$TMP"/{worker,budget,mint,raw,dry-run,mill}-* \
+  rm -rf "$TMP/creds"
+  rm -f "$TMP"/{calls,skift-calls,pids,dry-running,out,err} "$TMP"/{worker,budget,raw,dry-run,mill}-* \
     "$TMP"/{skift-fails,page2.json,page3.json,seen.json,step-up,overlap}
+  # Where root's unit delivers the token: mill-token@<repo>.service.
+  mkdir -p "$TMP/creds"
+  echo "$TOKEN" >"$TMP/creds/forge-token"
   cp "$here/mill-tick" "$tick"
   : >"$TMP/calls"
   : >"$TMP/skift-calls"
@@ -294,11 +293,10 @@ refused() { # refused NAME REASON: a dry run takes nothing and gives the reason
   has "$1" "$TMP/out" "$2"
   lacks "$1-takes-nothing" "$TMP/out" "decision: take"
 }
-stopped() { # stopped NAME REASON: --run is an error that minted and started nothing, and is logged
-  try --run
+stopped() { # stopped NAME REASON: --run is an error that started nothing, and is logged
+  try --run --repo alpha
   check "$1-is-an-error" "1" "$rc"
   has "$1-says-why" "$TMP/err" "$2"
-  check "$1-mints-nothing" "0" "$(minted)"
   check "$1-starts-no-mill" "no" "$(there "$TMP/worker-argv")"
 }
 
@@ -312,23 +310,60 @@ refused "committed-tiers-refuse" "not declared fair game"
 # --- usage --------------------------------------------------------------------------------------
 reset
 alpha
-try --run --now 2026-12-15T03:00:00Z
+try --run --repo alpha --now 2026-12-15T03:00:00Z
 check "now-with-run-is-a-usage-error" "2" "$rc"
 check "now-with-run-does-nothing" "no 0" "$(there "$TMP/log") $(wc -l <"$TMP/calls" | tr -d ' ')"
-try --run --now ""
+try --run --repo alpha --now ""
 check "empty-now-with-run-is-a-usage-error" "2" "$rc"
 try --now 2026-12-15T03:00:00Z
 check "now-reaches-the-budget-rule" "budget-check --config $R/budget.toml --transcripts $TMP/transcripts --now 2026-12-15T03:00:00Z" "$(cat "$TMP/calls")"
+# The token reaches one repository, so a run names it.
+for args in "--run" "--run --repo technicalpickles/alpha" "--run --repo Alpha" "--repo a/b" "--run --repo="; do
+  reset
+  alpha
+  # shellcheck disable=SC2086 # the words are the arguments
+  try $args
+  check "usage [$args]" "2 no 0" "$rc $(there "$TMP/log") $(wc -l <"$TMP/calls" | tr -d ' ')"
+done
+
+# --- skift by address -----------------------------------------------------------------------------
+# Every read goes to $SKIFT_ADDRESS. The stub skift refuses any other way of asking, a socket, a
+# project or a configuration file of the account's included.
+reset
+alpha
+mkdir -p "$TMP/home-config"
+echo '{"project": "beta", "address": "http://elsewhere.test"}' >"$TMP/home-config/config.json"
+SKIFT_SOCKET=/run/skift/skift.sock SKIFT_PROJECT=beta SKIFT_CONFIG=$TMP/home-config/config.json try --run --repo alpha
+check "skift-by-address-runs" "0" "$rc"
+check "every-skift-read-was-answered" "0" "$(grep -c . "$TMP/err" || true)"
+check "the-tick-read-skift" "yes" "$([ "$(wc -l <"$TMP/skift-calls")" -ge 4 ] && echo yes || echo no)"
+for address in "" unix:///run/skift/skift.sock /run/skift/skift.sock http://skift.test:7777/v1 http://user:pw@skift.test \
+  "http://skift.test?x" "http://skift.test#x" ftp://skift.test "http://skift.test:7777 "; do
+  for mode in "" --run; do
+    reset
+    alpha
+    # shellcheck disable=SC2086 # the words are the arguments
+    SKIFT_ADDRESS=$address try $mode ${mode:+--repo alpha}
+    check "bad-address [$address] [$mode]" "1 0 no" "$rc $(wc -l <"$TMP/skift-calls" | tr -d ' ') $(there "$TMP/worker-argv")"
+    has "bad-address-says-why [$address] [$mode]" "$TMP/err" "SKIFT_ADDRESS must be skift's address"
+    lacks "bad-address-is-not-repeated [$address] [$mode]" "$TMP/err" "pw@"
+  done
+done
+check "bad-address-is-logged" "error" "$(ticks '.[-1].decision')"
+reset
+alpha
+unset SKIFT_ADDRESS
+stopped "no-address" "SKIFT_ADDRESS must be skift's address"
+export SKIFT_ADDRESS=$ADDRESS
 
 # --- budget -------------------------------------------------------------------------------------
 reset
 echo '{"decision":"skip","idle_minutes":2,"reason":"a transcript was written 2m ago"}' >"$TMP/budget-says"
 alpha
-try --run
+try --run --repo alpha
 check "budget-skip-exits-clean" "0" "$rc"
 has "budget-skip-says-why" "$TMP/out" "a transcript was written 2m ago"
 check "budget-skip-never-reads-skift" "0" "$(wc -l <"$TMP/skift-calls" | tr -d ' ')"
-check "budget-skip-never-mints" "0" "$(minted)"
 check "budget-skip-is-logged" "skip a transcript was written 2m ago" "$(ticks '.[-1] | "\(.decision) \(.reason)"')"
 
 reset
@@ -519,7 +554,7 @@ reset
   node 1 technicalpickles/alpha true | as 'del(.labels)'
   node 1 technicalpickles/alpha true | as '.title = 7'
 } | nodes
-try --run
+try --run --repo alpha
 check "other-titles-exit-clean" "0" "$rc"
 has "other-titles-are-not-findings" "$TMP/out" "decision: nothing to take (0 repositories"
 check "other-titles-run-nothing" "no no" "$(there "$R/PWNED") $(there PWNED)"
@@ -542,7 +577,7 @@ done
 reset
 alpha
 echo '{}' >"$TMP/raw-list-node"
-try --run
+try --run --repo alpha
 check "an-empty-list-is-nothing-to-do" "0" "$rc"
 has "an-empty-list-says-so" "$TMP/out" "decision: nothing to take (0 repositories"
 
@@ -617,7 +652,7 @@ stopped "missing-tiers" "tiers.toml"
 # --- the decision ---------------------------------------------------------------------------------
 command_for() { # command_for N: the mill command for alpha#N
   echo "run alpha#$1 --project alpha --workflow dependency-alerts --workflow-dir $R/mill/workflows/dependency-alerts" \
-    "--origin https://github.com/technicalpickles/alpha.git --skift-socket $TMP/skift.sock --env-mode strict --no-ask"
+    "--origin https://github.com/technicalpickles/alpha.git --skift-address $ADDRESS --env-mode strict --no-ask"
 }
 reset
 { node 1 technicalpickles/alpha true untrusted-input; node 5 technicalpickles/beta true; node 7 technicalpickles/alpha true untrusted-input; } | nodes
@@ -625,11 +660,10 @@ try
 check "dry-run-exits-clean" "0" "$rc"
 has "dry-run-takes-newest-of-the-opted-in-repo" "$TMP/out" "decision: take alpha#7 in technicalpickles/alpha"
 has "dry-run-notes-superseded" "$TMP/out" "1 older finding(s) superseded"
-has "dry-run-prints-the-command" "$TMP/out" "would mint a token for alpha and run: mill $(command_for 7)"
+has "dry-run-prints-the-command" "$TMP/out" "would run: mill $(command_for 7)"
 has "untrusted-opt-in-gates-per-repo" "$TMP/out" "refused  technicalpickles/beta beta#5: untrusted input"
-check "dry-run-mints-nothing" "0" "$(minted)"
 check "dry-run-starts-no-mill" "no no" "$(there "$TMP/worker-argv") $(there "$TMP/dry-run-argv")"
-check "dry-run-leaves-no-run-directory" "no" "$(there "$ALMANAC_MILL_LOG_DIR/run")"
+check "dry-run-takes-no-lock" "no" "$(there "$ALMANAC_MILL_LOG_DIR/lock")"
 check "dry-run-is-logged" "tick dry-run take alpha#7" "$(ticks '.[] | "\(.event) \(.mode) \(.decision) \(.node)"')"
 check "dry-run-only-lists" "0" "$(grep -vcE '^(node|project) list ' "$TMP/skift-calls" || true)"
 
@@ -644,14 +678,56 @@ TOML
 { node 3 technicalpickles/alpha true; node 8 technicalpickles/zeta true; } | nodes
 try
 has "newest-finding-wins-between-repos" "$TMP/out" "decision: take zeta#8 in technicalpickles/zeta (1 other eligible, next tick)"
+# With --repo every other repository is refused, however new its finding, because the token
+# reaches that one only.
+try --repo alpha
+has "repo-takes-its-own-finding" "$TMP/out" "decision: take alpha#3 in technicalpickles/alpha"
+has "repo-refuses-a-finding-for-another-repository" "$TMP/out" \
+  "refused  technicalpickles/zeta zeta#8: this tick is for technicalpickles/alpha only, the one repository its token reaches"
+try --run --repo zeta
+check "run-for-one-repository-takes-it" "0 zeta#8" "$rc $(sed -n 2p "$TMP/worker-argv")"
+reset
+cat >>"$R/tiers.toml" <<'TOML'
+[[repo]]
+name = "technicalpickles/zeta"
+tiers = ["active"]
+fair_game = ["mill"]
+untrusted_input = ["mill"]
+TOML
+node 8 technicalpickles/zeta true | nodes
+try --run --repo alpha
+check "a-finding-for-another-repository-is-not-run" "0 no 0" "$rc $(there "$TMP/worker-argv") $(runs)"
+has "a-finding-for-another-repository-is-refused" "$TMP/out" "zeta#8: this tick is for technicalpickles/alpha only"
 
-# --- before a token exists ------------------------------------------------------------------------
+# --- before mill starts ---------------------------------------------------------------------------
 flow=$R/mill/workflows/dependency-alerts
-unfit() { # unfit NAME REASON: --run stops, and leaves no token directory and no run against the node
+unfit() { # unfit NAME REASON: --run stops, and leaves no run against the node
   stopped "$1" "$2"
   check "$1-is-logged" "take|not started" "$(ticks '"\(.[0].decision)|\(.[1].outcome)"')"
-  check "$1-leaves-no-token-dir" "0" "$(token_dirs)"
 }
+# The token is root's to deliver, and no run starts without one mill could use.
+reset
+alpha
+unset CREDENTIALS_DIRECTORY
+unfit "no-token-delivered" "no token was delivered: \$CREDENTIALS_DIRECTORY is not set"
+export CREDENTIALS_DIRECTORY=$TMP/creds
+CREDENTIALS_DIRECTORY="" unfit "no-token-delivered [empty]" "no token was delivered"
+CREDENTIALS_DIRECTORY=creds unfit "no-token-delivered [relative]" "no token was delivered"
+rm "$TMP/creds/forge-token"
+unfit "no-token-in-the-directory" "no token in $TMP/creds: No such file or directory"
+rm -r "$TMP/creds"
+unfit "no-credentials-directory" "no token in $TMP/creds: No such file or directory"
+for said in "" "\n" "  \n\t\n"; do
+  reset
+  alpha
+  printf '%b' "$said" >"$TMP/creds/forge-token"
+  unfit "empty-token [$said]" "the token in $TMP/creds is empty"
+done
+reset
+alpha
+chmod 000 "$TMP/creds/forge-token"
+unfit "unreadable-token" "no token in $TMP/creds: Permission denied"
+chmod 600 "$TMP/creds/forge-token"
 reset
 alpha
 rm -r "$R/mill"
@@ -674,16 +750,11 @@ done
 reset
 alpha
 node 3 technicalpickles/alpha false >"$TMP/seen.json"
-unfit "node-no-longer-ready-for-mill" "alpha#3 behind $TMP/skift.sock is not the ready node this tick judged"
+unfit "node-no-longer-ready" "alpha#3 is no longer the ready node this tick judged"
 node 4 technicalpickles/alpha true | as '.reference = "alpha#3"' >"$TMP/seen.json"
-unfit "another-node-behind-mills-socket" "is not the ready node this tick judged"
+unfit "another-node-by-now" "is no longer the ready node this tick judged"
 echo '{}' >"$TMP/raw-show-node"
-unfit "no-node-behind-mills-socket" "skift printed something that is not a node"
-reset
-alpha
-chmod -x "$R/scripts/github-app-token"
-unfit "no-minter" "github-app-token is missing or not executable"
-chmod +x "$R/scripts/github-app-token"
+unfit "no-node-by-now" "skift printed something that is not a node"
 reset
 alpha
 mkdir -p "$TMP/bin-no-mill"
@@ -694,15 +765,13 @@ check "failed-preflights-do-not-count-as-runs" "0" "$(ticks 'map(select(.event =
 # --- --run ----------------------------------------------------------------------------------------
 reset
 alpha
-try --run </dev/zero
+try --run --repo alpha </dev/zero
 check "run-exits-0" "0" "$rc"
-check "run-mints-for-the-repo-name-only" "github-app-token alpha" "$(grep github-app-token "$TMP/calls")"
 check "mill-gets-the-printed-command" "$(command_for 3)" "$(paste -sd' ' "$TMP/worker-argv")"
 check "mill-was-asked-first" "$(command_for 3) --dry-run" "$(paste -sd' ' "$TMP/dry-run-argv")"
-lacks "mill-is-asked-before-a-token-exists" "$TMP/dry-run-env" "CREDENTIALS_DIRECTORY"
-check "mill-reads-the-token-from-the-credentials-dir" "$TMP/log/run/tick-" "$(sed 's/tick-.*/tick-/' "$TMP/worker-file")"
-check "token-file-is-0600-in-a-0700-dir-with-the-token" "600 700 ${TOKEN}1" "$(cat "$TMP/worker-token")"
-check "token-dir-removed-after-run" "0" "$(token_dirs)"
+lacks "mills-dry-run-gets-no-token" "$TMP/dry-run-env" "CREDENTIALS_DIRECTORY"
+check "mill-reads-the-delivered-token" "$TMP/creds/forge-token $TOKEN" "$(cat "$TMP/worker-file") $(cat "$TMP/worker-token")"
+check "the-tick-leaves-roots-token-alone" "$TOKEN" "$(cat "$TMP/creds/forge-token")"
 check "mill-has-no-stdin" "null" "$(cat "$TMP/worker-stdin")"
 for f in worker-argv worker-env out err log/ticks.jsonl; do lacks "token-not-in-$f" "$TMP/$f" "$TOKEN"; done
 check "run-is-logged" "tick start outcome" "$(ticks 'map(.event) | join(" ")')"
@@ -714,8 +783,8 @@ check "run-logs-the-outcome" "alpha#3 technicalpickles/alpha done 0 the node is 
 reset
 alpha
 GH_TOKEN=secret1 GITHUB_TOKEN=secret2 OP_SERVICE_ACCOUNT_TOKEN=secret3 SOME_NEW_TOKEN=secret4 MILL_FORGE_TOKEN=secret5 \
-  SKIFT_PROJECT=beta SKIFT_ADDRESS=https://example.com SKIFT_CONFIG=/nope MILL_CONFIG=/some/mill.toml try --run
-check "run-with-an-ambient-skift-address" "0" "$rc"
+  SKIFT_PROJECT=beta SKIFT_SOCKET=/nope SKIFT_CONFIG=/nope MILL_CONFIG=/some/mill.toml try --run --repo alpha
+check "run-with-an-ambient-skift-socket-and-config" "0" "$rc"
 check "mill-environment-is-an-allowlist" "CREDENTIALS_DIRECTORY MILL_CONFIG MILL_SIDECAR" \
   "$(cut -d= -f1 "$TMP/worker-env" | grep -vxE 'HOME|LANG|LC_ALL|LC_CTYPE|LOGNAME|PATH|SHELL|TERM|TMPDIR|TZ|USER|XDG_RUNTIME_DIR|XDG_CONFIG_HOME|XDG_STATE_HOME|DBUS_SESSION_BUS_ADDRESS|MILL_SOCKET|PWD|SHLVL|_|__CF.*' | sort | paste -sd' ' -)"
 lacks "ambient-credentials-stay-out" "$TMP/worker-env" "secret"
@@ -728,7 +797,7 @@ outcome() { # outcome NAME AFTER STATUS WANT [LOGS_RC]
   alpha
   echo "$2" >"$TMP/after.json"
   echo "${5:-1}" >"$TMP/mill-logs-rc"
-  try --run
+  try --run --repo alpha
   check "$1-exit-status" "$3" "$rc"
   check "$1-outcome" "$4" "$(ticks '.[-1].outcome')"
 }
@@ -743,40 +812,47 @@ outcome "node-left-leased" '{"status": "open", "claimed": true}' 1 unfinished
 reset
 alpha
 does <<<'sys.exit(3)'
-try --run
+try --run --repo alpha
 check "mill-failure-fails-the-tick" "1" "$rc"
-check "mill-failure-removes-the-token" "0" "$(token_dirs)"
 check "mill-failure-is-logged" "failed mill exited 3" "$(ticks '.[-1] | "\(.outcome) \(.detail)"')"
 reset
 alpha
 does <<<'(TMP / "skift-fails").write_text("node show")'
-try --run
+try --run --repo alpha
 check "unreadable-result-fails-the-tick" "1" "$rc"
 check "unreadable-result-is-logged" "failed skift failed" "$(ticks '.[-1] | "\(.outcome) \(.detail[:12])"')"
 
-mint_fails() { # mint_fails NAME REASON
-  try --run
-  check "$1-fails-the-tick" "1" "$rc"
-  has "$1-says-why" "$TMP/err" "$2"
-  check "$1-starts-no-mill" "no" "$(there "$TMP/worker-argv")"
-  check "$1-leaves-no-token-dir" "0" "$(token_dirs)"
-  check "$1-is-logged-and-does-not-count" "tick outcome" "$(ticks 'map(.event) | join(" ")')"
-}
-reset
-alpha
-echo 1 >"$TMP/mint-fails"
-mint_fails "mint-failure" "Bad credentials"
-for said in '' 'two words' $'one\ntwo'; do
+# The token taken away in the middle of a run stops it. Under systemd the token unit's end stops the
+# tick first; this is the tick's own look, for every other way it goes. A renewal is one rename, so
+# the file is never missing and the run goes on.
+for change in 'token.unlink()' 'token.write_text("")' 'token.write_text("\n")' 'creds.rename(creds.with_name("creds-gone"))'; do
   reset
   alpha
-  printf '%s\n' "$said" >"$TMP/mint-says"
-  mint_fails "unusable-token [${said//$'\n'/\\n}]" "it printed no usable token"
+  limits WATCH_SECONDS=0.2
+  does <<PY
+step("import time; time.sleep(60)")
+time.sleep(1)
+$change
+(TMP / "worker-took-it").touch()
+time.sleep(60)
+PY
+  try --run --repo alpha
+  check "token-taken-away [$change]" "1 yes 0" "$rc $(there "$TMP/worker-took-it") $(running)"
+  check "token-taken-away-is-logged [$change]" "killed stopped because the token went away" \
+    "$(ticks '.[-1] | "\(.outcome) \(.detail | split(":")[0])"')"
+  rm -rf "$TMP/creds-gone"
 done
 reset
 alpha
-echo "two words" >"$TMP/mint-says"
-try --run
-lacks "unusable-token-is-not-shown" "$TMP/err" "two words"
+limits WATCH_SECONDS=0.2
+does <<'PY'
+for n in range(10):
+    (creds / "forge-token.new").write_text(f"ghs_renewed{n}\n")
+    os.rename(creds / "forge-token.new", token)
+    time.sleep(0.2)
+PY
+try --run --repo alpha
+check "a-renewed-token-keeps-the-run" "0 done ghs_renewed9" "$rc $(ticks '.[-1].outcome') $(cat "$TMP/creds/forge-token")"
 
 # --- giving up on a node --------------------------------------------------------------------------
 ran() { # ran TICK NODE [OUTCOME]: the log lines of an earlier run
@@ -806,11 +882,11 @@ has "good-runs-and-other-nodes-do-not-count" "$TMP/out" "decision: take alpha#3"
 reset
 alpha
 does <<<'sys.exit(1)'
-for _ in 1 2 3; do rm -f "$TMP/worker-argv"; try --run; done
+for _ in 1 2 3; do rm -f "$TMP/worker-argv"; try --run --repo alpha; done
 rm -f "$TMP/worker-argv"
-check "three-failures-were-runs" "3" "$(minted)"
-try --run
-check "a-fourth-run-never-starts" "0 3" "$rc $(minted)"
+check "three-failures-were-runs" "3" "$(runs)"
+try --run --repo alpha
+check "a-fourth-run-never-starts" "0 3 no" "$rc $(runs) $(there "$TMP/worker-argv")"
 for line in 'not json' '[]' '{"event": "start"}'; do
   reset
   alpha
@@ -831,14 +907,14 @@ try
 has "deleting-the-torn-line-is-enough" "$TMP/out" "decision: take alpha#3"
 
 # --- time -----------------------------------------------------------------------------------------
-check "limits-are-the-documented-ones" "6h 40m 55m 3 100s" "$(python3 - "$here/mill-tick" <<'PY'
+check "limits-are-the-documented-ones" "6h 3 100s" "$(python3 - "$here/mill-tick" <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
 limit = lambda name: eval(re.search(rf"^{name} = ([0-9 *]+)$", text, re.M).group(1))
-print(f"{limit('RUN_SECONDS') // 3600}h {limit('RENEW_SECONDS') // 60}m {limit('TOKEN_SECONDS') // 60}m {limit('MAX_BAD_RUNS')} {limit('MILL_GRACE_SECONDS')}s")
+print(f"{limit('RUN_SECONDS') // 3600}h {limit('MAX_BAD_RUNS')} {limit('MILL_GRACE_SECONDS')}s")
 PY
 )"
-for row in "| One run | 6 hours |" "| Token renewal | every 40 minutes |" "| Token age | 55 minutes |" "| Bad runs of one node | three |" \
+for row in "| One run | 6 hours |" "| Bad runs of one node | three |" \
   "waits up to 100 seconds for it"; do
   has "docs-say [$row]" "$repo_root/docs/mill-tick.md" "$row"
 done
@@ -847,7 +923,7 @@ reset
 alpha
 rm -r "$flow"
 cp -R "$committed" "$flow"
-try --run
+try --run --repo alpha
 check "the-committed-workflow-runs" "0" "$rc"
 # The steps before the gate at their own timeouts. A run needs room for that and some retries.
 check "the-committed-workflow-fits-in-a-run" "yes" "$(awk '
@@ -858,40 +934,6 @@ check "the-committed-workflow-fits-in-a-run" "yes" "$(awk '
   END { if (!gate) sum += t; print (n > 1 && !bad && sum > 0 && sum <= 330 ? "yes" : "no: " sum " minutes") }
 ' "$committed/workflow.yaml")"
 
-# mill sees a new token before the old one expires.
-reset
-alpha
-limits RENEW_SECONDS=1 TOKEN_SECONDS=30
-does <<'PY'
-seen = {token.read_text()}
-for _ in range(100):
-    seen.add(token.read_text())
-    if len(seen) == 3:
-        break
-    time.sleep(0.1)
-(TMP / "worker-tokens").write_text(" ".join(sorted(seen)) + f" {token.stat().st_mode & 0o777:o}")
-PY
-try --run
-check "token-is-renewed-in-place" "0 ${TOKEN}1 ${TOKEN}2 ${TOKEN}3 600" "$rc $(cat "$TMP/worker-tokens")"
-
-# The age limit is the newest token's, so a run outlasts the first one.
-reset
-alpha
-limits RENEW_SECONDS=1 TOKEN_SECONDS=4
-does <<<'time.sleep(7)'
-try --run
-check "a-renewed-token-starts-its-age-again" "0 done" "$rc $(ticks '.[-1].outcome')"
-
-reset
-alpha
-limits RENEW_SECONDS=1 RENEW_RETRY_SECONDS=1 TOKEN_SECONDS=4
-echo 2 >"$TMP/mint-fails"
-does <<<'time.sleep(60)'
-try --run
-check "run-without-a-fresh-token-is-stopped" "1 0" "$rc $(running)"
-check "run-without-a-fresh-token-is-logged" "killed stopped because its token could not be renewed" "$(ticks '.[-1] | "\(.outcome) \(.detail)"')"
-check "renewal-was-retried" "yes" "$([ "$(minted)" -ge 3 ] && echo yes || echo no)"
-
 reset
 alpha
 limits RUN_SECONDS=2 WATCH_SECONDS=0.2
@@ -899,7 +941,7 @@ does <<'PY'
 step("import time; time.sleep(60)")
 time.sleep(60)
 PY
-try --run
+try --run --repo alpha
 check "run-over-the-limit-is-stopped" "1 0" "$rc $(running)"
 check "run-over-the-limit-is-logged" "killed stopped at the limit of 0 minutes" "$(ticks '.[-1] | "\(.outcome) \(.detail)"')"
 
@@ -907,7 +949,7 @@ check "run-over-the-limit-is-logged" "killed stopped at the limit of 0 minutes" 
 start() { # start: a tick in the background, until mill says its steps are up
   # A background job of a script ignores SIGINT, and the tick must not inherit that.
   python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' \
-    "$tick" --run >"$TMP/out" 2>"$TMP/err" &
+    "$tick" --run --repo alpha >"$TMP/out" 2>"$TMP/err" &
   pid=$!
   disown -h 2>/dev/null || true
   await "$1"
@@ -937,7 +979,7 @@ PY
   finish
   check "sig$sig-ends-the-tick" "$((128 + $(kill -l "$sig")))" "$rc"
   check "sig$sig-leaves-nothing-running" "0" "$(running)"
-  check "sig$sig-removes-the-token" "0" "$(token_dirs)"
+  check "sig$sig-leaves-roots-token-alone" "$TOKEN" "$(cat "$TMP/creds/forge-token")"
   check "sig$sig-is-logged" "killed stopped by SIG$sig" "$(ticks '.[-1] | "\(.outcome) \(.detail)"')"
 done
 
@@ -962,7 +1004,7 @@ sleep 2
 kill -INT "$pid"
 finish
 check "more-signals-keep-the-first-status" "143" "$rc"
-check "more-signals-still-stop-everything" "0 0" "$(running) $(token_dirs)"
+check "more-signals-still-stop-everything" "0" "$(running)"
 check "more-signals-still-log-the-outcome" "killed stopped by SIGTERM" "$(ticks '.[-1] | "\(.outcome) \(.detail)"')"
 
 # On Linux the tick adopts a process whose parent ends between two looks. On macOS it gets away.
@@ -1005,13 +1047,13 @@ check "mill-may-stop-by-itself" "143 yes" "$rc $(there "$TMP/worker-released")"
 # A signal before mill starts means it never does.
 reset
 alpha
-touch "$TMP/mint-hangs"
-start "$TMP/minting"
+touch "$TMP/mill-dry-run-hangs"
+start "$TMP/dry-running"
 kill -TERM "$pid"
 finish
-check "signal-while-minting-ends-the-tick" "143" "$rc"
-check "signal-while-minting-starts-nothing" "no 0" "$(there "$TMP/worker-argv") $(token_dirs)"
-check "signal-while-minting-is-logged" "not started stopped by SIGTERM" "$(ticks '.[-1] | "\(.outcome) \(.detail)"')"
+check "signal-before-mill-ends-the-tick" "143" "$rc"
+check "signal-before-mill-starts-nothing" "no 0" "$(there "$TMP/worker-argv") $(runs)"
+check "signal-before-mill-is-logged" "not started stopped by SIGTERM" "$(ticks '.[-1] | "\(.outcome) \(.detail)"')"
 
 # A run that ends by itself leaves nothing running either.
 reset
@@ -1021,7 +1063,7 @@ does <<'PY'
 step("import time; time.sleep(60)")
 time.sleep(1.5)
 PY
-try --run
+try --run --repo alpha
 check "leftovers-of-a-finished-run-are-stopped" "0 0" "$rc $(running)"
 
 # With SIGKILL taken out of the tick, a step that ignores SIGTERM stands in for one nothing can stop.
@@ -1034,7 +1076,7 @@ does <<'PY'
 step(IGNORE + "time.sleep(60)")
 time.sleep(1.5)
 PY
-try --run
+try --run --repo alpha
 check "a-process-left-running-fails-a-good-run" "1 1 done" "$rc $(running) $(ticks '.[-1].outcome')"
 check "a-process-left-running-is-logged" "$(tail -1 "$TMP/pids")" "$(ticks '.[-1].left_running | join(" ")')"
 
@@ -1150,7 +1192,7 @@ PY
 )
 
 # Killed outright, the tick can stop nothing and mill goes on. It doesn't hold the lock, so the next
-# tick works: it takes the token away and counts the run. The lease keeps it off the node.
+# tick works and counts the run. The lease keeps it off the node.
 reset
 alpha
 does <<'PY'
@@ -1161,12 +1203,10 @@ PY
 start "$TMP/worker-up"
 kill -KILL "$pid"
 finish
-check "kill-leaves-the-token-until-the-next-tick" "1" "$(token_dirs)"
 node 3 technicalpickles/alpha false | nodes
-try --run
-check "what-a-killed-tick-left-does-not-hold-the-lock" "0 2 1" "$rc $(running) $(minted)"
+try --run --repo alpha
+check "what-a-killed-tick-left-does-not-hold-the-lock" "0 2" "$rc $(running)"
 has "its-node-is-leased" "$TMP/out" "alpha#3 is not ready: leased or blocked"
-check "next-tick-removes-the-token" "0" "$(token_dirs)"
 check "a-killed-tick-has-a-start-and-no-outcome" "1 0" "$(ticks '[map(select(.event == "start")), map(select(.event == "outcome"))] | map(length) | join(" ")')"
 
 # --- the lock and the log -------------------------------------------------------------------------
@@ -1175,14 +1215,14 @@ reset
 alpha
 does <<<'(TMP / "worker-up").touch(); time.sleep(3)'
 start "$TMP/worker-up"
-try --run
+try --run --repo alpha
 check "second-tick-exits-clean" "0" "$rc"
 has "second-tick-says-so" "$TMP/out" "another tick holds the lock; nothing done"
 check "locked-is-logged" "locked" "$(ticks '.[-1].decision')"
 try
 has "dry-run-needs-no-lock" "$TMP/out" "decision: take alpha#3"
 finish
-check "first-tick-is-undisturbed" "0 1" "$rc $(minted)"
+check "first-tick-is-undisturbed" "0 1" "$rc $(runs)"
 
 reset
 alpha
@@ -1197,13 +1237,6 @@ mkdir -p "$TMP/elsewhere"
 chmod 700 "$TMP/elsewhere"
 ln -s "$TMP/elsewhere" "$ALMANAC_MILL_LOG_DIR"
 stopped "symlinked-log-directory" "must be a directory only you can use"
-reset
-alpha
-mkdir -p "$ALMANAC_MILL_LOG_DIR/run"
-chmod 700 "$ALMANAC_MILL_LOG_DIR"
-chmod 755 "$ALMANAC_MILL_LOG_DIR/run"
-stopped "open-run-directory" "must be a directory only you can use"
-check "open-run-directory-is-logged" "error" "$(ticks '.[-1].decision')"
 reset
 alpha
 mkdir -p "$ALMANAC_MILL_LOG_DIR/ticks.jsonl"
@@ -1244,10 +1277,21 @@ if [ -z "$skip_reason" ]; then
   done
   reset
   alpha
-  SKIFT_SOCKET=/nonexistent/skift.sock try
-  read -ra words <<<"$(sed -n 's/^would mint .* and run: mill //p' "$TMP/out")"
+  try
+  # Nothing listens on port 9 here, so real mill gets as far as dialing skift's address.
+  read -ra words <<<"$(sed -n "s|^would run: mill ||; s|$ADDRESS|http://127.0.0.1:9|p" "$TMP/out")"
   real_mill "${words[@]}" >"$TMP/real-mill-out"
-  has "real-mill-takes-the-ticks-command" "$TMP/real-mill-out" "get node alpha#3: unavailable: dial unix /nonexistent/skift.sock"
+  has "real-mill-takes-the-ticks-command" "$TMP/real-mill-out" "get node alpha#3: unavailable: dial tcp 127.0.0.1:9"
+  # The tick refuses the addresses real mill refuses, and takes the ones it takes.
+  for address in http://127.0.0.1:9 http://127.0.0.1:9/ https://127.0.0.1:9 http://127.0.0.1:9/v1 http://u:p@127.0.0.1:9 \
+    "http://127.0.0.1:9?x" ftp://127.0.0.1:9 unix:///run/skift/skift.sock; do
+    case $(real_mill run alpha#3 --project alpha --skift-address "$address") in *"get node alpha#3"*) want=accepted ;; *) want=refused ;; esac
+    case $(python3 -c 'import re, sys; print(bool(re.fullmatch(sys.argv[1], sys.argv[2])))' \
+      "$(sed -n 's/^SKIFT_ADDRESS = re.compile(r"\(.*\)")$/\1/p' "$here/mill-tick")" "$address") in
+      True) got=accepted ;; *) got=refused ;;
+    esac
+    check "tick-agrees-with-real-mill-on-the-address [$address]" "$want" "$got"
+  done
   real_mill logs alpha#3 --follow --tail 1 --socket /nonexistent/mill.sock >"$TMP/real-mill-out"
   has "real-mill-takes-the-ticks-question" "$TMP/real-mill-out" "dial unix /nonexistent/mill.sock"
   real_mill "${words[@]}" --dry-run --socket /nonexistent/mill.sock >"$TMP/real-mill-out"

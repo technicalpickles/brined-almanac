@@ -1,0 +1,30 @@
+# One tick of mill on one repository: mill-tick@<repo>.service, in the mill-runner VM.
+# scripts/mill-vm-bootstrap installs it, and never enables or starts it. It has no [Install] section
+# and no timer, so nothing starts it on its own: `systemctl start mill-tick@<repo>` does, as root.
+#
+# It runs /opt/brined-almanac/scripts/mill-tick --run as user mill, with the token that
+# mill-token@<repo>.service keeps for the same repository. systemd starts the token unit first, starts
+# no tick without a token, and stops the tick when the token unit stops, which is how a token that
+# can't be renewed ends the run.
+[Unit]
+Description=mill tick on %i
+BindsTo=mill-token@%i.service
+After=mill-token@%i.service
+
+[Service]
+Type=oneshot
+User=mill
+# SKIFT_ADDRESS=http://<skift>:<port>, root's to write once the VM can reach skift. Without the file
+# the unit doesn't start.
+EnvironmentFile=/etc/mill-tick/skift.env
+Environment=CREDENTIALS_DIRECTORY=/run/mill-token/%i
+Environment=MILL_SIDECAR=/usr/local/lib/mill-sidecar/dist/main.js
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=ALMANAC_BUDGET_TRANSCRIPTS=/var/lib/mill-budget
+ExecStart=/opt/brined-almanac/scripts/mill-tick --run --repo %i
+# A oneshot gets 90 seconds to start by default, and a run lasts up to six hours: the tick's own
+# limit, then its two minutes to stop.
+TimeoutStartSec=6h5min
+KillMode=mixed
+# The tick gives mill up to 100 seconds to stop, then stops what's left.
+TimeoutStopSec=2min

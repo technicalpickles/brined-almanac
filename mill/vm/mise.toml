@@ -3,3 +3,4 @@
 [tools]
 node = "24.22.1"
 "github:steading-ai/mill" = "0.2.0"
+"github:steading-ai/skift" = "0.5.3"
