@@ -65,10 +65,13 @@ RENEW_SECONDS = 40 * 60
 RENEW_RETRY_SECONDS = 60
 TOKEN_SECONDS = 55 * 60
 MAX_BAD_RUNS = 3
-# After SIGTERM, how long mill has to stop by itself, then how long what it left has. mill's own
-# default grace is 30 seconds and it gives the lease back after that, and a second SIGTERM makes it
-# drop everything, so this is well over 30.
-MILL_GRACE_SECONDS = 60
+# After SIGTERM, how long mill has to stop by itself, then how long what it left has. A stopping
+# `mill run` gives its step 30 seconds, kills it after that, then has a minute to give the lease
+# back: 90 seconds at most (steading-ai/mill, `supervise` and DefaultStopGrace). A second SIGTERM
+# before that makes it exit without the lease, and the node stays held until the lease's TTL. 100
+# is that, with ten seconds to spare, and stop() adds up to ten more for what mill leaves behind,
+# so a tick stops within the two minutes docs/mill-tick.md advises for TimeoutStopSec.
+MILL_GRACE_SECONDS = 100
 LEFTOVER_GRACE_SECONDS = 5
 WATCH_SECONDS = 5
 
