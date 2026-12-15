@@ -12,7 +12,7 @@
 //! effect's run id, which does not name the Bugsink issue or its generation.
 
 use serde_json::{Value, json};
-use skift::client::Connect;
+use skift::client::{Connect, Failure};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -21,6 +21,15 @@ use crate::cutover::{Linked, Reason, Standing, bugsink_link_in_body, generation_
 /// The label every node almanac files carries.
 const LABEL: &str = "almanac";
 const PAGE: u32 = 100;
+
+/// What `Nodes::open_titles` found in a project.
+pub enum OpenTitles {
+    /// The titles of the open nodes. None for a project skift has never heard of, since the
+    /// tracker creates it on the first filing.
+    Titles(Vec<String>),
+    /// The project is archived, so skift takes no node there. It refuses a listing that names one.
+    Archived,
+}
 
 /// A read-only client for the nodes in skift.
 pub struct Nodes {
@@ -38,23 +47,49 @@ impl Nodes {
     /// Every `almanac` node in `project`, in any status, that links a Bugsink issue. A failed
     /// page fails the whole read: a half-read project would let an older item look newest.
     pub async fn linked(&self, project: &str) -> Result<Vec<Linked>, String> {
+        let filter = json!({"projects": [project], "labels": [LABEL]});
+        let mut out = Vec::new();
+        let nodes = self.pages(filter, "VIEW_FULL").await;
+        for node in nodes.map_err(|failure| listing(project, failure))? {
+            out.extend(linked_from(project, &node)?);
+        }
+        Ok(out)
+    }
+
+    /// The titles of the open `almanac` nodes in `project`. Any failure but a missing or archived
+    /// project, and any failed page, fails the read, so a caller never takes a half-read list for
+    /// the whole one.
+    pub async fn open_titles(&self, project: &str) -> Result<OpenTitles, String> {
+        let filter = json!({"projects": [project], "labels": [LABEL], "status": "STATUS_OPEN"});
+        match self.pages(filter, "VIEW_SUMMARY").await {
+            Ok(nodes) => Ok(OpenTitles::Titles(
+                nodes
+                    .iter()
+                    .filter_map(|node| node["title"].as_str().map(str::to_string))
+                    .collect(),
+            )),
+            Err(failure) if failure.is_not_found() => Ok(OpenTitles::Titles(vec![])),
+            // For a listing by project, archived is the only state skift gives this code for.
+            Err(Failure::Refused { code, .. }) if code == "failed_precondition" => {
+                Ok(OpenTitles::Archived)
+            }
+            Err(failure) => Err(listing(project, failure)),
+        }
+    }
+
+    /// Every page of `ListNodes` for `filter`.
+    async fn pages(&self, filter: Value, view: &str) -> Result<Vec<Value>, Failure> {
         let mut out = Vec::new();
         let mut token = String::new();
         loop {
             let list = json!({
-                "filter": {"projects": [project], "labels": [LABEL]},
+                "filter": filter,
                 "pageSize": PAGE,
                 "pageToken": token,
-                "view": "VIEW_FULL",
+                "view": view,
             });
-            let page = self
-                .client
-                .call("ListNodes", &list)
-                .await
-                .map_err(|failure| failure.during(&format!("listing the nodes of {project}")).0)?;
-            for node in page["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
-                out.extend(linked_from(project, node)?);
-            }
+            let page = self.client.call("ListNodes", &list).await?;
+            out.extend(page["nodes"].as_array().cloned().unwrap_or_default());
             // The wire says `next_page_token`; the camel-case spelling is proto-JSON's other form.
             let next = page["next_page_token"]
                 .as_str()
@@ -66,6 +101,10 @@ impl Nodes {
             token = next.to_string();
         }
     }
+}
+
+fn listing(project: &str, failure: Failure) -> String {
+    failure.during(&format!("listing the nodes of {project}")).0
 }
 
 fn field<'a>(node: &'a Value, snake: &str, camel: &str) -> &'a Value {

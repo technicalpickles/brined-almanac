@@ -20,7 +20,7 @@ use crate::tiers::Tiers;
 use crate::transcript::Transcripts;
 use crate::workflows::bugsink_issues::{BugsinkReader, Destination, Reading};
 use crate::workflows::host_state::HostReports;
-use crate::workflows::security_alerts::AlertsClient;
+use crate::workflows::security_alerts::{AlertsClient, OpenNodes};
 
 const API: &str = "https://api.github.com";
 
@@ -400,6 +400,18 @@ pub fn tracker_from(choice: Choice) -> Arc<dyn Tracker> {
     Arc::new(Router::new(AnyTracker(issues), AnyTracker(tasks)))
 }
 
+/// The scan's view of skift when tasks go there, and none otherwise. A bad address already failed
+/// in `choose`, so this fails only on a client that cannot be built.
+pub fn open_nodes_from(choice: &Choice) -> Result<OpenNodes, String> {
+    match choice {
+        Choice::Route {
+            tasks: TasksSide::Skift { address },
+            ..
+        } => Nodes::new(address).map(|nodes| OpenNodes(Some(nodes))),
+        _ => Ok(OpenNodes(None)),
+    }
+}
+
 /// Loads the tiers: the committed file plus the private one `LOCAL_TIERS` names. An empty value is
 /// unset, as in `choose`.
 pub fn tiers_from(lookup: impl Fn(&str) -> Option<String>) -> Result<Tiers, String> {
@@ -540,6 +552,7 @@ pub fn all(_config: &Config) -> Providers {
     let dir = env::var("BRENT_TRANSCRIPTS").unwrap_or_else(|_| "transcripts".to_string());
     let choice = choose(|key| env::var(key).ok()).unwrap_or_else(|err| panic!("{err}"));
     let tiers = tiers_from(|key| env::var(key).ok()).unwrap_or_else(|err| panic!("{err}"));
+    let open_nodes = open_nodes_from(&choice).unwrap_or_else(|err| panic!("{err}"));
     let hosts = Hosts::load().unwrap_or_else(|err| panic!("{err}"));
     let live = live(env::var("ALMANAC_MODE").ok(), env::args());
     // stderr, so the verbs whose stdout is parsed (`synth`, `check`) are untouched.
@@ -555,6 +568,7 @@ pub fn all(_config: &Config) -> Providers {
         .provide::<Hosts>(Arc::new(hosts))
         .provide::<HostReports>(Arc::new(host_reports))
         .provide::<AlertsClient>(Arc::new(alerts_client_from(|key| env::var(key).ok())))
+        .provide::<OpenNodes>(Arc::new(open_nodes))
         .provide::<BugsinkClient>(Arc::new(bugsink))
         .provide::<BugsinkReader>(Arc::new(reader))
         .provide::<Transcripts>(Arc::new(Transcripts(PathBuf::from(dir))))

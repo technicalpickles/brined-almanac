@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Push the run's branch and open its pull request from .git/dependency-pr.md:
+# the title on the first line, then the body.
+#
+# A check does this because of what mill does after a skill step that closes
+# on a url: it asks the forge for the pull request, and if there is none it
+# opens one itself with the node's title and body. The node can list a secret
+# alert. After a check it only asks.
+#
+# It refuses text that seems to mention a secret alert, before anything is
+# pushed. That is a list of words, not a proof.
+#
+# The session can write the checkout's git config, and this step holds a
+# token. So the commits are read with rev-list, which runs no program from
+# that config, and git may not fetch a missing object, which can run one.
+# Replacement refs are ignored, since a push sends the real commits.
+set -euo pipefail
+export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
+
+cd "$(git rev-parse --show-toplevel)"
+file=.git/dependency-pr.md
+
+refuse() {
+  echo "Nothing was pushed. $1" >&2
+  exit 1
+}
+
+# secret_lines prints the number of each line on stdin that has one of the words or phrases. Only whole
+# words count, so client-secrets-manager is fine. So is a dotted path or a scoped name that ends in one.
+secret_lines() {
+  perl -ne '
+    BEGIN {
+      $word = qr/secrets?|(secret|credential)[-_](alerts?|scanning|types?|related|leaks?|exposure)|leaked|revok\w+|credentials?|github_pat\w*/i;
+      $token = qr/secret[-_]scanning|gh[a-z]_\w{20}|AKIA[0-9A-Z]{16}|-----BEGIN/i;
+      my $key = qr/(?<![\w-])(api[ -])?(key|token|password)s?/;
+      $phrase = join "|", "personal access token", "exposed (?!(the|an?|its|their|your) )([\\w-]+ ){0,3}$key\\b",
+        "$key\\b.(leak|rotat)", "\\b(be|needs?|must) rotat", "\\brotat(e|ing) (it|them|this|that|the $key)\\b",
+        "$key .{0,40}\\b(repo|repository|git|commit) history\\b";
+    }
+    s/\\(?=[[:punct:]])//g;
+    my $hit = /$token/;
+    my @words = grep { length } split /[^\w@.\/-]+|(?<=\w)--+/;
+    for (@words) {
+      s/^_+|[_.]+$//g;
+      $hit ||= grep { /^($word)$/ } /[@.]/ ? $_ : split m{/};
+    }
+    # A phrase can run over the end of a line.
+    my $text = "@words";
+    $hit ||= "$last $text" =~ /$phrase/i;
+    $last = $hit ? "" : $text;
+    print "$.\n" if $hit'
+}
+
+# quote prints stdin as a JSON string.
+quote() {
+  perl -0777 -pe 's/([\\"])/\\$1/g; s/\r//g; s/\n/\\n/g; s/\t/\\t/g; s/[\x00-\x1f]//g; $_ = "\"$_\""'
+}
+
+grep -q '[^[:space:]]' "$file" 2>/dev/null || refuse "$file is missing or is empty."
+IFS= read -r title <"$file" || true
+[[ $title =~ ^[[:alnum:]] && ${#title} -le 100 ]] ||
+  refuse "the first line of $file has to be the title: plain text, 100 characters at most."
+for heading in 'What moved' Left Audit 'Not tested'; do
+  grep -qi "^##* *$heading" "$file" || refuse "$file has no '## $heading' section."
+done
+lines=$(secret_lines <"$file")
+[[ -z $lines ]] || refuse "$file seems to mention a secret alert, at line ${lines//$'\n'/, }.
+A pull request can be public. Take it out, and write around these words: secret, leaked, credential, revoke, and a key or token
+that leaked or has to be rotated."
+
+base=$(git merge-base HEAD origin/HEAD 2>/dev/null) || refuse "there is no base commit to list the new commits from."
+messages=$(git rev-list --format=%B --encoding=UTF-8 "$base..HEAD") || refuse "git can't list the commit messages."
+[[ -z $(secret_lines <<<"$messages") ]] ||
+  refuse "a commit message seems to mention a secret alert. It can't be changed here, so a person has to look."
+
+# The audit names no commit when it checked nothing.
+audited=$(sed -n 's/^Compared base .* with .\([0-9a-f]\{40,\}\).*/\1/p' .git/dependency-audit.md 2>/dev/null) || true
+[[ -z $audited || $audited == "$(git rev-parse HEAD)" ]] || refuse "the commit here is not the one that was audited, $audited."
+
+# verb NAME posts stdin to one of the workspace's verbs. The forge or the network can be away for a moment.
+verb() {
+  local request out pause
+  request=$(cat)
+  for pause in 5 20 0; do
+    if out=$(curl -q -sS --fail-with-body --max-time 300 --unix-socket "$WORKSPACE_SOCKET" \
+      -H "Authorization: Bearer $STEP_TOKEN" -H 'Content-Type: application/json' \
+      --data @- "http://mill/v1/$1" <<<"$request" 2>&1); then
+      return 0
+    fi
+    sleep "$pause"
+  done
+  printf '%s failed three times. The text passed, so leave %s as it is.\n%s\n' "$1" "$file" "$out" >&2
+  return 1
+}
+
+verb git.push <<<'{}'
+body=$(tail -n +2 "$file" | sed '/./,$!d')
+verb forge.pr <<<"{\"title\": $(printf %s "$title" | quote), \"description\": $(printf %s "$body" | quote), \"target\": \"\"}"

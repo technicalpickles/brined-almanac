@@ -33,6 +33,14 @@ local forbidden_tree = new Step {
   }
 }
 
+// A gate in a mill workflow never carries an auto policy: a person decides every one.
+local mill_gates = new Step {
+  check = new CommandSpec {
+    command = "scripts/check-mill-gates"
+    effect = "read"
+  }
+}
+
 local cargo_fmt = new Step {
   check = new CommandSpec {
     command = "cargo fmt --check"
@@ -49,7 +57,7 @@ local cargo_clippy = new Step {
 
 local shellcheck = new Step {
   check = new CommandSpec {
-    command = "shellcheck puller/pull.sh puller/pull.test.sh puller/fetch-report.sh puller/fetch-report.test.sh scripts/check-forbidden scripts/image-smoke scripts/deploy scripts/compose-config-check checks/collect checks/puller-age checks/stack-health checks/farmhand-age checks/almanac-awaiting checks/puller-age.test.sh checks/farmhand-age.test.sh checks/almanac-awaiting.test.sh checks/stack-health.test.sh checks/collect.test.sh scripts/install-host-state scripts/install-host-state.test.sh scripts/host-state-dry-run scripts/fence-line scripts/fence-line.test.sh scripts/fence-test scripts/fence-test.test.sh scripts/check-forbidden.test.sh scripts/check-hostilevet scripts/farmhand-harvest.test.sh scripts/runner-vm-bootstrap scripts/farmhand-run scripts/farmhand-run.test.sh scripts/install-farmhand scripts/install-farmhand.test.sh scripts/almanac-gh scripts/almanac-gh.test.sh scripts/almanac-close.test.sh scripts/github-app-token scripts/github-app-token.test.sh scripts/deploy.test.sh scripts/deploy-compose.test.sh scripts/restore scripts/restore.test.sh scripts/restore-drill"
+    command = "shellcheck puller/pull.sh puller/pull.test.sh puller/fetch-report.sh puller/fetch-report.test.sh scripts/check-forbidden scripts/image-smoke scripts/deploy scripts/compose-config-check checks/collect checks/puller-age checks/stack-health checks/farmhand-age checks/almanac-awaiting checks/puller-age.test.sh checks/farmhand-age.test.sh checks/almanac-awaiting.test.sh checks/stack-health.test.sh checks/collect.test.sh scripts/install-host-state scripts/install-host-state.test.sh scripts/host-state-dry-run scripts/fence-line scripts/fence-line.test.sh scripts/fence-test scripts/fence-test.test.sh scripts/check-forbidden.test.sh scripts/check-hostilevet scripts/farmhand-harvest.test.sh scripts/runner-vm-bootstrap scripts/farmhand-run scripts/farmhand-run.test.sh scripts/install-farmhand scripts/install-farmhand.test.sh scripts/almanac-gh scripts/almanac-gh.test.sh scripts/almanac-close.test.sh scripts/github-app-token scripts/github-app-token.test.sh scripts/deploy.test.sh scripts/deploy-compose.test.sh scripts/restore scripts/restore.test.sh scripts/restore-drill scripts/check-mill-gates scripts/check-mill-gates.test.sh mill/workflows/dependency-alerts/scripts/clean-tree mill/workflows/dependency-alerts/scripts/audit-lockfiles mill/workflows/dependency-alerts/scripts/audit-lockfiles.test.sh mill/workflows/dependency-alerts/scripts/open-pr mill/workflows/dependency-alerts/scripts/open-pr.test.sh"
     effect = "read"
   }
 }
@@ -92,6 +100,7 @@ hooks {
       ["gofmt"] = go_fmt
       ["gitleaks"] = gitleaks_staged
       ["forbidden"] = forbidden_files
+      ["millgates"] = mill_gates
       ["shellcheck"] = shellcheck
     }
   }
@@ -104,6 +113,7 @@ hooks {
       ["gotest"] = go_test
       ["gitleaks"] = gitleaks_history
       ["forbidden"] = forbidden_tree
+      ["millgates"] = mill_gates
       ["shellcheck"] = shellcheck
       ["compose"] = compose_config
     }
@@ -115,6 +125,7 @@ hooks {
       ["gotest"] = go_test
       ["gitleaks"] = gitleaks_history
       ["forbidden"] = forbidden_tree
+      ["millgates"] = mill_gates
     }
   }
 }
