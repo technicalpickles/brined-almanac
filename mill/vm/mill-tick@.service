@@ -20,6 +20,9 @@ EnvironmentFile=/etc/mill-tick/skift.env
 Environment=CREDENTIALS_DIRECTORY=/run/mill-token/%i
 Environment=MILL_SIDECAR=/usr/local/lib/mill-sidecar/dist/main.js
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# A home root owns, so neither the tick nor the commands it runs before mill, python3, budget-check
+# and skift, load anything from mill's: user mill can write there. The tick gives mill its own.
+Environment=HOME=/
 Environment=ALMANAC_BUDGET_TRANSCRIPTS=/var/lib/mill-budget
 ExecStart=/opt/brined-almanac/scripts/mill-tick --run --repo %i
 # A oneshot gets 90 seconds to start by default, and a run lasts up to six hours: the tick's own

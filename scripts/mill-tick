@@ -27,8 +27,12 @@ whatever it can read. That includes the token file.
 
   SKIFT_ADDRESS              skift's http(s) address, required. Every skift read, the tick's and
                              mill's, goes there, and to no socket or configuration file.
+  HOME                       under mill-tick@<repo>.service, a directory root owns, so neither the
+                             tick nor a command it runs loads anything the account can change. mill
+                             gets the account's own home.
   CREDENTIALS_DIRECTORY      --run only: the directory holding forge-token, the repository's token
-  ALMANAC_MILL_LOG_DIR       log directory (default ~/.local/state/brined-almanac/mill)
+  ALMANAC_MILL_LOG_DIR       log directory (default ~/.local/state/brined-almanac/mill, in the
+                             account's home)
   ALMANAC_BUDGET_TRANSCRIPTS transcripts directory, as for farmhand-run (default ~/.claude/projects)
 
 Exit status: 0 for a clean tick, including a skip, a refusal, nothing to do, and a run that waits at
@@ -42,6 +46,7 @@ import ctypes
 import fcntl
 import json
 import os
+import pwd
 import re
 import secrets
 import shutil
@@ -55,6 +60,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Not $HOME, which is root's under the unit.
+ACCOUNT_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
 # mill's GitHub App is installed on this account only.
 OWNER = "technicalpickles"
 WORKFLOW = "dependency-alerts"
@@ -216,22 +223,16 @@ def check_budget(now, transcripts):
 # --- skift ----------------------------------------------------------------------------------------
 
 
-def reach_skift(log_dir):
+def reach_skift():
     """Point every skift read of this tick at $SKIFT_ADDRESS, and return the address, which mill gets
-    too. An empty configuration file, and no socket or project, so neither a file in the account's
-    home nor the environment sends a read elsewhere or narrows a list to one project."""
+    too. The checkout's empty configuration file, and no socket or project, so neither a file in the
+    account's home nor the environment sends a read elsewhere or narrows a list to one project."""
     address = os.environ.get("SKIFT_ADDRESS", "")
     if not SKIFT_ADDRESS.fullmatch(address):
         raise Stop("SKIFT_ADDRESS must be skift's address, http(s)://host[:port] and nothing else")
-    config = log_dir / "skift.json"
-    try:
-        (log_dir / "skift.json.new").write_text("{}")
-        os.replace(log_dir / "skift.json.new", config)
-    except OSError as e:
-        raise Stop(f"could not write {config}: {e}") from None
     os.environ.pop("SKIFT_SOCKET", None)
     os.environ.pop("SKIFT_PROJECT", None)
-    os.environ["SKIFT_CONFIG"] = str(config)
+    os.environ["SKIFT_CONFIG"] = str(ROOT / "mill" / "skift.json")
     return address
 
 
@@ -356,7 +357,7 @@ class Journal:
     def write(self, event, **record):
         line = json.dumps({"at": now_iso(), "tick": self.tick, "event": event, "mode": self.mode, **record}) + "\n"
         try:
-            with open(self.path, "a") as f:
+            with open(self.path, "a", opener=regular_file) as f:
                 f.write(line)
         except OSError as e:
             raise Stop(f"could not write {self.path}: {e}") from None
@@ -365,7 +366,9 @@ class Journal:
         """Node -> how many of its runs did not end well."""
         started, good, number = [], set(), 0
         try:
-            for number, line in enumerate(self.path.read_text().splitlines(), 1):
+            with open(self.path, opener=regular_file) as f:
+                text = f.read()
+            for number, line in enumerate(text.splitlines(), 1):
                 r = json.loads(line)
                 if r["event"] == "start":
                     started.append((r["tick"], r["node"]))
@@ -378,6 +381,16 @@ class Journal:
                        "(docs/mill-tick.md)") from None
         bad = [node for tick, node in started if tick not in good]
         return {node: bad.count(node) for node in bad}
+
+
+def regular_file(path, flags):
+    """An opener for the files in the log directory, which the account can change: anything but a
+    regular file is refused without waiting on it, as a FIFO would hold the tick."""
+    fd = os.open(path, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o666)
+    if stat.S_ISREG(os.fstat(fd).st_mode):
+        return fd
+    os.close(fd)
+    raise OSError(f"{path} is not a regular file")
 
 
 def private_dir(path):
@@ -536,7 +549,7 @@ def prepare(pick, address):
     seen = show_node(pick["node"])
     if seen.get("id") != pick["id"] or seen.get("ready") is not True:
         raise Stop(f"{pick['node']} is no longer the ready node this tick judged")
-    env = {k: os.environ[k] for k in MILL_ENV if k in os.environ}
+    env = {**{k: os.environ[k] for k in MILL_ENV if k in os.environ}, "HOME": str(ACCOUNT_HOME)}
     rc, _, err = tool("mill run --dry-run", [*command, "--dry-run"], 60, env)
     if rc != 0:
         raise Stop(f"mill would not run it: {err.strip()[-300:]}")
@@ -619,7 +632,7 @@ def take_lock(log_dir):
     """The lock, or None when another tick holds it. Nothing a tick starts inherits it, so holding it
     means no other tick is alive."""
     try:
-        lock = open(log_dir / "lock", "w")
+        lock = open(log_dir / "lock", "w", opener=regular_file)
     except OSError as e:
         raise Stop(f"could not open the lock: {e}") from None
     try:
@@ -632,7 +645,7 @@ def take_lock(log_dir):
 
 def decide(args, journal, record):
     """The node to take, or None. `record` becomes the tick's log line."""
-    transcripts = os.environ.get("ALMANAC_BUDGET_TRANSCRIPTS") or str(Path.home() / ".claude/projects")
+    transcripts = os.environ.get("ALMANAC_BUDGET_TRANSCRIPTS") or str(ACCOUNT_HOME / ".claude/projects")
     budget = record["budget"] = check_budget(args.now, transcripts)
     print(f"budget: {budget['decision']}: {budget['reason']}")
     if budget["decision"] != "run":
@@ -663,13 +676,13 @@ def decide(args, journal, record):
 
 
 def tick(args):
-    log_dir = Path(os.environ.get("ALMANAC_MILL_LOG_DIR") or Path.home() / ".local/state/brined-almanac/mill")
+    log_dir = Path(os.environ.get("ALMANAC_MILL_LOG_DIR") or ACCOUNT_HOME / ".local/state/brined-almanac/mill")
     private_dir(log_dir)
     journal = Journal(log_dir, "run" if args.run else "dry-run")
     print(f"mill-tick: {journal.mode}" + ("" if args.run else " (nothing started; pass --run to act)"))
     record, lock, pick, address = {"decision": "error", "reason": "unexpected error"}, None, None, None
     try:
-        address = reach_skift(log_dir)
+        address = reach_skift()
         if args.run:
             lock = take_lock(log_dir)
         if args.run and not lock:

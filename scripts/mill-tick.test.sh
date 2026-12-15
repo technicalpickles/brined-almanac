@@ -167,6 +167,8 @@ else:
     sys.exit(9)
 STUB
 chmod +x "$R/scripts"/* "$TMP/bin"/*
+# python3 itself, not a version manager's shim for it: a shim adds to PATH on the way.
+ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$TMP/bin/python3"
 export PATH="$TMP/bin:$PATH"
 tick="$R/scripts/mill-tick"
 
@@ -250,6 +252,7 @@ name = "technicalpickles/gamma"
 tiers = ["active"]
 TOML
   mkdir -p "$R/mill/workflows/dependency-alerts/scripts"
+  cp "$repo_root/mill/skift.json" "$R/mill/"
   printf '#!/bin/sh\n' >"$R/mill/workflows/dependency-alerts/scripts/clean-tree"
   chmod +x "$R/mill/workflows/dependency-alerts/scripts/clean-tree"
   cat >"$R/mill/workflows/dependency-alerts/workflow.yaml" <<'YAML'
@@ -730,7 +733,7 @@ unfit "unreadable-token" "no token in $TMP/creds: Permission denied"
 chmod 600 "$TMP/creds/forge-token"
 reset
 alpha
-rm -r "$R/mill"
+rm -r "$R/mill/workflows"
 unfit "no-workflow-directory" "$flow has no workflow.yaml"
 try
 has "dry-run-says-a-run-would-stop" "$TMP/out" "a run would stop here: $flow has no workflow.yaml"
@@ -789,6 +792,12 @@ check "mill-environment-is-an-allowlist" "CREDENTIALS_DIRECTORY MILL_CONFIG MILL
   "$(cut -d= -f1 "$TMP/worker-env" | grep -vxE 'HOME|LANG|LC_ALL|LC_CTYPE|LOGNAME|PATH|SHELL|TERM|TMPDIR|TZ|USER|XDG_RUNTIME_DIR|XDG_CONFIG_HOME|XDG_STATE_HOME|DBUS_SESSION_BUS_ADDRESS|MILL_SOCKET|PWD|SHLVL|_|__CF.*' | sort | paste -sd' ' -)"
 lacks "ambient-credentials-stay-out" "$TMP/worker-env" "secret"
 has "mill-keeps-path" "$TMP/worker-env" "PATH=$PATH"
+# Under its unit the tick's HOME is root's, so nothing in the account's home runs in it. mill gets
+# the account's own.
+reset
+alpha
+HOME=/ try --run --repo alpha
+has "mill-gets-the-accounts-home" "$TMP/worker-env" "HOME=$(python3 -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')"
 
 # mill exits 0 when it finishes, when it waits at the workflow's gate, and when it parks a run whose
 # step ran out of retries. The node says whether it finished, and mill's ledger which gate it is.
@@ -1242,6 +1251,20 @@ alpha
 mkdir -p "$ALMANAC_MILL_LOG_DIR/ticks.jsonl"
 chmod 700 "$ALMANAC_MILL_LOG_DIR"
 stopped "unwritable-log" "could not write"
+# The account can put anything in its log directory. A FIFO where the tick opens a file would hold it
+# until systemd's limit, so the tick refuses one without waiting on it.
+for f in ticks.jsonl lock skift.json.new; do
+  reset
+  alpha
+  mkdir -m 700 "$ALMANAC_MILL_LOG_DIR"
+  mkfifo "$ALMANAC_MILL_LOG_DIR/$f"
+  rc=0
+  perl -e 'alarm 30; exec @ARGV' "$tick" --run --repo alpha >"$TMP/out" 2>"$TMP/err" || rc=$?
+  case $f in
+    skift.json.new) check "fifo-$f-is-not-read" "0" "$rc" ;;
+    *) check "fifo-$f-is-refused" "1 yes" "$rc $(grep -qF "$ALMANAC_MILL_LOG_DIR/$f" "$TMP/err" && echo yes)" ;;
+  esac
+done
 
 # --- real mill ------------------------------------------------------------------------------------
 skip_reason=""

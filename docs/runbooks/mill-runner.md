@@ -20,7 +20,7 @@ Why mill gets a VM and a GitHub App apart from farmhand's is [ADR 0004](../adrs/
 
 `scripts/mill-vm-bootstrap` builds all of it from the Mac, and is safe to run again. It copies the files root runs from your checkout, so run it again after changing one. Four flags check the result:
 
-- `--verify` tries, as `mill`, what a tricked model would try first. Root starts each try with its own tools and a clean environment, so nothing in `mill`'s home changes the answer. From the Mac, it opens a port as `mill` and checks that the Mac doesn't serve it. It also checks that nothing starts a tick by itself: the tick's unit isn't enabled, and no timer or other unit names it.
+- `--verify` tries, as `mill`, what a tricked model would try first. Root starts each try with its own tools and a clean environment, so nothing in `mill`'s home changes the answer. From the Mac, it opens a port as `mill` and checks that the Mac doesn't serve it. It also checks that nothing starts a tick by itself: the tick's unit isn't enabled, and no other unit, timer, cron or at job names it. A script that one of those runs, and that starts a tick, gets past it.
 - `--drill` runs the real token unit on a fake key and a stub GitHub, through renewal, a stop, a crash and a failed renewal.
 - `--check-app` signs in to GitHub as the App and says where it's installed. It mints nothing.
 - `--try-app <repo>` mints a real token, prints the repositories it reaches, and checks that it's gone afterwards.
@@ -151,7 +151,7 @@ orb -m mill-runner -u root systemctl start --no-block mill-tick@sb
 
 What the tick decides and why is [docs/mill-tick.md](../mill-tick.md). Its log is `/home/mill/.local/state/brined-almanac/mill/ticks.jsonl`, and its output is in `orb -m mill-runner -u root journalctl -u mill-tick@sb`.
 
-`systemctl stop mill-tick@sb` stops a run: the tick stops mill within two minutes, then the token unit stops and revokes the token. Stopping the token unit does the same, in the other order.
+`systemctl stop mill-tick@sb` stops a run: the tick stops mill within two minutes, then the token unit stops and revokes the token. Stopping the token unit does the same, in the same order. Only a token unit that dies, or can't renew, goes first: the token is gone, then systemd stops the tick.
 
 ## Before mill can run
 
@@ -189,7 +189,7 @@ There's no sandbox inside the VM, by choice. Everything `mill` can do, a tricked
 
 - The Claude login. The model can read it and use it from anywhere until you log it out at claude.ai.
 - The signing key. A signature from it says "made by user `mill` in this VM", not "made by mill".
-- Files that outlive a run. Shell startup files, Claude's settings, caches and mill's own state can be set to change the next run. If in doubt, rebuild: `orb delete mill-runner`, run the bootstrap, and redo steps 2 and 4.
+- Files that outlive a run. Shell startup files, Claude's settings, caches and mill's own state can be set to change the next run of mill. They can't change the tick's decision: the unit gives the tick `HOME=/`, so neither it nor `budget-check` or `skift` loads anything from `mill`'s home, and a tick that refuses hands nothing to code `mill` planted. The tick's log is `mill`'s, though, so the model can reset the count of a node's bad runs, or hold the lock so that no tick runs. If in doubt, rebuild: `orb delete mill-runner`, run the bootstrap, and redo steps 2 and 4.
 
 **Over the network:**
 

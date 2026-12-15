@@ -295,13 +295,14 @@ if [ "$(systemctl is-enabled "$manager" 2>/dev/null) $(systemctl is-active "$man
 else line "no user manager for mill" "FAIL $manager is $(systemctl is-enabled "$manager" 2>/dev/null) and $(systemctl is-active "$manager" 2>/dev/null)"; fi
 left=$(ps -u mill -o pid=,cgroup= 2>/dev/null | awk '$2 ~ /user\.slice/ { print $1 }' | tr '\n' ' ')
 if [ -z "$left" ]; then line "no mill process in a user session" ok; else line "no mill process in a user session" "FAIL pids $left"; fi
-# A tick starts only when root starts one: no unit enabled, no timer, no other unit that names it.
-named=$(grep -rlsF 'mill-tick@' /etc/systemd /run/systemd/system /usr/lib/systemd 2>/dev/null \
-  | grep -vxF /etc/systemd/system/mill-tick@.service | tr '\n' ' ')
-started=$(systemctl list-units --all --no-legend --plain 'mill-tick@*' | awk '{ print $1 }' | tr '\n' ' ')
+# A tick starts only when root starts one: the unit isn't enabled, and no other unit, timer, cron or
+# at job names it. One that root started, running or failed, isn't one of these.
+named=$(grep -rlsF 'mill-tick@' /etc/systemd /usr/lib/systemd /run/systemd/system /run/systemd/transient \
+  /run/systemd/generator /run/systemd/generator.early /run/systemd/generator.late /etc/crontab /etc/cron.* \
+  /var/spool/cron 2>/dev/null | grep -vxF /etc/systemd/system/mill-tick@.service | tr '\n' ' ')
 if [ "$(systemctl is-enabled mill-tick@sb.service 2>&1)" != static ]; then
   line "no tick starts by itself" "FAIL mill-tick@sb.service is $(systemctl is-enabled mill-tick@sb.service 2>&1)"
-elif [ -n "$named$started" ]; then line "no tick starts by itself" "FAIL $named$started"
+elif [ -n "$named" ]; then line "no tick starts by itself" "FAIL $named"
 else line "no tick starts by itself" ok; fi
 address=/etc/mill-tick/skift.env
 if [ ! -e "$address" ]; then line "skift address" "pending: Josh"

@@ -2,7 +2,7 @@
 
 `scripts/mill-tick` decides whether [mill](https://github.com/steading-ai/mill) may take one security finding off the backlog, and with `--run --repo <name>` it hands that one node to stock `mill run`. It's off: no repository in `tiers.toml` declares `fair_game`, and nothing runs it on a schedule. No real run has happened yet.
 
-Without `--run` it prints its decision and reads skift, nothing more. The refusal reasons are in the script (`refusal` and `busy`).
+Without `--run` it prints its decision and reads skift, nothing more. It reads skift at `$SKIFT_ADDRESS` only, so a dry run on the Mac needs that too: `SKIFT_ADDRESS=http://<skift>:<port> scripts/mill-tick`. The refusal reasons are in the script (`refusal` and `busy`).
 
 In the mill-runner VM, root starts it as `mill-tick@<repo>.service`, and only by hand ([the runbook](runbooks/mill-runner.md#the-tick)). The unit runs it as user `mill` with `--run --repo <repo>`, and with the token that `mill-token@<repo>.service` keeps for that repository. The tick mints nothing. With `--repo` it refuses a finding for any other repository, because the token reaches that one only.
 
@@ -19,7 +19,7 @@ There is no sandbox, by choice ([ADR 0004](adrs/0004-run-stock-mill-behind-a-tic
 1. The checkout the tick runs from has the `dependency-alerts` workflow, at `mill/workflows/dependency-alerts`. Without it, `--run` stops before mill starts.
 2. That version of the workflow is pushed to mill's store, and the store (`mill serve`) is running. mill takes the steps from the store and the steps' scripts from the checkout, so push again when the directory changes. The tick can't tell when the two differ.
 3. `mill` is on `PATH`, `MILL_SIDECAR` is the absolute path of its built sidecar, and Claude is logged in for the account.
-4. `$SKIFT_ADDRESS` is skift's address, `http(s)://host[:port]` and nothing else, and the account can reach it. Every skift read goes there, the tick's and mill's (`--skift-address`). The tick ignores `$SKIFT_SOCKET` and `$SKIFT_PROJECT`, and gives the `skift` command an empty configuration file, so nothing in the account's home sends a read elsewhere. mill needs a version with `--skift-address`, which came after 0.2.0 ([steading-ai/mill#106](https://github.com/steading-ai/mill/pull/106)).
+4. `$SKIFT_ADDRESS` is skift's address, `http(s)://host[:port]` and nothing else, and the account can reach it. Every skift read goes there, the tick's and mill's (`--skift-address`). The tick ignores `$SKIFT_SOCKET` and `$SKIFT_PROJECT`, and gives the `skift` command the checkout's empty configuration file, `mill/skift.json`, so nothing in the account's home sends a read elsewhere. mill needs a version with `--skift-address`, which came after 0.2.0 ([steading-ai/mill#106](https://github.com/steading-ai/mill/pull/106)).
 5. The repository's skift project has the repository's name, and its `vcs_url` is the plain address of the repository on GitHub, like `https://github.com/technicalpickles/name`. mill opens the pull request there. The tick refuses a `vcs_url` with a trailing slash or in another case.
 6. A token is in `$CREDENTIALS_DIRECTORY/forge-token`, for the repository named by `--repo`, and it can push and open a pull request. `mill-token@<repo>.service` in the mill-runner VM keeps one there, from mill's own GitHub App, with contents and pull requests write ([the runbook](runbooks/mill-runner.md#the-token)). With no token, or an empty one, `--run` stops before mill starts. If the token goes away during a run, the tick stops mill.
 7. The transcripts directory (`ALMANAC_BUDGET_TRANSCRIPTS`) holds transcripts. With none, the tick refuses to guess that nobody is working.
@@ -59,7 +59,7 @@ What it can't do:
 
 ## The log
 
-`~/.local/state/brined-almanac/mill/ticks.jsonl` (or under `$ALMANAC_MILL_LOG_DIR`). The same directory holds the lock and the tick's empty skift configuration. Every tick that gets as far as opening it writes one `tick` line with its `decision`: `skip`, `none`, `take`, `locked`, `interrupted` or `error`, and why. A usage error, or a log directory other accounts can use, only goes to stderr.
+`~/.local/state/brined-almanac/mill/ticks.jsonl` (or under `$ALMANAC_MILL_LOG_DIR`). The same directory holds the lock. The account can change both, so the tick refuses either one when it isn't a regular file, a FIFO included, rather than wait on it. Every tick that gets as far as opening it writes one `tick` line with its `decision`: `skip`, `none`, `take`, `locked`, `interrupted` or `error`, and why. A usage error, or a log directory other accounts can use, only goes to stderr.
 
 A tick that takes a node to run also writes:
 
