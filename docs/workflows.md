@@ -76,11 +76,13 @@ A worker is whatever claims nodes from the backlog and does the work. It is a sl
 
 In these docs a worker never means almanac's `Worker` agent profile, which is a capability level for an agent almanac runs inside a workflow.
 
+[mill-tick](mill-tick.md) is what would hand a security finding to mill. It's off, and that page says what a first run needs and what it doesn't protect against. [ADR 0004](adrs/0004-run-stock-mill-behind-a-tick.md) says why it's built that way.
+
 ### The worker contract
 
 Almanac relies on every worker doing these things, whatever runs it.
 
-- **Claims only what it may.** Ready nodes in fair-game projects, never one labelled `mine`. A repository is fair game or it isn't, declared next to its tier. brineworks and pickleclaw are fair game today. Others join once workers have earned it there.
+- **Claims only what it may.** Ready nodes in fair-game projects, never one labelled `mine`. A repository is fair game for a worker or it isn't. brineworks and pickleclaw are fair game for farmhand today, and its scripts name them. For mill it is declared next to the tier ([tiers.md](tiers.md#what-a-worker-may-take)), and no repository declares it yet. Others join once workers have earned it there.
 - **Holds a claim while it works.** On skift that is a lease, renewed while the work runs, so two workers never hold the same node. At most one worker per repository, so two never edit the same files.
 - **Asks the budget rule before each claim.** `scripts/budget-check` reads `budget.toml` and the transcript ages and says whether a run may start ([vision.md](vision.md) "The budget rule"). A worker that can't call it doesn't run unattended.
 - **Gets clean values by default.** A node almanac files for a worker should carry numbers, choices from a fixed list, and identifiers almanac parsed against a strict format, such as a package name, a version or an advisory ID. A value that fails its check is left out, and the node says so. Clean means well-formed, not true or harmless: a package name can still be a sentence with hyphens in it. Almanac quotes raw text only when the text is the evidence, and then the next clause applies.

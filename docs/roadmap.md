@@ -113,7 +113,7 @@ Still to build, in the worker contract and the workers:
 mill replaces farmhand's runner. farmhand is a skill that investigates a report and a homemade runner around it. The skill stays and becomes a mill workflow, and the timers, the claim state and `scripts/farmhand-harvest` go away. In order:
 
 1. farmhand claims from skift, which gets its queue to where mill can take it. After that its runner gets fixes and no new features, so opening pull requests is mill's job.
-2. mill proves itself on `sb` dependency alerts, with a person at the merge gate. It needs the budget rule, which it lacks: it backs off when the provider refuses a request and plans per-run and per-day cost caps, but nothing holds it off while I'm in a burst. It also needs a host I control.
+2. mill proves itself on `sb` dependency alerts, with a person at the merge gate. `scripts/mill-tick` asks the budget rule for it, before each claim and not during a run. It also needs a host of its own and a GitHub App of its own ([ADR 0004](adrs/0004-run-stock-mill-behind-a-tick.md)).
 3. The farmhand skill becomes a mill workflow: the skill as a skill step, its "cannot tell" and "needs a decision" endings as gates, its case record as the run's result. A case can end with no commit, so the workflow needs an ending without a pull request. It also needs the transcripts, which are most of farmhand's evidence. Both workers then run the same past cases.
 4. farmhand's timers stop once mill's verdicts on those cases are as good.
 

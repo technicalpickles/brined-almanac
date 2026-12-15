@@ -5,6 +5,7 @@ package tiers
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -36,6 +37,22 @@ func (t *Tier) UnmarshalText(text []byte) error {
 	return nil
 }
 
+// Worker is a worker that can be declared fair game for a repository. Nothing reads the
+// declaration here: scripts/mill-tick does. It is parsed so a typo fails at startup.
+type Worker string
+
+// Mill is Steading's runner for skift nodes.
+const Mill Worker = "mill"
+
+// UnmarshalText reads a worker name and refuses any other.
+func (w *Worker) UnmarshalText(text []byte) error {
+	if Worker(text) != Mill {
+		return fmt.Errorf("unknown worker %q", text)
+	}
+	*w = Mill
+	return nil
+}
+
 // WatchedBySecurityAlerts are the tiers the security alerts workflow scans.
 var WatchedBySecurityAlerts = []Tier{Deployed, Active, Maintained}
 
@@ -44,6 +61,9 @@ type declaration struct {
 	Tiers  []Tier  `toml:"tiers"`
 	Signal *string `toml:"signal"`
 	Note   *string `toml:"note"`
+
+	FairGame       []Worker `toml:"fair_game"`
+	UntrustedInput []Worker `toml:"untrusted_input"`
 }
 
 type file struct {
@@ -122,6 +142,11 @@ func (t *Tiers) read(source, text string) error {
 		}
 		if len(d.Tiers) == 0 {
 			return fmt.Errorf("%s: %s declares no tiers", source, d.Name)
+		}
+		for _, w := range d.UntrustedInput {
+			if !slices.Contains(d.FairGame, w) {
+				return fmt.Errorf("%s: %s allows untrusted input for %s but does not declare it fair game", source, d.Name, w)
+			}
 		}
 		if _, dup := t.byRepo[d.Name]; dup {
 			return fmt.Errorf("%s: %s is declared twice, or in both the public and local files", source, d.Name)

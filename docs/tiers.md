@@ -8,6 +8,17 @@ Only repositories that are public, or that a public repository already names, ap
 
 Ten more private repositories are declared in the gitignored `local/tiers.toml`, whose durable copy is a document in the `brined-almanac` 1Password vault, next to the prod secrets.
 
+## What a worker may take
+
+Two optional keys on an entry say which workers may claim that repository's nodes. Neither follows from a tier.
+
+- `fair_game = ["mill"]` lets mill claim them.
+- `untrusted_input = ["mill"]` also lets it take nodes that quote text an attacker could have written. It needs `fair_game`. mill doesn't keep the untrusted-input clause of [the worker contract](workflows.md#the-worker-contract), so declaring this accepts that gap for the repository. [mill-tick.md](mill-tick.md#what-it-doesnt-protect-against) says what the gap is.
+
+Every security finding counts as untrusted input, so mill needs both keys before it takes one. No repository declares either today.
+
+Only [`scripts/mill-tick`](../scripts/mill-tick) acts on them. Almanac's own loaders just check that they're valid. farmhand doesn't use these keys: its two repositories, brineworks and pickleclaw, are written into its own scripts.
+
 ## Snapshot, 2026-11-08
 
 Human commits since 2026-10-01: dotfiles 203, picklehome 171, brineworks 103, pickleclaw 91, pickled-claude-plugins 82, brined-almanac 52, feeder-journal 50, openclaw-workspace 36. Since 2026-09-01: nikke-roster-scanner 35 (none since 11-01), second-brain-agent 2.

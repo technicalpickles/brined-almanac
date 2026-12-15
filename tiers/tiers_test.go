@@ -82,6 +82,21 @@ func TestARepositoryThatIsNotAProjectNameIsAnError(t *testing.T) {
 	wantErr(t, repo("technicalpickles/Bad..Name", `["active"]`), nil, "technicalpickles/Bad..Name", "project")
 }
 
+func TestFairGameAndUntrustedInputParse(t *testing.T) {
+	public := repo("technicalpickles/a", `["active"]`) + "fair_game = [\"mill\"]\nuntrusted_input = [\"mill\"]\n"
+	if _, err := tiers.Parse(public, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnUnknownWorkerIsAnError(t *testing.T) {
+	wantErr(t, repo("technicalpickles/a", `["active"]`)+"fair_game = [\"Mill\"]\n", nil, "Mill")
+}
+
+func TestUntrustedInputWithoutFairGameIsAnError(t *testing.T) {
+	wantErr(t, repo("technicalpickles/a", `["active"]`)+"untrusted_input = [\"mill\"]\n", nil, "technicalpickles/a", "fair game")
+}
+
 func TestWatchedKeepsARepositoryThatIsDormantAndDeployed(t *testing.T) {
 	public := repo("technicalpickles/a", `["dormant", "deployed"]`) + "\n" + repo("technicalpickles/b", `["dormant"]`)
 	got, err := tiers.Parse(public, nil)
