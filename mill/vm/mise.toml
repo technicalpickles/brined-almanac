@@ -1,0 +1,5 @@
+# The tools user mill gets in the mill-runner VM. scripts/mill-vm-bootstrap copies this to
+# /etc/mise/config.toml and installs them as root, so nothing mill runs can replace them.
+[tools]
+node = "24.22.1"
+"github:steading-ai/mill" = "0.2.0"

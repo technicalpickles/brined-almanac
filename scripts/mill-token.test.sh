@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2016 # wait_for evals its argument
+set -euo pipefail
+
+# Runs scripts/mill-token with the real github-app-token and openssl, a throwaway key, stubs for op,
+# curl and systemd-notify, and a clock that each stubbed sleep moves. scripts/mill-vm-bootstrap
+# --drill runs the same script in its real unit, in the VM.
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+TMP=$(mktemp -d)
+pid=''
+trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true; rm -rf "$TMP"' EXIT
+
+mkdir -p "$TMP/bin"
+openssl genrsa -out "$TMP/key.pem" 2048 2>/dev/null
+echo stub-service-account-token >"$TMP/op-token"
+real_sleep=$(command -v sleep)
+
+cat >"$TMP/bin/op" <<STUB
+#!/usr/bin/env bash
+printf 'op %s\n' "\$*" >>"$TMP/argv"
+[ ! -e "$TMP/op-broken" ] && [ "\${OP_SERVICE_ACCOUNT_TOKEN:-}" = stub-service-account-token ] || exit 1
+case "\$*" in
+  "read op://mill-runner/github-app/client-id") echo Iv1.stub ;;
+  "read op://mill-runner/github-app/private-key.pem") cat "$TMP/key.pem" ;;
+  *) exit 1 ;;
+esac
+STUB
+cat >"$TMP/bin/curl" <<STUB
+#!/usr/bin/env bash
+printf 'curl %s\n' "\$*" >>"$TMP/argv"
+header=\$(cat)
+case "\$*" in
+  *"/users/technicalpickles/installation") printf '{"id":7}\n200' ;;
+  *"/app/installations/7/access_tokens")
+    while [ "\$1" != -d ]; do shift; done
+    printf '%s\n' "\$2" >>"$TMP/bodies"
+    printf '{"token":"ghs_stub%s"}\n201' "\$(wc -l <"$TMP/bodies" | tr -d ' ')" ;;
+  *"-X DELETE"*"/installation/token") echo "\${header##* }" >>"$TMP/revoked"; [ ! -e "$TMP/github-down" ] ;;
+  *) exit 1 ;;
+esac
+STUB
+cat >"$TMP/bin/systemd-notify" <<STUB
+#!/usr/bin/env bash
+echo "\$* \$(cat "$TMP/run/forge-token")" >>"$TMP/ready"
+STUB
+# One stubbed sleep is worth the seconds asked for, and waits for the test to allow it.
+cat >"$TMP/bin/sleep" <<STUB
+#!/usr/bin/env bash
+until [ "\$(cat "$TMP/now")" -lt "\$(cat "$TMP/until")" ]; do $real_sleep 0.02; done
+echo \$((\$(cat "$TMP/now") + \$1)) >"$TMP/now.new" && mv "$TMP/now.new" "$TMP/now"
+STUB
+printf '#!/usr/bin/env bash\ncat "%s"\n' "$TMP/now" >"$TMP/bin/date"
+chmod +x "$TMP/bin"/*
+export PATH="$TMP/bin:$PATH"
+
+fails=0
+check() {
+  if [ "$2" = "$3" ]; then echo "ok   $1"; else
+    echo "FAIL $1: want [$2] got [$3]"
+    fails=$((fails + 1))
+  fi
+}
+lines() { if [ -e "$1" ]; then wc -l <"$1" | tr -d ' '; else echo 0; fi; }
+wait_for() { for _ in $(seq 1 500); do if eval "$1"; then return 0; fi; "$real_sleep" 0.02; done; return 1; }
+
+# start [op-broken]: run the script for one repository, with the clock stopped at 0 minutes.
+start() {
+  rm -rf "$TMP"/{run,argv,bodies,revoked,ready,op-broken,github-down}
+  mkdir "$TMP/run"
+  [ $# -eq 0 ] || touch "$TMP/$1"
+  echo 1000000 | tee "$TMP/now" >"$TMP/until"
+  (umask 027 && OP_TOKEN_FILE="$TMP/op-token" RUNTIME_DIRECTORY="$TMP/run" exec "$here/mill-token" sb) \
+    >"$TMP/out" 2>&1 &
+  pid=$!
+}
+# minutes <n>: let the clock run to n minutes, and the script get through what happens by then.
+minutes() {
+  echo $((1000000 + $1 * 60)) >"$TMP/until.new" && mv "$TMP/until.new" "$TMP/until"
+  wait_for '[ "$(cat "$TMP/now")" -ge "$(cat "$TMP/until")" ] || ! kill -0 "$pid" 2>/dev/null'
+  "$real_sleep" 0.5
+}
+ended() { rc=0; wait "$pid" || rc=$?; pid=''; }
+token() { cat "$TMP/run/forge-token" 2>/dev/null || echo none; }
+
+start
+wait_for '[ -e "$TMP/ready" ]'
+check "start: says ready once the token is there" "--ready ghs_stub1" "$(cat "$TMP/ready")"
+check "start: the token is for one repository, with mill's permissions" \
+  '{"repositories":["sb"],"permissions":{"contents":"write","pull_requests":"write","checks":"read","statuses":"read","metadata":"read"}}' \
+  "$(cat "$TMP/bodies")"
+check "start: other accounts can't read the file" "-rw-r-----" "$(find "$TMP/run/forge-token" -exec ls -l {} + | cut -c1-10)"
+minutes 39
+check "39 minutes: the same token" ghs_stub1 "$(token)"
+minutes 41
+check "41 minutes: a fresh one" ghs_stub2 "$(token)"
+check "nothing but the token in its directory" forge-token "$(ls -A "$TMP/run")"
+kill -TERM "$pid"
+echo 9999999999 >"$TMP/until"
+ended
+check "stop: exits 0, file gone" "0 none" "$rc $(token)"
+check "stop: both tokens revoked" "ghs_stub2 ghs_stub1" "$(tr '\n' ' ' <"$TMP/revoked" | sed 's/ $//')"
+check "no secret in any argv or in the output" 0 \
+  "$(cat "$TMP/argv" "$TMP/out" | grep -cE 'ghs_|stub-service-account-token|PRIVATE KEY|Bearer' || true)"
+
+start
+wait_for '[ -e "$TMP/ready" ]'
+touch "$TMP/op-broken"
+minutes 45
+check "renewal fails: keeps the old token and tries again" "ghs_stub1 yes" \
+  "$(token) $(kill -0 "$pid" 2>/dev/null && echo yes || echo no)"
+rm "$TMP/op-broken"
+minutes 47
+check "renewal works again: a fresh one" ghs_stub2 "$(token)"
+touch "$TMP/op-broken" "$TMP/github-down"
+minutes 110
+ended
+check "renewal keeps failing: exits 1 before the hour, file gone" "1 none 1" \
+  "$rc $(token) $(grep -c "minutes old and can't be renewed" "$TMP/out")"
+check "GitHub can't be reached to revoke: says so" yes "$(grep -q 'could not revoke' "$TMP/out" && echo yes || echo no)"
+
+start op-broken
+ended
+check "first token fails: exits 1, never says ready, no file" "1 0 none" "$rc $(lines "$TMP/ready") $(token)"
+
+# What github-app-token refuses, before it reads anything.
+for args in '--permissions contents=write,workflows=write sb' '--permissions workflows=read sb' \
+  '--permissions contents=admin sb' '--permissions {} sb' '--vault ../x sb' '--vault a/b sb' '--vault sb' \
+  '--owner x sb' '--vault mill-runner' '--vault mill-runner sb cq'; do
+  rm -f "$TMP/argv"
+  rc=0
+  # shellcheck disable=SC2086 # the words are the arguments
+  "$here/github-app-token" $args >/dev/null 2>&1 || rc=$?
+  check "minter refuses [$args]" "1 0" "$rc $(lines "$TMP/argv")"
+done
+
+[ "$fails" -eq 0 ] || exit 1

@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Keep one GitHub App installation token where mill reads it, until this process is stopped.
+#   mill-token <repo>
+# Runs as root in the mill-runner VM, as mill/vm/mill-token@.service, from the root-owned copy that
+# scripts/mill-vm-bootstrap installs beside github-app-token (docs/runbooks/mill-runner.md). It writes
+# to a directory that user mill can read and not write, and that systemd removes with the unit. The
+# App's key never leaves github-app-token.
+set -euo pipefail
+
+vault=mill-runner
+# What mill's docs/tools.md lists for GitHub. github-app-token refuses workflows whoever asks.
+permissions=contents=write,pull_requests=write,checks=read,statuses=read,metadata=read
+# A token lasts an hour. The clock on the wall decides, as GitHub's does: the VM stops when the Mac sleeps.
+renew_after=$((40 * 60))
+give_up_after=$((55 * 60))
+
+die() { echo "mill-token: $*" >&2; exit 1; }
+
+[[ $# -eq 1 ]] || die "usage: mill-token <repo>"
+repo=$1
+minter=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/github-app-token
+token_file=${RUNTIME_DIRECTORY:?the unit sets it}/forge-token
+op_token=$(<"${OP_TOKEN_FILE:?the unit sets it}") || die "can't read the 1Password service account token"
+
+token='' previous=''
+
+# Revoking makes a copy worthless at once. If GitHub can't be reached it lapses within the hour.
+revoke() {
+  [[ -n $1 ]] || return 0
+  printf 'Authorization: Bearer %s\n' "$1" \
+    | curl -sS -o /dev/null --max-time 10 -X DELETE -H @- https://api.github.com/installation/token \
+    || echo "mill-token: could not revoke a token; it lapses by itself within the hour" >&2
+}
+
+finish() {
+  rm -f "$token_file" "$token_file.new"
+  revoke "$token"
+  revoke "$previous"
+}
+trap finish EXIT
+trap 'exit 0' TERM INT
+
+mint() {
+  local fresh
+  fresh=$(OP_SERVICE_ACCOUNT_TOKEN=$op_token "$minter" --vault "$vault" --permissions "$permissions" "$repo") || return 1
+  previous=$token token=$fresh
+  # One rename, so mill never reads half a token. The unit's UMask and Group make it root:mill 0640.
+  printf '%s\n' "$token" >"$token_file.new" && mv "$token_file.new" "$token_file" || return 1
+  minted=$(date +%s)
+  echo "mill-token: minted a token for $repo"
+}
+
+mint || die "no token for $repo"
+systemd-notify --ready
+
+while :; do
+  # In the background, so a stop doesn't wait for it.
+  sleep 30 &
+  wait $! || true
+  age=$(($(date +%s) - minted))
+  ((age >= renew_after)) || continue
+  mint && continue
+  ((age < give_up_after)) || die "the token for $repo is $((age / 60)) minutes old and can't be renewed"
+  echo "mill-token: will try again" >&2
+done
