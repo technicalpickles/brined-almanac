@@ -4,6 +4,7 @@
 #   scripts/mill-vm-bootstrap                  create what's missing, change nothing that's already right
 #   scripts/mill-vm-bootstrap --verify         print one line per check, exit 1 on any FAIL
 #   scripts/mill-vm-bootstrap --drill          run the token unit on a fake key and a stub GitHub
+#   scripts/mill-vm-bootstrap --check-app      sign in as the App, mint nothing, show where it's installed
 #   scripts/mill-vm-bootstrap --try-app <repo> mint a real token and show what it reaches
 # It places no credentials and schedules nothing.
 set -euo pipefail
@@ -19,6 +20,7 @@ case ${1:-} in
   "") ;;
   --verify) mode=verify ;;
   --drill) mode=drill ;;
+  --check-app) mode=check ;;
   --try-app)
     mode=try try_repo=${2:-}
     [[ $try_repo =~ ^[A-Za-z0-9._-]+$ ]] || {
@@ -27,7 +29,7 @@ case ${1:-} in
     }
     ;;
   -h | --help)
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
@@ -97,7 +99,7 @@ apt_repo() {
 install_missing() {
   local p missing=()
   for p in "$@"; do
-    dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
+    [[ $(dpkg-query -W -f '${Status}' "$p" 2>/dev/null) == *'install ok installed'* ]] || missing+=("$p")
   done
   if [ ${#missing[@]} -eq 0 ]; then say "already: packages $*"; return; fi
   apt-get update -qq
@@ -225,7 +227,8 @@ while IFS=' ' read -r path mode body; do
     line "installed $path" "FAIL differs from this checkout; run the bootstrap again"
   fi
 done <<<"$files"
-if nft list chain inet mill output 2>/dev/null | grep -q 'policy drop'; then line firewall ok; else line firewall "FAIL not loaded"; fi
+# Not a pipe into grep -q: that kills nft early, and pipefail then calls a loaded firewall missing.
+if [[ $(nft list chain inet mill output 2>/dev/null) == *'policy drop'* ]]; then line firewall ok; else line firewall "FAIL not loaded"; fi
 extra=$(cat /etc/nftables.d/*.nft 2>/dev/null | grep -v '^ *\(#.*\)\?$' | tr '\n' ';')
 [ -z "$extra" ] || line "firewall exceptions" "$extra"
 token=/etc/mill-token/op-token
@@ -348,6 +351,31 @@ check "and that token is gone" no "$([ -e "$token" ] && echo yes || echo no)"
 exit "$bad"
 EOF
 
+# Asks GitHub about the App with its own key. No installation token is made, installed or not.
+cat >"$steps/check.sh" <<'EOF'
+set -uo pipefail
+bad=0
+token=/etc/mill-token/op-token
+[ -s "$token" ] || { echo "service account token: FAIL not at $token yet"; exit 1; }
+umask 077
+HOME=$(mktemp -d /run/mill-check.XXXXXX)
+trap 'rm -rf "$HOME"' EXIT
+OP_SERVICE_ACCOUNT_TOKEN=$(cat "$token")
+export HOME OP_SERVICE_ACCOUNT_TOKEN
+if ! vaults=$(op vault list --format json | jq -er '[.[].name] | sort | join(", ")'); then
+  echo "service account token: FAIL 1Password didn't take it"
+  exit 1
+fi
+if [ "$vaults" = mill-runner ]; then echo "vaults it can read: mill-runner: ok"
+else echo "vaults it can read: $vaults: FAIL want mill-runner only"; bad=1; fi
+app=$(/usr/local/lib/mill-token/github-app-token --vault mill-runner --check) || { echo "GitHub App: FAIL"; exit 1; }
+printf '%s\n' "$app"
+want=permissions:\ checks=read,contents=write,metadata=read,pull_requests=write,statuses=read
+if grep -qxF "$want" <<<"$app"; then echo "App permissions: ok"; else echo "App permissions: FAIL want ${want#*: }"; bad=1; fi
+echo "no token was minted"
+exit "$bad"
+EOF
+
 cat >"$steps/try.sh" <<'EOF'
 set -uo pipefail
 repo=$1 unit=mill-token@$1.service
@@ -388,6 +416,10 @@ fi
 case $mode in
   drill)
     in_vm root drill.sh
+    exit
+    ;;
+  check)
+    in_vm root check.sh
     exit
     ;;
   try)

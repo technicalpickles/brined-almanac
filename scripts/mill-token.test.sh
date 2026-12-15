@@ -31,6 +31,8 @@ cat >"$TMP/bin/curl" <<STUB
 printf 'curl %s\n' "\$*" >>"$TMP/argv"
 header=\$(cat)
 case "\$*" in
+  *"https://api.github.com/app") printf '{"slug":"stub-app","permissions":{"metadata":"read","contents":"write"}}\n%s' "\$(cat "$TMP/app-code")" ;;
+  *"https://api.github.com/app/installations") printf '%s\n200' "\$(cat "$TMP/installations")" ;;
   *"/users/technicalpickles/installation") printf '{"id":7}\n200' ;;
   *"/app/installations/7/access_tokens")
     while [ "\$1" != -d ]; do shift; done
@@ -123,10 +125,25 @@ start op-broken
 ended
 check "first token fails: exits 1, never says ready, no file" "1 0 none" "$rc $(lines "$TMP/ready") $(token)"
 
+# github-app-token --check: says what the App is and where it's installed, and never asks for a token.
+for case in '200|[]|0 app: stub-app permissions: contents=write,metadata=read installed on: nothing ' \
+  '200|[{"account":{"login":"someone"},"repository_selection":"selected"}]|0 app: stub-app permissions: contents=write,metadata=read installed on: someone (selected repositories) ' \
+  '401|[]|1 '; do
+  IFS='|' read -r code installations want <<<"$case"
+  echo "$code" >"$TMP/app-code"
+  echo "$installations" >"$TMP/installations"
+  rm -f "$TMP"/{argv,bodies,op-broken}
+  rc=0
+  out=$(OP_SERVICE_ACCOUNT_TOKEN=stub-service-account-token "$here/github-app-token" --vault mill-runner --check 2>/dev/null) || rc=$?
+  check "check, GitHub says $code $installations" "$want" "$rc $(tr '\n' ' ' <<<"$out" | sed 's/^ $//')"
+  check "  and mints nothing, with no secret in an argv" "0 0" \
+    "$(lines "$TMP/bodies") $(grep -cE 'access_tokens|PRIVATE KEY|Bearer' "$TMP/argv" || true)"
+done
+
 # What github-app-token refuses, before it reads anything.
 for args in '--permissions contents=write,workflows=write sb' '--permissions workflows=read sb' \
   '--permissions contents=admin sb' '--permissions {} sb' '--vault ../x sb' '--vault a/b sb' '--vault sb' \
-  '--owner x sb' '--vault mill-runner' '--vault mill-runner sb cq'; do
+  '--owner x sb' '--vault mill-runner' '--vault mill-runner sb cq' '--check sb'; do
   rm -f "$TMP/argv"
   rc=0
   # shellcheck disable=SC2086 # the words are the arguments

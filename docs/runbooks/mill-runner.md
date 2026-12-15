@@ -16,10 +16,11 @@ mill doesn't run here yet. [Before mill can run](#before-mill-can-run) lists wha
 | `/opt/brined-almanac` | root | A clone of `main`. mill reads its scripts and workflow from here and can't change them. |
 | `~mill/.local/state/mill/workspaces/signing` | `mill` | mill's commit signing key, made in the VM. |
 
-`scripts/mill-vm-bootstrap` builds all of it from the Mac, and is safe to run again. It copies the files root runs from your checkout, so run it again after changing one. Three flags check the result:
+`scripts/mill-vm-bootstrap` builds all of it from the Mac, and is safe to run again. It copies the files root runs from your checkout, so run it again after changing one. Four flags check the result:
 
 - `--verify` tries, as `mill`, what a tricked model would try first.
 - `--drill` runs the real token unit on a fake key and a stub GitHub, through renewal, a stop, a crash and a failed renewal.
+- `--check-app` signs in to GitHub as the App and says where it's installed. It mints nothing.
 - `--try-app <repo>` mints a real token, prints the repositories it reaches, and checks that it's gone afterwards.
 
 ### Why there's a firewall
@@ -40,46 +41,80 @@ The tailnet row matters most. The VM goes out through the Mac, so the tailnet se
 
 ## One-time steps
 
-All of them work from a phone. Steps 1 to 6 are on the web or in the 1Password app. For steps 7 to 9, use an SSH client to the Mac: connect with `ssh -t`, with the OrbStack app running. GitHub's App settings are only on the web, so request the desktop site if the mobile layout hides one.
+All of them work from a phone. For the ones on the Mac, use an SSH client: connect with `ssh -t`, with the OrbStack app running.
 
-1. **Vault.** In 1Password, create a vault named `mill-runner`.
-2. **App.** On github.com: Settings, Developer settings, GitHub Apps, New GitHub App.
-   - Name: `technicalpickles-mill`. Homepage URL: this repository.
-   - Webhook: uncheck Active.
-   - Repository permissions: Contents read and write, Pull requests read and write, Checks read-only, Commit statuses read-only. Metadata read-only is set for you. Nothing else, and never Workflows.
-   - Where can it be installed: Only on this account.
-3. **Key.** On the App's page, under Private keys, generate one. The browser downloads a `.pem` file.
-4. **Store it.** In the `mill-runner` vault, create an item named `github-app`. Add a text field `client-id` with the Client ID from the App's page. Attach the `.pem` file, named `private-key.pem`. Then delete the download from the phone.
-5. **Don't install it yet.** `sb` is the one repository it's for, and the install waits until skift node `sb#7` is settled, which reviews what the App's permissions allow there. Steps 6 to 8 don't need it. After that: on the App's page, Install App, technicalpickles, Only select repositories, `sb`.
-6. **Service account.** In 1Password on the web, create a service account that can read the `mill-runner` vault and nothing else. Keep its token on screen for the next step.
-7. **Place the token.** On the Mac, open a root shell in the VM:
+**Done on 2026-12-15:** the App `technicalpickles-mill` exists, and the 1Password vault `mill-runner` has its item `github-app`, with the field `client-id` and the attached `private-key.pem`. [How to make them again](#making-the-app-again) is below. The App isn't installed on anything.
+
+1. **Make a service account that reads one vault.** Sign in at 1password.com in the phone's browser.
+   1. Go to Developer, Directory. Under Infrastructure Secrets Management, select Other, then Create a Service Account.
+   2. Name it `mill-runner`. Don't let it create vaults.
+   3. Select the `mill-runner` vault and no other. Open the vault's settings icon and leave only reading items on. Give it no Environments. None of this can be changed later, so a mistake means a new service account.
+   4. Select Create Account. The token shows once. Save it in 1Password, in your Private vault. Not in `mill-runner`, which the VM can read.
+
+2. **Put its token on the VM.** It goes from the 1Password app to a hidden prompt in the VM. Never put it in a chat or on a command line. On the Mac, open a root shell in the VM:
 
    ```bash
    orb -m mill-runner -u root bash
    ```
 
-   Paste this line, then paste the token at the prompt. It isn't echoed and doesn't go into shell history.
+   Paste this line as it is and press return:
 
    ```bash
    umask 077; read -rs -p 'service account token: ' t && printf '%s\n' "$t" >/etc/mill-token/op-token && unset t && echo saved
    ```
 
-   Type `exit`.
-8. **Claude login.** On the Mac:
+   At the prompt, paste the token and press return. Nothing shows while you paste, then it says `saved`. Type `exit`. The file is root's, mode 0600, in a directory that `mill` can't open. The token isn't in the shell history, because only the line above is.
+
+3. **Check that the key works, with no token minted.** On the Mac, from the repository checkout:
+
+   ```bash
+   scripts/mill-vm-bootstrap           # only if the checkout changed since the last time
+   scripts/mill-vm-bootstrap --check-app
+   ```
+
+   While the App isn't installed, this is the right answer:
+
+   ```
+   vaults it can read: mill-runner: ok
+   app: technicalpickles-mill
+   permissions: checks=read,contents=write,metadata=read,pull_requests=write,statuses=read
+   installed on: nothing
+   App permissions: ok
+   no token was minted
+   ```
+
+   It signs in to GitHub as the App, which proves the client ID and the key, and only asks what the App is and where it's installed. It never asks for an installation token, so it's safe after the install too.
+
+4. **Claude login.** On the Mac:
 
    ```bash
    orb -m mill-runner -u mill /home/mill/.local/bin/claude auth login
    ```
 
-   It prints a URL. Open it, approve, and paste the code back.
-9. **Check.** On the Mac, from the repository checkout. The first should show no `FAIL` and no `pending`. The second needs the install, and should say `reaches: technicalpickles/sb` and `token removed`.
+   It prints a URL. Open it, approve, and paste the code back. Then `scripts/mill-vm-bootstrap --verify` should show no `FAIL` and no `pending`.
+
+**Stop here until skift node `sb#7` is settled.** It reviews what the App's permissions allow on `sb`, the one repository this is for. Don't install the App before that. After it:
+
+5. **Guard `main`.** On `sb`: Settings, Branches, the `main` rule, turn on "Require a pull request before merging" with one approval. Without it, the App's token can merge its own pull request as soon as the checks pass. As an admin you can still bypass it.
+6. **Install the App.** On github.com: Settings, Developer settings, GitHub Apps, `technicalpickles-mill`, Install App, technicalpickles, Only select repositories, `sb`.
+7. **Mint a real token once.** On the Mac. It should say `reaches: technicalpickles/sb` and `token removed`.
 
    ```bash
-   scripts/mill-vm-bootstrap --verify
    scripts/mill-vm-bootstrap --try-app sb
    ```
 
-10. **Guard `main`, before you install.** On `sb`: Settings, Branches, the `main` rule, turn on "Require a pull request before merging" with one approval. Without it, the App's token can merge its own pull request as soon as the checks pass. As an admin you can still bypass it.
+### Making the App again
+
+GitHub's App settings are only on the web, so request the desktop site if the mobile layout hides one.
+
+1. In 1Password, create a vault named `mill-runner`.
+2. On github.com: Settings, Developer settings, GitHub Apps, New GitHub App.
+   - Name: `technicalpickles-mill`. Homepage URL: this repository.
+   - Webhook: uncheck Active.
+   - Repository permissions: Contents read and write, Pull requests read and write, Checks read-only, Commit statuses read-only. Metadata read-only is set for you. Nothing else, and never Workflows.
+   - Where can it be installed: Only on this account.
+3. On the App's page, under Private keys, generate one. The browser downloads a `.pem` file.
+4. In the vault, create an item named `github-app`. Add a text field `client-id` with the Client ID from the App's page. Attach the `.pem` file, named `private-key.pem`. Then delete the download.
 
 ### Commit signatures
 
@@ -104,10 +139,11 @@ To see what it did: `orb -m mill-runner -u root journalctl -t mill-token -n 50`.
 
 | The log says | Fix |
 |---|---|
-| `op-token: No such file or directory` | One-time step 7. |
+| `op-token: No such file or directory` | One-time step 2. |
 | `op could not read op://mill-runner/...` | The service account token was revoked, the vault item has another name, or the network is down. |
+| `looking up the installation ... HTTP 404` | The App isn't installed. |
 | `HTTP 401` | The VM's clock is off, or the key was deleted on GitHub. |
-| `HTTP 422` | The App lacks a permission from step 2, or a change waits for you to accept it on the installation. |
+| `HTTP 422` | The App lacks a permission it should have, which `--check-app` shows, or a change waits for you to accept it on the installation. |
 
 **Rotate the App's key** as for [the other App](almanac-runner.md#rotating-the-app-key), in the `mill-runner` vault. **To cut mill off now**, from a phone: suspend the App's installation on GitHub, and log the VM out at claude.ai. `orb stop mill-runner` stops everything.
 
@@ -171,7 +207,7 @@ There's no sandbox inside the VM, by choice. Everything `mill` can do, a tricked
 **With the token, while a run lasts:**
 
 - It can read the token and use it directly, for up to an hour each, for anything the App's permissions allow on that one repository. Pull requests write covers opening, commenting on, closing and merging them. Contents write covers more than pushing a branch: tags and releases too. GitHub has no narrower permission for a push.
-- So before you install the App on any repository, check what a push, a tag, a release and a merge set off there, and what asks a person first. Step 10 covers the merge and nothing else.
+- So before you install the App on any repository, check what a push, a tag, a release and a merge set off there, and what asks a person first. Step 5 covers the merge and nothing else.
 - It can open a pull request that lies. The branch's code also runs in that repository's CI, with whatever secrets its workflows give a branch. It can't change the workflows themselves.
 - A copy of the token sent elsewhere works until the run ends, or for an hour at most if the unit crashed.
 
@@ -179,13 +215,13 @@ There's no sandbox inside the VM, by choice. Everything `mill` can do, a tricked
 
 - The Claude login. The model can read it and use it from anywhere until you log it out at claude.ai.
 - The signing key. A signature from it says "made by user `mill` in this VM", not "made by mill".
-- Files that outlive a run. Shell startup files, Claude's settings, caches and mill's own state can be set to change the next run. If in doubt, rebuild: `orb delete mill-runner`, run the bootstrap, and redo steps 7 and 8.
+- Files that outlive a run. Shell startup files, Claude's settings, caches and mill's own state can be set to change the next run. If in doubt, rebuild: `orb delete mill-runner`, run the bootstrap, and redo steps 2 and 4.
 
 **Over the network:**
 
 - Anything on the public internet. It can send out whatever it can read, and fetch whatever it likes.
 - Something at home that's reachable from the internet stays reachable.
-- Once skift is open, every process in the VM is mill's principal there, so the model could answer mill's own merge gate. Step 10 is what still holds then.
+- Once skift is open, every process in the VM is mill's principal there, so the model could answer mill's own merge gate. Step 5 is what still holds then.
 - Connections into the VM aren't blocked. The Mac and other VMs can reach a port that mill opens.
 
 **Below the VM:**

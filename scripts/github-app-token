@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Print one GitHub App installation token, narrowed to a single repo, on stdout and nothing else.
 #   scripts/github-app-token [--vault <vault>] [--permissions <name=level,...>] <repo>
+#   scripts/github-app-token [--vault <vault>] --check
+# --check mints nothing: it signs in as the App and prints its name, permissions and installations.
 # Reads the App's client ID and private key from the github-app item of the vault (docs/superpowers/
 # specs/2026-12-07-almanac-github-app-design.md). The defaults are farmhand's; mill's are in
 # scripts/mill-token. The key stays in an unexported shell variable and reaches openssl through a
@@ -15,7 +17,9 @@ die() { echo "github-app-token: $*" >&2; exit 1; }
 
 vault=almanac-runner
 permissions=issues=write,contents=read,pull_requests=read,metadata=read
+check=''
 while [[ ${1:-} == --* ]]; do
+  if [[ $1 == --check ]]; then check=1; shift; continue; fi
   [[ $# -ge 2 ]] || die "$1 needs a value"
   case $1 in
     --vault) vault=$2 ;;
@@ -29,8 +33,12 @@ done
 # Without it GitHub refuses any push that touches .github/workflows, so no caller may ask for it.
 [[ ,$permissions != *,workflows=* ]] || die "the workflows permission is never granted"
 
-[[ $# -eq 1 && $1 =~ ^[A-Za-z0-9._-]+$ ]] || die "usage: github-app-token <repo> (letters, digits, . _ - only)"
-repo=$1
+if [[ -n $check ]]; then
+  [[ $# -eq 0 ]] || die "--check takes no repo"
+else
+  [[ $# -eq 1 && $1 =~ ^[A-Za-z0-9._-]+$ ]] || die "usage: github-app-token <repo> (letters, digits, . _ - only)"
+fi
+repo=${1:-}
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
@@ -63,6 +71,17 @@ api_call() {
   fi
   printf '%s' "$body"
 }
+
+if [[ -n $check ]]; then
+  app=$(api_call "signing in as the App" "$api/app")
+  installations=$(api_call "listing the App's installations" "$api/app/installations")
+  jq -er '"app: \(.slug)", "permissions: \(.permissions | to_entries | map("\(.key)=\(.value)") | sort | join(","))"' <<<"$app" \
+    || die "signing in as the App: unexpected response"
+  jq -er 'if length == 0 then "installed on: nothing"
+    else "installed on: \(map("\(.account.login) (\(.repository_selection) repositories)") | join(", "))" end' <<<"$installations" \
+    || die "listing the App's installations: unexpected response"
+  exit
+fi
 
 installation=$(api_call "looking up the installation for $owner" "$api/users/$owner/installation")
 installation_id=$(jq -er '.id' <<<"$installation") || die "looking up the installation for $owner: no id in the response"
