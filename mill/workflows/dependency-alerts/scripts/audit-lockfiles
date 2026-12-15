@@ -2,13 +2,17 @@
 # Audit the npm lockfiles before and after the run's commits, and write what
 # is still vulnerable to .git/dependency-audit.md for the person at the gate.
 #
-#   exit 0  every lockfile was audited, and the change added no advisory
-#   exit 1  the change added an advisory; stderr is the next prompt
+#   exit 0  every lockfile was audited, and the change added nothing vulnerable
+#   exit 1  the change added an advisory or a vulnerable copy; stderr is the
+#           next prompt
 #   exit 3  something could not be audited, and the report says what
 #
 # The node is out of a check's reach, so this cannot say which alerts were
 # fixed. It says what npm audit finds. What was there before and still is
 # only gets reported, because some alerts can't be fixed yet.
+#
+# The base comes from origin/HEAD, which a session with a shell can move. So
+# the report names it, for a person to compare with the default branch.
 #
 # The report is under .git so that writing it leaves the tree clean.
 set -euo pipefail
@@ -25,6 +29,7 @@ not_checked() {
 }
 
 base=$(git merge-base HEAD origin/HEAD 2>/dev/null) || not_checked "no base commit to compare with"
+[[ $base != "$(git rev-parse HEAD)" ]] || not_checked "the base commit $base is also the change"
 { npm --version && node --version; } >/dev/null 2>&1 || not_checked "npm does not run here"
 
 exec node "$here/audit-lockfiles.cjs" "$base" "$report"

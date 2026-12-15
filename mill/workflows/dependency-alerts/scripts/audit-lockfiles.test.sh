@@ -25,22 +25,33 @@ cat >"$TMP/bin/npm" <<'STUB'
 #!/usr/bin/env node
 const fs = require("node:fs");
 if (process.argv[2] === "--version") return console.log("0.0.0-stub");
+const report = (vulnerabilities) => console.log(JSON.stringify({ auditReportVersion: 2, vulnerabilities }));
+// npm reports a clean audit when it is offline, and when the registry answers {}. A flag beats .npmrc.
+const rc = fs.existsSync(".npmrc") ? fs.readFileSync(".npmrc", "utf8") : "";
+const offline = /^offline=true/m.test(rc) || process.env.npm_config_offline === "true";
+if ((offline && !process.argv.includes("--offline=false")) || /^registry=.*empty/m.test(rc)) return report({});
 if (fs.existsSync(process.env.STUB_REGISTRY_DOWN ?? "")) {
   console.log(JSON.stringify({ message: "request failed", error: { summary: "", detail: "" } }));
   process.exit(1);
 }
-const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+const file = ["npm-shrinkwrap.json", "package-lock.json"].find((name) => fs.existsSync(name));
+const lock = JSON.parse(fs.readFileSync(file, "utf8"));
 const bad = (id, wanted) => {
   const nodes = Object.keys(lock.packages).filter((at) => at.endsWith("/minimist") && wanted(lock.packages[at].version));
   return nodes.length ? [{ nodes, via: { source: 1, url: `https://github.com/advisories/${id}` } }] : [];
 };
 const hits = [...bad("GHSA-xvch-5gv4-984h", (v) => v.startsWith("0.")), ...bad("GHSA-made-up00-0000", (v) => v === "9.9.9")];
 const vulnerabilities = {};
+const forgotten = (process.env.STUB_FORGOTTEN ?? "").split(" ");
+for (const name of ["growl", "marsdb", "node-serialize"].filter((known) => !forgotten.includes(known))) {
+  const nodes = Object.keys(lock.packages).filter((at) => at.endsWith(`node_modules/${name}`));
+  if (nodes.length) vulnerabilities[name] = { name, nodes, via: [{ source: 2, url: "https://github.com/advisories/GHSA-cana-ryyy-0000" }] };
+}
 if (hits.length) {
   vulnerabilities.minimist = { name: "minimist", via: hits.map((h) => h.via), nodes: hits.flatMap((h) => h.nodes) };
   vulnerabilities.mkdirp = { name: "mkdirp", via: ["minimist"], nodes: ["node_modules/mkdirp"] };
 }
-console.log(JSON.stringify({ auditReportVersion: 2, vulnerabilities }));
+report(vulnerabilities);
 process.exit(hits.length ? 1 : 0);
 STUB
 chmod +x "$TMP/bin/npm"
@@ -94,10 +105,24 @@ lock 1.2.8 0.0.8 >package-lock.json
 commit
 run 0
 has '1 vulnerable package(s) left in 1 npm lockfile(s)'
+has 'Only npm lockfiles were read'
+has "Compared base \`$(git rev-parse origin/HEAD)\` with \`$(git rev-parse HEAD)\`"
+has '`package-lock.json`: 1 vulnerable package(s) before, 1 after'
+hasnt 'growl'
 has '`node_modules/mkdirp/node_modules/minimist` `0.0.8`'
 has 'GHSA-xvch-5gv4-984h'
 hasnt 'Cleared by this change'
 hasnt 'NOT'
+
+# An .npmrc can make npm report a clean audit it never did. Neither the change's nor the base's may.
+for setting in offline=true registry=http://127.0.0.1:1/empty; do
+  checkout "change-${setting%%=*}"
+  echo "$setting" >.npmrc
+  commit
+  run 0
+  has '1 vulnerable package(s) left'
+  hasnt 'Cleared by this change'
+done
 
 # The same copy moved, as an override would move it.
 checkout fixed
@@ -128,6 +153,110 @@ touch "$TMP/down"
 run 3
 rm "$TMP/down"
 [[ $report == 'NOT CHECKED'* ]] || fail "unreachable: $report"
+
+# One lockfile that npm can't answer for is named, and is never called cleared.
+checkout half
+git checkout -q -B main
+mkdir web
+cp package.json package-lock.json web/
+echo 'registry=http://127.0.0.1:1/empty' >web/.npmrc
+commit
+git update-ref refs/remotes/origin/main HEAD
+lock - 1.2.8 >package-lock.json
+lock - 1.2.8 >web/package-lock.json
+commit
+run 3
+[[ $report == 'NOT FULLY CHECKED'* ]] || fail "half: $report"
+has '`web/package-lock.json`: npm did not report a package that is known to be vulnerable'
+hasnt '`minimist` in `web/package-lock.json`'
+
+# The planted packages depend on live advisories. Losing some is fine, and losing all is not a pass.
+checkout stale-canary
+lock - 1.2.8 >package-lock.json
+commit
+export STUB_FORGOTTEN='growl marsdb'
+run 0
+export STUB_FORGOTTEN='growl marsdb node-serialize'
+run 3
+[[ $report == 'NOT CHECKED'* ]] || fail "stale-canary: $report"
+hasnt 'Cleared by'
+unset STUB_FORGOTTEN
+
+# A package the repository really uses is never planted over.
+checkout uses-canary
+sed 's/"node_modules\/mkdirp": /"node_modules\/growl": {"version": "1.9.2"}, &/' package-lock.json >"$TMP/l"
+cp "$TMP/l" package-lock.json
+commit
+git update-ref refs/remotes/origin/main HEAD
+git commit -q --allow-empty -m change
+run 0
+has '`growl` in `package-lock.json`'
+
+# npm itself honours offline in the user's own settings unless it is told not to.
+checkout user-offline
+export npm_config_offline=true
+git commit -q --allow-empty -m change
+run 0
+has '1 vulnerable package(s) left'
+unset npm_config_offline
+
+# A new copy of a package that was already vulnerable brings no new advisory, and still fails.
+checkout new-copy
+lock 0.0.10 0.0.8 >package-lock.json
+commit
+run 1
+has '`minimist` in `package-lock.json`: a new copy, `node_modules/minimist` `0.0.10`'
+
+# The old copy can move to make room for the new one, and the new one is still what gets named.
+checkout new-copy-swap
+git checkout -q -B main
+sed 's/node_modules\/mkdirp\/node_modules\/minimist/node_modules\/minimist/' package-lock.json >"$TMP/l"
+cp "$TMP/l" package-lock.json
+commit
+git update-ref refs/remotes/origin/main HEAD
+lock 0.0.10 0.0.8 >package-lock.json
+commit
+run 1
+has 'a new copy, `node_modules/minimist` `0.0.10`'
+hasnt 'a new copy, `node_modules/mkdirp'
+
+# A copy that moved up and is still vulnerable is progress, not a new copy.
+checkout partway
+lock - 0.1.0 >package-lock.json
+commit
+run 0
+hasnt 'Added by'
+
+# The same copy hoisted is not a new one.
+checkout hoisted
+sed 's/node_modules\/mkdirp\/node_modules\/minimist/node_modules\/minimist/' package-lock.json >"$TMP/l"
+cp "$TMP/l" package-lock.json
+commit
+run 0
+hasnt 'Added by'
+
+# A moved lockfile is compared with where it was.
+checkout moved
+mkdir web
+git mv package.json package-lock.json web/
+commit
+run 0
+hasnt 'Added by'
+has '`web/package-lock.json` (was `package-lock.json`): 1 vulnerable package(s) before, 1 after'
+checkout renamed
+git mv package-lock.json npm-shrinkwrap.json
+commit
+run 0
+hasnt 'Added by'
+
+# The session can move origin/HEAD. A change compared with itself shows nothing.
+checkout no-change
+lock - 9.9.9 >package-lock.json
+commit
+git update-ref refs/remotes/origin/main HEAD
+run 3
+[[ $report == 'NOT CHECKED: the base commit '* ]] || fail "no-change: $report"
+has "$(git rev-parse HEAD)"
 
 # No npm at all.
 checkout no-npm

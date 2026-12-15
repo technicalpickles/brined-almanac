@@ -29,7 +29,7 @@ sees what you said.
   carries any other identity is refused by the step that verifies this one.
 - **Never amend, rebase, or force.** The run's history is the record of what
   happened; a rewritten commit makes earlier evidence point at nothing.
-- **Never push.** The step that opens the pull request pushes.
+- **Never push.** A later check pushes and opens the pull request.
 
 ## Instructions
 
@@ -73,7 +73,9 @@ Conventional Commits:
 - Subject in the present tense, ≤72 characters, no trailing period.
 - The body says **why**. The diff already says what.
 - Wrap the body at 80 columns.
-- Never mention a secret alert. The repository may be public.
+- Never mention a secret alert. The repository may be public, and a message
+  can't be changed once it is committed. The push is refused if a message has
+  a word such as secret, leaked, credential or revoke.
 - Name the node the change is for, so the commit points back at its work
   order.
 
