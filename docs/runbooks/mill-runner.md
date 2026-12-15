@@ -2,15 +2,15 @@
 
 mill works on real repositories in an OrbStack VM on the Mac. The alerts it reads carry text from outside, so assume its model can be tricked. The VM and the Linux user `mill` are the boundary: a tricked model shouldn't reach the Mac, my GitHub login, the GitHub App's private key, or farmhand's credentials. [What this doesn't protect against](#what-this-doesnt-protect-against) is the rest of the story.
 
-mill doesn't run here yet. [Before mill can run](#before-mill-can-run) lists what's missing.
+Why mill gets a VM and a GitHub App apart from farmhand's is [ADR 0004](../adrs/0004-run-stock-mill-behind-a-tick.md). mill doesn't run here yet. [Before mill can run](#before-mill-can-run) lists what's missing.
 
 ## What runs where
 
 | Piece | Who owns it | What it does |
 |---|---|---|
 | `mill-runner` | OrbStack, Ubuntu | Isolated, with no mounts and no SSH agent. |
-| user `mill` | | Runs mill, the model, and the builds and tests of the repository. No sudo, no extra groups, no cron. |
-| `/etc/nftables.conf` | root | Lets the VM out to the internet and nowhere nearer. |
+| user `mill` | | Runs mill, the model, and the builds and tests of the repository. No sudo, no extra groups, no cron, no user manager, so nothing it starts outlives the unit that started it. |
+| `/etc/nftables.conf` | root | Lets the VM out to the internet and nowhere nearer, and lets nothing in. A port opened in the VM stays in the VM. |
 | `mill-token@<repo>.service` | root | Keeps a GitHub App token for one repository in `/run/mill-token/<repo>/forge-token` while something needs it. `mill` can read the file and not change it. |
 | `/etc/mill-token/op-token` | root, 0600 | The 1Password service account token. It reads the `mill-runner` vault, which holds the App's key. |
 | `/opt/brined-almanac` | root | A clone of `main`. mill reads its scripts and workflow from here and can't change them. |
@@ -18,26 +18,14 @@ mill doesn't run here yet. [Before mill can run](#before-mill-can-run) lists wha
 
 `scripts/mill-vm-bootstrap` builds all of it from the Mac, and is safe to run again. It copies the files root runs from your checkout, so run it again after changing one. Four flags check the result:
 
-- `--verify` tries, as `mill`, what a tricked model would try first.
+- `--verify` tries, as `mill`, what a tricked model would try first. Root starts each try with its own tools and a clean environment, so nothing in `mill`'s home changes the answer. From the Mac, it opens a port as `mill` and checks that the Mac doesn't serve it.
 - `--drill` runs the real token unit on a fake key and a stub GitHub, through renewal, a stop, a crash and a failed renewal.
 - `--check-app` signs in to GitHub as the App and says where it's installed. It mints nothing.
 - `--try-app <repo>` mints a real token, prints the repositories it reaches, and checks that it's gone afterwards.
 
-### Why there's a firewall
+### The firewall
 
-OrbStack's `--isolate-network` is on, and it isn't enough. Measured from user `mill` on OrbStack 2.2.5, 2026-12-15:
-
-| Target | `--isolate-network` off | On | On, with the firewall |
-|---|---|---|---|
-| `host.orb.internal`, which reaches the Mac's loopback | open | blocked | blocked |
-| The Mac at its LAN, tailnet or OrbStack address | open | open | blocked |
-| Another VM | open | open | blocked |
-| A container's published port | open | open | blocked |
-| The LAN | open | open | blocked |
-| skift over the tailnet | open | open | blocked |
-| GitHub, npm, 1Password, Anthropic | open | open | open |
-
-The tailnet row matters most. The VM goes out through the Mac, so the tailnet sees the Mac. With no credential at all, `mill` could list every project in skift as me.
+OrbStack's `--isolate-network` is on, and the firewall does the rest. From user `mill` it allows GitHub, npm, 1Password, Anthropic and the rest of the public internet. It refuses the Mac at every address, other VMs, containers, the LAN and the tailnet, and any connection into the VM. OrbStack serves ports opened in a VM on the Mac's own addresses, through its agent in the VM; the firewall refuses the agent's connections, so a port `mill` opens is reachable only inside the VM. `--verify` checks each of these.
 
 ## One-time steps
 
@@ -95,7 +83,7 @@ All of them work from a phone. For the ones on the Mac, use an SSH client: conne
 
 **Stop here until skift node `sb#7` is settled.** It reviews what the App's permissions allow on `sb`, the one repository this is for. Don't install the App before that. After it:
 
-5. **Guard `main`.** On `sb`: Settings, Branches, the `main` rule, turn on "Require a pull request before merging" with one approval. Without it, the App's token can merge its own pull request as soon as the checks pass. As an admin you can still bypass it.
+5. **Check `main`'s rule.** On `sb`: Settings, Branches. The `main` rule must have "Require a pull request before merging" with one approval, so the App's token can't merge its own pull request. As an admin you can still bypass it.
 6. **Install the App.** On github.com: Settings, Developer settings, GitHub Apps, `technicalpickles-mill`, Install App, technicalpickles, Only select repositories, `sb`.
 7. **Mint a real token once.** On the Mac. It should say `reaches: technicalpickles/sb` and `token removed`.
 
@@ -133,7 +121,11 @@ A unit that runs mill names the token unit in `BindsTo=` and `After=`. systemd t
 - It starts the token unit first, and doesn't start mill if there's no token.
 - The token is replaced every 40 minutes, in one rename. mill reads the file again at each use (`forgeMinter` in its `internal/cli/run.go`, at `a9e2626`), so it picks up the new one.
 - If renewal fails, the unit tries again every 30 seconds. When the token is 55 minutes old, the unit gives up and systemd stops mill.
+- Each mint, 1Password and GitHub together, has two minutes. One that runs out counts as a failed renewal.
+- If the clock goes back, the unit renews at once, and gives up if that fails.
+- If the file can't be written, the unit revokes the token it just made and stops, and systemd stops mill.
 - When nothing needs the token, systemd stops the unit, removes the file, and the unit revokes the token on GitHub. After a crash the file still goes, and the token lapses within the hour.
+- Each repository has its own unit and file, so two runs on two repositories don't share a token.
 
 To see what it did: `orb -m mill-runner -u root journalctl -t mill-token -n 50`.
 
@@ -151,13 +143,14 @@ To see what it did: `orb -m mill-runner -u root journalctl -t mill-token -n 50`.
 
 ### What mill-tick has to change
 
-`scripts/mill-tick` ([#109](https://github.com/technicalpickles/brined-almanac/pull/109), read at `71bbf93`) mints its own token, and as user `mill` it can't. To use the one root delivers:
+`scripts/mill-tick` (read at `61b2ec9`) mints its own token with farmhand's defaults, and as user `mill` it can't. To use the one root delivers:
 
 1. Remove `mint()` and its calls in `work()` and `watch()`, the `github-app-token` check in `prepare()`, and `RENEW_SECONDS`, `RENEW_RETRY_SECONDS`, `TOKEN_SECONDS` and `TOKEN`. `watch()` keeps the six-hour limit. When the token can't be renewed, systemd sends the tick the SIGTERM it already handles.
 2. In `prepare()`, require `$CREDENTIALS_DIRECTORY` with a readable, non-empty `forge-token` in it, and stop if there's none. Hand mill that value, in place of `str(tick_dir)`. The tick's own directory stays, for `skift.json`.
 3. Take the one repository the token reaches as an argument (`--repo sb`), required with `--run`, and refuse every other one in `refusal()`. Today it picks the newest finding of any repository, and the token wouldn't fit.
 4. In `take_lock()`, keep removing old `tick-*` directories, but they no longer hold a token. So a mill that outlived a killed tick doesn't lose its token there. systemd takes it away, because the token unit stops with the tick's unit.
-5. Update the header, the `--run` help, `docs/mill-tick.md` and the tests to match.
+5. Pass mill skift's address (`--skift-address`) in place of `--skift-socket`, and stop clearing `SKIFT_ADDRESS`. The tick's own skift lookups need the same address.
+6. Update the header, the `--run` help, `docs/mill-tick.md` and the tests to match.
 
 The token now exists from the start of the tick, skipped ones included, and not only once a node is picked.
 
@@ -196,8 +189,8 @@ orb -m mill-runner -u root sh -c "mkdir -p /var/lib/mill-budget && touch -d @$ne
 
 ### The rest
 
-- **skift.** mill has to claim from it, and the firewall blocks the tailnet. Don't just open it: skift knows a caller by its tailnet node, and the VM's node is the Mac, so the model would be me. Give the VM a tailnet node of its own, with a tag whose access rules allow skift's port and nothing else, and a skift principal of its own. Then add one line in `/etc/nftables.d/skift.nft`, like `oifname "tailscale0" ip daddr <skift> tcp dport 80 accept`. mill also has to learn to reach skift by address, which is [steading-ai/mill#106](https://github.com/steading-ai/mill/pull/106), and `mill-tick` needs the `skift` command in the VM.
-- **mill's version.** `mill/vm/mise.toml` pins release 0.2.0. `mill-tick` is written against `a9e2626`, which is newer, so move the pin to the next release first.
+- **skift.** mill has to claim from it, and the firewall blocks the tailnet. skift knows a caller by its tailnet node, so give the VM a tailnet node of its own, with a tag whose access rules allow skift's port and nothing else, and a skift principal of its own. Then add one line in `/etc/nftables.d/skift.nft`, like `oifname "tailscale0" ip daddr <skift> tcp dport 80 accept`. mill reaches skift by address since [steading-ai/mill#106](https://github.com/steading-ai/mill/pull/106), and `mill-tick` needs the `skift` command in the VM.
+- **mill's version.** `mill/vm/mise.toml` pins release 0.2.0. `mill-tick` is written against `a9e2626`, and skift by address came after both, so move the pin to the first release with it.
 - **mill's store.** `mill serve` and its Postgres, with the `dependency-alerts` workflow pushed to it.
 
 ## What this doesn't protect against
@@ -222,7 +215,7 @@ There's no sandbox inside the VM, by choice. Everything `mill` can do, a tricked
 - Anything on the public internet. It can send out whatever it can read, and fetch whatever it likes.
 - Something at home that's reachable from the internet stays reachable.
 - Once skift is open, every process in the VM is mill's principal there, so the model could answer mill's own merge gate. Step 5 is what still holds then.
-- Connections into the VM aren't blocked. The Mac and other VMs can reach a port that mill opens.
+- DNS goes through OrbStack, so the VM can look up the names of other VMs. It can't reach them.
 
 **Below the VM:**
 
