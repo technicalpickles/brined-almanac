@@ -109,6 +109,74 @@ function audit(rev, lockfile, files, npmrc) {
   return found;
 }
 
+// install runs npm ci on HEAD's lockfile and returns what npm gets wrong, so the alerts are judged by what
+// npm installs, not by what the lockfile claims. It throws if npm could not answer. The lockfile and
+// manifests may be hostile: npm runs no scripts, gets the base's registry settings and none of the user's,
+// starts from an empty cache, and runs only if every download is from a registry and every path stays inside.
+function install(lockfile, files, npmrc) {
+  const lock = parse(git("show", `HEAD:${lockfile}`), "it");
+  if (!lock.packages) throw new Error("npm ci was not run, because this check needs lockfileVersion 2 or later");
+  const registries = [...npmrc.matchAll(/^\s*(@[^=\s]+:)?registry\s*=\s*(\S+?)\/?\s*$/gm)].map((match) => [match[1], match[2]]);
+  const registry = registries.find(([scope]) => !scope)?.[1] ?? "https://registry.npmjs.org";
+  registries.push([, "https://registry.npmjs.org"]);
+  const dir = path.join(scratch, "ci");
+  const copies = [];
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [key, entry] of Object.entries(lock.packages)) {
+    const outside = (at) => at.startsWith("/") || at.split("/").includes("..");
+    if (outside(key) || (entry.link && outside(String(entry.resolved)))) {
+      throw new Error(`npm ci was not run, because ${code(key)} is outside it`);
+    }
+    if (entry.link || !key) continue;
+    if (!key.includes("node_modules/")) {
+      // A workspace, which npm needs the manifest of.
+      const manifest = path.posix.join(path.posix.dirname(lockfile), key, "package.json");
+      fs.mkdirSync(path.join(dir, key), { recursive: true });
+      if (files.includes(manifest)) fs.writeFileSync(path.join(dir, key, "package.json"), git("show", `HEAD:${manifest}`));
+      continue;
+    }
+    if (entry.resolved && !registries.some(([, url]) => String(entry.resolved).startsWith(`${url}/`))) {
+      throw new Error(`npm ci was not run, because ${code(key)} comes from ${code(entry.resolved)}, not a registry`);
+    }
+    copies.push([key, entry]);
+  }
+  fs.writeFileSync(path.join(dir, "package.json"), git("show", `HEAD:${path.posix.join(path.posix.dirname(lockfile), "package.json")}`));
+  fs.writeFileSync(path.join(dir, path.posix.basename(lockfile)), git("show", `HEAD:${lockfile}`));
+  fs.writeFileSync(path.join(dir, ".npmrc"), npmrc);
+  for (const file of ["user.npmrc", "global.npmrc"]) fs.writeFileSync(path.join(scratch, file), "");
+  // Flags, because they beat every other source of npm settings, a version manager's environment too.
+  const run = spawnSync("npm", [
+    "ci", "--ignore-scripts", "--offline=false", "--no-audit", "--no-fund", "--no-update-notifier",
+    "--include=dev", "--include=optional", "--include=peer", `--registry=${registry}/`, "--replace-registry-host=npmjs",
+    `--cache=${path.join(scratch, "cache")}`,
+    `--userconfig=${path.join(scratch, "user.npmrc")}`, `--globalconfig=${path.join(scratch, "global.npmrc")}`,
+  ], {
+    cwd: dir, encoding: "utf8", maxBuffer: 1 << 30, timeout: 10 * 60 * 1000,
+    env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^npm_config_/i.test(name))),
+  });
+  const error = /^npm (?:error|ERR!) code (\w+)/m.exec(run.stderr ?? "")?.[1];
+  // EUSAGE: the lockfile doesn't match its manifests. EINTEGRITY: a download isn't the one the lockfile names.
+  if (error === "EUSAGE" || error === "EINTEGRITY") return [`npm ci refuses it, ${code(error)}`];
+  if (run.status !== 0) throw new Error(`npm ci did not finish, ${code(error ?? run.error?.code ?? run.status)}`);
+  const wrong = [];
+  for (const [key, entry] of copies) {
+    const name = entry.name ?? key.slice(key.lastIndexOf("node_modules/") + "node_modules/".length);
+    let disk;
+    try {
+      disk = JSON.parse(fs.readFileSync(path.join(dir, key, "package.json"), "utf8"));
+    } catch {
+      // Optional packages for another platform are left out.
+      if (!entry.optional && !entry.devOptional) wrong.push(`${code(key)} is not installed`);
+      continue;
+    }
+    if (disk.name !== name || disk.version !== entry.version) {
+      wrong.push(`${code(key)}: the lockfile says ${code(`${name}@${entry.version}`)}, npm installs ${code(`${disk.name}@${disk.version}`)}`);
+    }
+  }
+  return wrong;
+}
+
 function versionAt(lock, node) {
   if (lock.packages) return lock.packages[node]?.version ?? "unknown";
   // lockfileVersion 1 nests copies instead of listing their paths.
@@ -152,6 +220,7 @@ const remaining = [];
 const added = [];
 const cleared = [];
 const audited = [];
+const broken = [];
 
 for (const lockfile of lockfiles) {
   if ([...moved.values()].includes(lockfile)) continue;
@@ -161,19 +230,24 @@ for (const lockfile of lockfiles) {
   }
   const old = moved.get(lockfile) ?? lockfile;
   const rc = path.posix.join(path.posix.dirname(old), ".npmrc");
-  let was, is;
+  let was, is, wrong;
   try {
     const npmrc = before.includes(rc)
       ? git("show", `${base}:${rc}`).toString().split("\n").filter((line) => REGISTRY.test(line)).join("\n")
       : "";
     was = before.includes(old) ? audit(base, old, before, npmrc) : new Map();
     is = audit(head, lockfile, after, npmrc);
+    wrong = install(lockfile, after, npmrc);
   } catch (error) {
     missed.push(`${code(lockfile)}: ${error.message}`);
     continue;
   }
+  if (wrong.length) {
+    broken.push(...wrong.map((line) => `- ${code(lockfile)}: ${line}`));
+    continue;
+  }
   const origin = old === lockfile ? "" : ` (was ${code(old)})`;
-  audited.push(`- ${code(lockfile)}${origin}: ${was.size} vulnerable package(s) before, ${is.size} after`);
+  audited.push(`- ${code(lockfile)}${origin}: ${was.size} vulnerable package(s) before, ${is.size} after, and npm ci installs it as written`);
   for (const [name, { advisories, copies }] of is) {
     remaining.push(`- ${code(name)} in ${code(lockfile)}: ${[...advisories].map(code).join(", ")}`);
     remaining.push(...[...copies].map(([node, version]) => `  - ${code(node)} ${code(version)}`));
@@ -191,7 +265,7 @@ for (const lockfile of lockfiles) {
 }
 fs.rmSync(scratch, { recursive: true, force: true });
 
-if (audited.length === 0 && missed.length === 0) missed.push("there is no lockfile this check knows");
+if (audited.length + missed.length + broken.length === 0) missed.push("there is no lockfile this check knows");
 if (audited.length > 0 && remaining.length + cleared.length === 0) {
   missed.push("npm audit found nothing before the change either, so it says nothing about these alerts");
 }
@@ -200,6 +274,9 @@ const packages = remaining.filter((line) => line.startsWith("- ")).length;
 let verdict = `npm audit finds ${packages} vulnerable package(s) left in ${audited.length} npm lockfile(s).`;
 if (audited.length === 0) verdict = "NOT CHECKED: no code has looked at what is still vulnerable.";
 else if (missed.length > 0) verdict = `NOT FULLY CHECKED. ${verdict}`;
+if (broken.length) {
+  verdict = `NOT FIXED: npm ci does not install what a lockfile says.${audited.length ? ` ${verdict}` : ""}`;
+}
 
 const section = (title, lines) => (lines.length ? ["", title, "", ...lines] : []);
 const commits = git("rev-list", "--count", `${base}..HEAD`).toString().trim();
@@ -208,6 +285,7 @@ const text = [
   "Only npm lockfiles were read. Other ecosystems and GitHub Actions are unchecked, named below or not.",
   `Compared base ${code(base)} with ${code(head)}, ${commits} commit(s) later.`,
   ...section("Added by this change:", added),
+  ...section("npm ci does not install what the lockfile says:", broken),
   ...section("Not checked:", missed.map((line) => `- ${line}`)),
   ...section("Checked:", audited),
   ...section("Still vulnerable, with every installed copy:", remaining),
@@ -219,5 +297,9 @@ if (added.length) {
   console.error("This change brings in advisories or vulnerable copies that were not there before. Move to a");
   console.error("version without them, or undo that package's change and leave its alert.\n");
 }
+if (broken.length) {
+  console.error("npm ci, in a clean copy, refuses a lockfile or installs other versions than it names. Make the");
+  console.error("change with npm itself (npm install, npm update, or overrides in package.json), not by editing the lockfile.\n");
+}
 console.error(text);
-process.exitCode = added.length ? 1 : missed.length ? 3 : 0;
+process.exitCode = added.length + broken.length ? 1 : missed.length ? 3 : 0;

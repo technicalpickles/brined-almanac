@@ -80,7 +80,9 @@ reason. Never edit a test to make it pass.
 - List every copy of every package again, from the final lockfile, and compare
   each with its target. For npm, run `npm audit --package-lock-only` too. A
   check after this step runs it, and fails if the change added an advisory or
-  another vulnerable copy.
+  another vulnerable copy. It also runs `npm ci` in a clean copy, and fails if
+  npm refuses the lockfile or installs other versions than it names. Make
+  every move with npm itself, never by editing the lockfile.
   A copy below the target that the audit doesn't flag may be on a version line
   the advisory doesn't cover. Leave it, and say that.
 - Install from the lockfile (`npm ci` or its equivalent), then run the same

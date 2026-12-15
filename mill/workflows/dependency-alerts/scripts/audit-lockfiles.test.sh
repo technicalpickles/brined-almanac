@@ -25,6 +25,15 @@ cat >"$TMP/bin/npm" <<'STUB'
 #!/usr/bin/env node
 const fs = require("node:fs");
 if (process.argv[2] === "--version") return console.log("0.0.0-stub");
+// ci installs exactly what the lockfile names. audit-lockfiles.ci.test.sh runs the real one.
+if (process.argv[2] === "ci") {
+  const lock = JSON.parse(fs.readFileSync(fs.existsSync("npm-shrinkwrap.json") ? "npm-shrinkwrap.json" : "package-lock.json"));
+  for (const [at, { name, version }] of Object.entries(lock.packages).filter(([at]) => at.includes("node_modules/"))) {
+    fs.mkdirSync(at, { recursive: true });
+    fs.writeFileSync(`${at}/package.json`, JSON.stringify({ name: name ?? at.split("node_modules/").pop(), version }));
+  }
+  return;
+}
 const report = (vulnerabilities) => console.log(JSON.stringify({ auditReportVersion: 2, vulnerabilities }));
 // npm reports a clean audit when it is offline, and when the registry answers {}. A flag beats .npmrc.
 const rc = fs.existsSync(".npmrc") ? fs.readFileSync(".npmrc", "utf8") : "";

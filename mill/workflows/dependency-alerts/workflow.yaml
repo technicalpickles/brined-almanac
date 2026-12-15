@@ -12,7 +12,8 @@
 #
 # What is code and what is the model's word:
 #   code   the commit exists and the tree is clean. For npm lockfiles, what
-#          npm audit still finds, and that the change added nothing vulnerable.
+#          npm audit still finds, that the change added nothing vulnerable,
+#          and that npm ci installs the versions the lockfile names.
 #          The pull request has its sections and nothing on a list of words
 #          that would give away a secret alert.
 #   model  which alerts the node lists, which of them were cleared, why the
@@ -178,7 +179,8 @@ steps:
     retries: 0
     timeout: 2m
 
-  # Fails when the change adds an advisory or a vulnerable copy. Reports what is still vulnerable,
+  # Fails when the change adds an advisory or a vulnerable copy, or when npm ci
+  # refuses the lockfile or installs other versions. Reports what is still vulnerable,
   # because some alerts can't be fixed yet. Exit 3 is "could not check all of
   # it": the run goes on, the ledger keeps the 3, and the report opens with it.
   # It has write because a machine's checkout is read-only without it, and the

@@ -3,13 +3,15 @@
 # is still vulnerable to .git/dependency-audit.md for the person at the gate.
 #
 #   exit 0  every lockfile was audited, and the change added nothing vulnerable
-#   exit 1  the change added an advisory or a vulnerable copy; stderr is the
-#           next prompt
+#   exit 1  the change added an advisory or a vulnerable copy, or npm ci in a
+#           clean copy refuses a lockfile or installs other versions than it
+#           names; stderr is the next prompt
 #   exit 3  something could not be audited, and the report says what
 #
 # The node is out of a check's reach, so this cannot say which alerts were
-# fixed. It says what npm audit finds. What was there before and still is
-# only gets reported, because some alerts can't be fixed yet.
+# fixed. It says what npm audit finds, once npm ci has shown that npm installs
+# what the lockfile says. What was there before and still is only gets
+# reported, because some alerts can't be fixed yet.
 #
 # The base comes from origin/HEAD, which a session with a shell can move. So
 # the report names it, for a person to compare with the default branch.
