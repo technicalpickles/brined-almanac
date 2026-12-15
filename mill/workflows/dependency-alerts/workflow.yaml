@@ -1,30 +1,39 @@
 # dependency-alerts: work the node almanac's security-alerts workflow files,
 # and hand back a pull request a person merges.
 #
-# Derived from steading-ai/mill's workflows/quick-fix at a9e2626. Kept from
-# it: toolchain, commit, clean-tree and pr (the last with its own body
-# rules). Replaced: gather-context and implement became read-alerts and
-# fix-alerts. Changed: the last step is a gate with no auto policy that
-# closes on the person's answer, so mill never merges and never catches the
-# branch up on its own. quick-fix's `merge` auto-approves and then merges.
+# Derived from steading-ai/mill's workflows/quick-fix at a9e2626. toolchain
+# and clean-tree are its steps, and commit and pr are too, with their own
+# rules for this job. read-alerts and fix-alerts replace gather-context and
+# implement. audit and audit-report are new. The last step is a gate with no
+# auto policy, so a person merges. quick-fix's merges by itself.
 #
-# The node's alert list is a fenced block almanac labels untrusted. It is
-# data. Every instruction, and the definition of done, lives in the skills
-# below, never in the node.
+# Run it with --workflow-dir pointing at this directory. mill finds scripts/
+# only there, and stops at clean-tree without it.
 #
-# mill gives a check step nothing from the node: a check is an argv run in
-# the workspace, with no node text in its environment, arguments or
-# templates, and no verb reads the node. So nothing here compares the alert
-# list with the lockfile in code. read-alerts and fix-alerts do it, and the
-# gate shows a person the result. clean-tree is the one deterministic check.
+# What is code and what is the model's word:
+#   code   the commit exists and the tree is clean. For npm lockfiles, what
+#          npm audit still finds, and that the change added no advisory.
+#   model  which alerts the node lists, which of them were cleared, why the
+#          rest were left, and that the build and tests passed. mill gives a
+#          check nothing from the node, so no check can judge those.
+#   person the merge. mill never asks the forge whether it happened.
 #
-# Not enforced here: the untrusted-input clause of the worker contract
-# (docs/workflows.md). All steps share one session, so the node text sits in
-# the context of the step that has a shell, and that shell reaches the
-# network through mill's proxy. The tool lists narrow it, nothing more.
+# The node carries text from outside, and nothing here contains it. Every
+# skill step resumes one session and gets the node in its prompt, so the
+# steps with a shell have read it too. On mill's default local workspace that
+# shell is the worker's own account, with its HOME and its network. mill's
+# docs call that backend a test backend. --workspace machine runs the steps
+# in a container, and still lets them reach the network. docs/workflows.md
+# says what this lacks against the worker contract.
+#
+# tools.allow only answers permission prompts. tools.deny is what takes a
+# tool away, so that is the list that limits a step. It names the tools this
+# was written against: a new one in a later Claude Code is allowed until it is
+# added, and so is an MCP server the host mounts on every step.
 name: dependency-alerts
 scope: org
 steps:
+  # Runs only on a machine. The local workspace skips it and tells no one.
   - name: toolchain
     kind: preparatory
     check:
@@ -49,10 +58,30 @@ steps:
         model: sonnet
         effort: medium
         tools:
-          allow:
-            - Glob
-            - Grep
-            - Read
+          allow: [Glob, Grep, Read]
+          # No shell, no writing, no web, no subagents.
+          deny: &read-only
+            - Agent
+            - Bash
+            - CronCreate
+            - DesignSync
+            - Edit
+            - EnterWorktree
+            - ExitWorktree
+            - LSP
+            - Monitor
+            - NotebookEdit
+            - RemoteTrigger
+            - SendMessage
+            - Skill
+            - Task
+            - TaskOutput
+            - TaskStop
+            - ToolSearch
+            - WebFetch
+            - WebSearch
+            - Workflow
+            - Write
     retries: 2
     timeout: 15m
 
@@ -70,13 +99,25 @@ steps:
         model: sonnet
         effort: high
         tools:
-          allow:
-            - Bash
-            - Edit
-            - Glob
-            - Grep
-            - Read
-            - Write
+          allow: [Bash, Edit, Glob, Grep, Read, Write]
+          # A shell, so the network with it. No web tools and no subagents.
+          deny: &no-web-no-agents
+            - Agent
+            - CronCreate
+            - DesignSync
+            - EnterWorktree
+            - ExitWorktree
+            - LSP
+            - Monitor
+            - NotebookEdit
+            - RemoteTrigger
+            - SendMessage
+            - Skill
+            - Task
+            - ToolSearch
+            - WebFetch
+            - WebSearch
+            - Workflow
     retries: 3
     timeout: 2h
 
@@ -91,6 +132,9 @@ steps:
       claude:
         model: sonnet
         effort: medium
+        tools:
+          allow: [Bash, Glob, Grep, Read]
+          deny: *no-web-no-agents
     retries: 2
     timeout: 15m
 
@@ -110,6 +154,51 @@ steps:
     retries: 0
     timeout: 2m
 
+  # Fails when the change adds an advisory. Reports what is still vulnerable,
+  # because some alerts can't be fixed yet. Exit 3 is "could not check all of
+  # it": the run goes on, the ledger keeps the 3, and the report opens with it.
+  # It has write because a machine's checkout is read-only without it, and the
+  # report goes in .git.
+  - name: audit
+    kind: check
+    check:
+      command:
+        - scripts/audit-lockfiles
+      exit:
+        - 0
+        - 3
+      stdout: none
+      feedback: revise
+    evidence: exit
+    capabilities:
+      - write
+      - exec
+    on_failure: revise fix-alerts
+    retries: 0
+    timeout: 15m
+
+  # Carries the check's report to the gate. A gate can quote an artifact and
+  # not a check's output, and only a skill step can attach one. mill reads the
+  # file itself, so what the gate shows is what the script wrote.
+  - name: audit-report
+    kind: skill
+    session: implement
+    skill: audit-report
+    evidence: artifact
+    artifact:
+      path: .git/dependency-audit.md
+    capabilities:
+      - read
+    harness:
+      claude:
+        model: sonnet
+        effort: medium
+        tools:
+          allow: [Glob, Grep, Read]
+          deny: *read-only
+    retries: 1
+    timeout: 10m
+
   - name: pr
     kind: skill
     session: implement
@@ -121,32 +210,52 @@ steps:
       claude:
         model: sonnet
         effort: medium
+        tools:
+          allow: [Bash, Glob, Grep, Read]
+          deny: *no-web-no-agents
     retries: 2
     timeout: 15m
 
   # A person decides. No auto policy, ever: scripts/check-mill-gates in this
-  # repository fails if one appears under mill/workflows. The step closes on
-  # the gate's answer, not on the forge's checks, so mill neither merges nor
-  # pushes a catch-up. The person merges, or the repository's rules do.
+  # repository fails if one appears under mill/workflows.
+  #
+  # Completing the gate completes the finding. mill does not look at the forge
+  # first, and has no way to refuse, so the ask has to say it.
   - name: merge-decision
     kind: gate
     gate:
       ask:
-        title: 'Merge {{.NodeRef}}?'
+        title: 'Merge the pull request for {{.NodeRef}}, then complete this'
         body: |
-          {{.NodeRef}} ({{.NodeTitle}}) has a pull request.
-
           Pull request: {{.PullRequest}}
+          Finding: {{.NodeRef}} ({{.NodeTitle}})
 
-          Read what moved, what was left and why, and what was not tested in
-          the pull request body. Check the lockfile diff against the alerts
-          yourself: mill checked only that the tree is clean.
+          Merge the pull request first. Then complete THIS node, not
+          {{.NodeRef}}.
 
-          mill does not merge. Merge the pull request or close it, then
-          complete this node to finish the run. Drop it to leave the branch
-          open; the run records the denial on {{.NodeRef}} and stops.
-      deny_result: Merge denied by a person; the branch and its pull request are left open.
+          What each action does:
+
+          - Complete this node: mill marks {{.NodeRef}} done, merged or not. It
+            does not check. Every alert on it is then off the backlog, the ones
+            that were left included, so file what still needs doing first.
+          - Close {{.NodeRef}} instead, either way: mill ends the run, closes
+            the pull request and deletes its branch.
+          - `mill restart {{.NodeRef}}`: the same, but {{.NodeRef}} stays open
+            for a new run.
+          - Drop this node: don't. Under `mill work` nothing picks the run up
+            again, and {{.NodeRef}} stays open and stuck. Reopen this node to
+            undo it.
+          - At a `mill run` prompt: merge, then answer y. Any other answer also
+            marks {{.NodeRef}} done, and leaves the pull request open.
+
+          To turn the work down, close {{.NodeRef}} or restart it.
+
+          Before you merge, compare two accounts. The model's is the Left
+          section of the pull request, and in full the fix-alerts artifact on
+          {{.NodeRef}}, which also has any secret alert. Code's is below: what
+          the audit found in the lockfiles. It can't see the alert list.
+
+          {{artifact "audit-report" | head 80}}
+      deny_result: A person answered no. The pull request was left open and not merged by this run, so its alerts are not fixed.
     evidence: gate
-    on_failure: revise fix-alerts
-    retries: 1
     timeout: 168h

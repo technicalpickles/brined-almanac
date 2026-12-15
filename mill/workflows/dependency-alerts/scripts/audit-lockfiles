@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Audit the npm lockfiles before and after the run's commits, and write what
+# is still vulnerable to .git/dependency-audit.md for the person at the gate.
+#
+#   exit 0  every lockfile was audited, and the change added no advisory
+#   exit 1  the change added an advisory; stderr is the next prompt
+#   exit 3  something could not be audited, and the report says what
+#
+# The node is out of a check's reach, so this cannot say which alerts were
+# fixed. It says what npm audit finds. What was there before and still is
+# only gets reported, because some alerts can't be fixed yet.
+#
+# The report is under .git so that writing it leaves the tree clean.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+cd "$(git rev-parse --show-toplevel)"
+report=.git/dependency-audit.md
+rm -f "$report"
+
+not_checked() {
+  printf 'NOT CHECKED: %s. No code has looked at what is still vulnerable.\n' "$1" >"$report"
+  cat "$report" >&2
+  exit 3
+}
+
+base=$(git merge-base HEAD origin/HEAD 2>/dev/null) || not_checked "no base commit to compare with"
+{ npm --version && node --version; } >/dev/null 2>&1 || not_checked "npm does not run here"
+
+exec node "$here/audit-lockfiles.cjs" "$base" "$report"

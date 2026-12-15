@@ -44,32 +44,84 @@ steps:
 root=$(fixture clean "$clean")
 "$here/check-mill-gates" "$root" >/dev/null || fail "a gate with no auto key failed"
 
-# Comments, and words that merely contain "auto", are not the key.
-root=$(fixture comments "$clean
-    # auto: true would be wrong here
+# Comments, body text, and words that merely contain "auto", are not the key.
+root=$(fixture prose "name: x # auto: true is banned
+steps:
   - name: automatic
-    kind: check
-    check:
-      command: [scripts/autofix]
-    note: this is not auto-approved")
-"$here/check-mill-gates" "$root" >/dev/null || fail "a comment or a longer word tripped the check"
+    kind: gate
+    gate:
+      ask:
+        title: 'Merge, auto: no?'
+        body: |
+          Nothing here is automatic.
+          auto: true
+      # auto: true would be wrong here
+    evidence: gate")
+"$here/check-mill-gates" "$root" >/dev/null || fail "a comment, body text or a longer word tripped the check"
 
 # Block style, the way quick-fix writes it.
 expect_red block "$clean
+    gate2:
       auto: true"
-# A policy that is not the literal true.
+# A policy that is not the literal true, and a false one: both are still the key.
 expect_red predicate "$clean
+    gate2:
       auto: verdict.decision == approve"
+expect_red falsey "$clean
+    gate2:
+      auto: false"
 # Flow style.
 expect_red flow 'name: x
 steps:
   - {name: m, kind: gate, gate: {ask: {title: Merge?}, auto: true}}'
-# A quoted key.
-expect_red quoted "$clean
+# Every other way YAML can spell the key.
+gate='name: x
+steps:
+  - kind: gate
+    gate:'
+expect_red quoted "$gate
       \"auto\": true"
-# A false value is still the key.
-expect_red falsey "$clean
-      auto: false"
+expect_red explicit "$gate
+      ? auto
+      : true"
+expect_red escaped "$gate
+      \"\\x61uto\": true"
+expect_red tagged "$gate
+      !!binary YXV0bw==: true"
+expect_red aliased "note: &k auto
+$gate
+      *k : true"
+expect_red merged "defaults: &d {auto: true}
+$gate
+      <<: *d"
+expect_red second-document "$clean
+---
+auto: true"
+
+# expect_fail NAME ROOT WANT passes when the check refuses ROOT and says WANT.
+expect_fail() {
+  local out
+  if out=$("$here/check-mill-gates" "$2" 2>&1); then
+    fail "$1: passed: $out"
+  fi
+  [[ $out == *"$3"* ]] || fail "$1: expected '$3', got: $out"
+}
+
+# A link is refused, whether it is the file or the directory holding it, and even beside a clean one.
+auto=$(fixture elsewhere "$gate
+      auto: true")
+root=$(fixture linked-file "$clean")
+mkdir "$root/other"
+ln -s "$auto/wf/workflow.yaml" "$root/other/workflow.yaml"
+expect_fail linked-file "$root" "other/workflow.yaml: a symlink"
+root=$(fixture linked-dir "$clean")
+ln -s "$auto/wf" "$root/other"
+expect_fail linked-dir "$root" "other: a symlink"
+
+# A file that does not parse is not a pass.
+root=$(fixture broken "$clean
+   bad: [")
+expect_fail broken "$root" "wf/workflow.yaml: yaml:"
 
 # No workflows at all is a failure, so the check cannot go quiet by the directory moving.
 mkdir -p "$TMP/empty"

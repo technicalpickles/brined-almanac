@@ -11,6 +11,11 @@ to exist and be reachable on the run's branch.
 You are running unattended. Nothing here waits for confirmation: stage,
 write the message, and commit.
 
+If fix-alerts changed nothing, there is nothing to commit. Don't make an empty
+commit or a token change. Say that there is nothing to commit and list why each
+alert was left. The step fails, and after its retries mill asks a person, who
+sees what you said.
+
 ## Constraints
 
 - **Never `git add` or `git commit` yourself.** The workspace commits, through
@@ -46,9 +51,6 @@ Stage the files the change is made of, by path. Include:
 
 - Files the previous step edited.
 - Generated files the project commits, if the change regenerated them.
-- `docs/plans/`, if a plan step wrote one: the plan belongs with the change it
-  planned, not left as an uncommitted file the clean-tree check has to answer
-  for.
 
 Exclude, and report rather than commit:
 
@@ -71,6 +73,7 @@ Conventional Commits:
 - Subject in the present tense, ≤72 characters, no trailing period.
 - The body says **why**. The diff already says what.
 - Wrap the body at 80 columns.
+- Never mention a secret alert. The repository may be public.
 - Name the node the change is for, so the commit points back at its work
   order.
 
