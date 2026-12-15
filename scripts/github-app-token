@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Print one GitHub App installation token, narrowed to a single repo, on stdout and nothing else.
-#   scripts/github-app-token <repo>
-# Reads the App's client ID and private key from the almanac-runner vault (docs/superpowers/specs/
-# 2026-12-07-almanac-github-app-design.md). The key stays in an unexported shell variable and
-# reaches openssl through a file descriptor; the JWT reaches curl on stdin. Neither touches argv,
-# the environment, or disk. Needs bash, openssl, jq, curl and op.
+#   scripts/github-app-token [--vault <vault>] [--permissions <name=level,...>] <repo>
+#   scripts/github-app-token [--vault <vault>] --check
+# --check mints nothing: it signs in as the App and prints its name, permissions and installations.
+# Reads the App's client ID and private key from the github-app item of the vault (docs/superpowers/
+# specs/2026-12-07-almanac-github-app-design.md). The defaults are farmhand's; mill's are in
+# scripts/mill-token. The key stays in an unexported shell variable and reaches openssl through a
+# file descriptor; the JWT reaches curl on stdin. Neither touches argv, the environment, or disk.
+# Needs bash, openssl, jq, curl and op.
 set -euo pipefail
 
 owner=technicalpickles
@@ -12,15 +15,37 @@ api=https://api.github.com
 
 die() { echo "github-app-token: $*" >&2; exit 1; }
 
-[[ $# -eq 1 && $1 =~ ^[A-Za-z0-9._-]+$ ]] || die "usage: github-app-token <repo> (letters, digits, . _ - only)"
-repo=$1
+vault=almanac-runner
+permissions=issues=write,contents=read,pull_requests=read,metadata=read
+check=''
+while [[ ${1:-} == --* ]]; do
+  if [[ $1 == --check ]]; then check=1; shift; continue; fi
+  [[ $# -ge 2 ]] || die "$1 needs a value"
+  case $1 in
+    --vault) vault=$2 ;;
+    --permissions) permissions=$2 ;;
+    *) die "unknown option $1" ;;
+  esac
+  shift 2
+done
+[[ $vault =~ ^[a-z0-9-]+$ ]] || die "--vault takes lowercase letters, digits and - only"
+[[ $permissions =~ ^[a-z_]+=(read|write)(,[a-z_]+=(read|write))*$ ]] || die "--permissions takes name=read or name=write, comma-separated"
+# Without it GitHub refuses any push that touches .github/workflows, so no caller may ask for it.
+[[ ,$permissions != *,workflows=* ]] || die "the workflows permission is never granted"
+
+if [[ -n $check ]]; then
+  [[ $# -eq 0 ]] || die "--check takes no repo"
+else
+  [[ $# -eq 1 && $1 =~ ^[A-Za-z0-9._-]+$ ]] || die "usage: github-app-token <repo> (letters, digits, . _ - only)"
+fi
+repo=${1:-}
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
-client_id=$(op read op://almanac-runner/github-app/client-id 2>/dev/null) \
-  || die "op could not read op://almanac-runner/github-app/client-id"
-key=$(op read op://almanac-runner/github-app/private-key.pem 2>/dev/null) \
-  || die "op could not read op://almanac-runner/github-app/private-key.pem"
+client_id=$(op read "op://$vault/github-app/client-id" 2>/dev/null) \
+  || die "op could not read op://$vault/github-app/client-id"
+key=$(op read "op://$vault/github-app/private-key.pem" 2>/dev/null) \
+  || die "op could not read op://$vault/github-app/private-key.pem"
 
 now=$(date +%s)
 header=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | b64url)
@@ -28,7 +53,7 @@ claims=$(jq -cn --argjson iat "$((now - 60))" --argjson exp "$((now + 540))" --a
   '{iat: $iat, exp: $exp, iss: $iss}' | b64url)
 signature=$(printf '%s.%s' "$header" "$claims" \
   | openssl dgst -sha256 -sign <(printf '%s\n' "$key") -binary | b64url) \
-  || die "openssl could not sign the JWT; is op://almanac-runner/github-app/private-key.pem a PEM private key?"
+  || die "openssl could not sign the JWT; is op://$vault/github-app/private-key.pem a PEM private key?"
 jwt=$header.$claims.$signature
 
 # api_call <step> <curl args...>: prints the response body, or dies naming the step.
@@ -36,7 +61,7 @@ api_call() {
   local step=$1 resp code body hint=
   shift
   resp=$(printf 'Authorization: Bearer %s\n' "$jwt" \
-    | curl -sS -H @- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+    | curl -sS --max-time 30 -H @- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
       -w '\n%{http_code}' "$@") || die "$step: request failed (network or TLS)"
   code=${resp##*$'\n'}
   body=${resp%$'\n'*}
@@ -47,11 +72,22 @@ api_call() {
   printf '%s' "$body"
 }
 
+if [[ -n $check ]]; then
+  app=$(api_call "signing in as the App" "$api/app")
+  installations=$(api_call "listing the App's installations" "$api/app/installations")
+  jq -er '"app: \(.slug)", "permissions: \(.permissions | to_entries | map("\(.key)=\(.value)") | sort | join(","))"' <<<"$app" \
+    || die "signing in as the App: unexpected response"
+  jq -er 'if length == 0 then "installed on: nothing"
+    else "installed on: \(map("\(.account.login) (\(.repository_selection) repositories)") | join(", "))" end' <<<"$installations" \
+    || die "listing the App's installations: unexpected response"
+  exit
+fi
+
 installation=$(api_call "looking up the installation for $owner" "$api/users/$owner/installation")
 installation_id=$(jq -er '.id' <<<"$installation") || die "looking up the installation for $owner: no id in the response"
 
-payload=$(jq -cn --arg repo "$repo" '{
+payload=$(jq -cn --arg repo "$repo" --arg permissions "$permissions" '{
   repositories: [$repo],
-  permissions: {issues: "write", contents: "read", pull_requests: "read", metadata: "read"}}')
+  permissions: ($permissions | split(",") | map(split("=") | {(.[0]): .[1]}) | add)}')
 minted=$(api_call "minting a token for $repo" -X POST -d "$payload" "$api/app/installations/$installation_id/access_tokens")
 jq -er '.token' <<<"$minted" || die "minting a token for $repo: no token in the response"

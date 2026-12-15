@@ -1,0 +1,32 @@
+# A GitHub App token for mill on one repository: mill-token@<repo>.service, in the mill-runner VM.
+# scripts/mill-vm-bootstrap installs it.
+#
+# A unit that runs mill names this one in BindsTo= and After=. systemd then starts this first, stops
+# mill if the token can't be kept fresh, and stops this, token and all, once nothing needs it.
+[Unit]
+Description=GitHub App token for mill on %i
+StopWhenUnneeded=yes
+# No token without the firewall.
+Requires=nftables.service
+After=nftables.service
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/local/lib/mill-token/mill-token %i
+# Only root can read it. Not LoadCredential=, which OrbStack's machines switch off, with
+# ProtectSystem=, PrivateTmp= and most of that family (/run/systemd/system/service.d).
+Environment=OP_TOKEN_FILE=/etc/mill-token/op-token
+# /run/mill-token/<repo>/forge-token, root:mill 0640. systemd removes the directory at the end,
+# however the end came.
+Group=mill
+UMask=0027
+RuntimeDirectory=mill-token/%i
+RuntimeDirectoryMode=0750
+# op's files and bash's temporary ones, out of mill's reach.
+StateDirectory=mill-token
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/mill-token TMPDIR=/var/lib/mill-token
+CapabilityBoundingSet=
+TimeoutStartSec=3min
+TimeoutStopSec=45s

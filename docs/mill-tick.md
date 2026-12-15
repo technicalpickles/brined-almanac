@@ -19,7 +19,7 @@ There is no sandbox, by choice ([ADR 0004](adrs/0004-run-stock-mill-behind-a-tic
 3. `mill` is on `PATH`, `MILL_SIDECAR` is the absolute path of its built sidecar, and Claude is logged in for the account.
 4. skift answers on a unix socket on that host: `$SKIFT_SOCKET`, or `/run/skift/skift.sock`. mill doesn't use skift's `address` setting. The tick checks that the node behind that socket is the one it judged.
 5. The repository's skift project has the repository's name, and its `vcs_url` is the plain address of the repository on GitHub, like `https://github.com/technicalpickles/name`. mill opens the pull request there. The tick refuses a `vcs_url` with a trailing slash or in another case.
-6. The GitHub App and `scripts/github-app-token` grant what a push and a pull request need. Today the token can write issues and only read code and pull requests, so the run would fail at its `pr` step.
+6. The token can push and open a pull request. mill has a GitHub App of its own for that, and `mill-token@<repo>.service` in the mill-runner VM mints its tokens with contents and pull requests write ([the runbook](runbooks/mill-runner.md#the-token)). The tick still mints with farmhand's defaults, which only read code and pull requests, until it takes the token root delivers, as the runbook says.
 7. The transcripts directory (`ALMANAC_BUDGET_TRANSCRIPTS`) holds transcripts. With none, the tick refuses to guess that nobody is working.
 8. The repository declares `fair_game` and `untrusted_input`, with the gap above accepted.
 
