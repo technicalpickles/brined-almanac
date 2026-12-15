@@ -38,23 +38,51 @@ impl Nodes {
     /// Every `almanac` node in `project`, in any status, that links a Bugsink issue. A failed
     /// page fails the whole read: a half-read project would let an older item look newest.
     pub async fn linked(&self, project: &str) -> Result<Vec<Linked>, String> {
+        let filter = json!({"projects": [project], "labels": [LABEL]});
+        let mut out = Vec::new();
+        for node in self.list(project, filter, "VIEW_FULL", false).await? {
+            out.extend(linked_from(project, &node)?);
+        }
+        Ok(out)
+    }
+
+    /// The titles of the open `almanac` nodes in `project`. A project skift has never heard of
+    /// has none, since the tracker creates it on the first filing. Any other failure, and any
+    /// failed page, fails the read, so a caller never takes a half-read list for the whole one.
+    pub async fn open_titles(&self, project: &str) -> Result<Vec<String>, String> {
+        let filter = json!({"projects": [project], "labels": [LABEL], "status": "STATUS_OPEN"});
+        let nodes = self.list(project, filter, "VIEW_SUMMARY", true).await?;
+        Ok(nodes
+            .iter()
+            .filter_map(|node| node["title"].as_str().map(str::to_string))
+            .collect())
+    }
+
+    /// Every page of `ListNodes` for `filter`.
+    async fn list(
+        &self,
+        project: &str,
+        filter: Value,
+        view: &str,
+        missing_is_empty: bool,
+    ) -> Result<Vec<Value>, String> {
         let mut out = Vec::new();
         let mut token = String::new();
         loop {
             let list = json!({
-                "filter": {"projects": [project], "labels": [LABEL]},
+                "filter": filter,
                 "pageSize": PAGE,
                 "pageToken": token,
-                "view": "VIEW_FULL",
+                "view": view,
             });
-            let page = self
-                .client
-                .call("ListNodes", &list)
-                .await
-                .map_err(|failure| failure.during(&format!("listing the nodes of {project}")).0)?;
-            for node in page["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
-                out.extend(linked_from(project, node)?);
-            }
+            let page = match self.client.call("ListNodes", &list).await {
+                Ok(page) => page,
+                Err(failure) if missing_is_empty && failure.is_not_found() => return Ok(vec![]),
+                Err(failure) => {
+                    return Err(failure.during(&format!("listing the nodes of {project}")).0);
+                }
+            };
+            out.extend(page["nodes"].as_array().cloned().unwrap_or_default());
             // The wire says `next_page_token`; the camel-case spelling is proto-JSON's other form.
             let next = page["next_page_token"]
                 .as_str()

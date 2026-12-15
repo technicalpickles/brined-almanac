@@ -17,6 +17,10 @@ struct State {
     clock: String,
     /// Makes `ListNodes` answer with a Connect error.
     broken: bool,
+    /// Makes `ListNodes` of these projects answer with a Connect error.
+    broken_projects: BTreeSet<String>,
+    /// Makes `ListNodes` of a project nothing created answer `not_found`, as the live service does.
+    strict_projects: bool,
 }
 
 pub struct Skift {
@@ -89,6 +93,20 @@ impl Skift {
         self.state.lock().unwrap().broken = broken;
     }
 
+    /// Answers `not_found` for the listing of a project that holds no node and was not created.
+    pub fn strict_projects(&self) {
+        self.state.lock().unwrap().strict_projects = true;
+    }
+
+    /// Breaks the listing of one project only.
+    pub fn break_project(&self, project: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .broken_projects
+            .insert(project.to_string());
+    }
+
     /// What a person or worker does to a node: completes it (`done`) or drops it.
     pub fn finish(&self, reference: &str, status: &str) {
         let mut state = self.state.lock().unwrap();
@@ -121,6 +139,18 @@ impl Skift {
         state.nodes.push(node);
     }
 
+    /// Adds a node with a title, and no body when `body` is `None`, as one imported from another
+    /// backlog arrives.
+    pub fn add_titled(&self, project: &str, title: &str, body: Option<&str>, labels: &[&str]) {
+        self.add(project, body.unwrap_or_default(), labels);
+        let mut state = self.state.lock().unwrap();
+        let node = state.nodes.last_mut().expect("just added");
+        node["title"] = json!(title);
+        if body.is_none() {
+            node.as_object_mut().unwrap().remove("body");
+        }
+    }
+
     /// Every node, in the order filed.
     pub fn nodes(&self) -> Vec<Value> {
         self.state.lock().unwrap().nodes.clone()
@@ -145,7 +175,15 @@ fn answer(state: &mut State, method: &str, request: Value) -> (&'static str, Val
                 .insert(request["slug"].as_str().unwrap().to_string());
             ("200 OK", json!({"project": {}}))
         }
-        "ListNodes" if state.broken => ("503 Service Unavailable", json!({"code": "unavailable"})),
+        "ListNodes"
+            if state.broken || state.broken_projects.contains(&project_filter(&request)) =>
+        {
+            ("503 Service Unavailable", json!({"code": "unavailable"}))
+        }
+        "ListNodes" if state.strict_projects && unknown_project(state, &request) => (
+            "404 Not Found",
+            json!({"code": "not_found", "message": "project not found"}),
+        ),
         "ListNodes" => ("200 OK", list(state, &request)),
         "ApplyPatch" => {
             let op = &request["ops"][0];
@@ -167,6 +205,23 @@ fn answer(state: &mut State, method: &str, request: Value) -> (&'static str, Val
         }
         _ => ("404 Not Found", json!({"code": "unimplemented"})),
     }
+}
+
+fn project_filter(request: &Value) -> String {
+    request["filter"]["projects"][0]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The live service answers `not_found` for a project that does not exist. A project exists once
+/// it is created or holds a node.
+fn unknown_project(state: &State, request: &Value) -> bool {
+    request["filter"]["projects"].as_array().is_some_and(|all| {
+        all.iter().filter_map(Value::as_str).any(|p| {
+            !state.projects.contains(p) && !state.nodes.iter().any(|n| n["project"] == json!(p))
+        })
+    })
 }
 
 /// Skift's `NodeFilter` for the fields the tracker and the reader send, paged by offset.
