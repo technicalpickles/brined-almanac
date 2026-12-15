@@ -34,9 +34,11 @@ There is no sandbox, by choice. mill runs as it is on its `main`.
 
 A run that reaches the six hours is stopped like any other ([below](#when-a-tick-is-stopped)), and the tick exits 1. Finished steps are kept. Once the lease is given back or has expired, a later tick resumes the run at the step that was cut off, with another six hours. Retries can use up the limit, and nothing checks the timeouts before a run. The test for the script does.
 
-A run ends well when the node is closed or waits on a gate. Every other run counts as bad, whatever the cause. That includes a run you stopped, a finished run whose node skift couldn't show afterwards, and a run on a Mac that slept past a limit, because the limits go by the clock on the wall.
+A run ends well when the node is closed or waits at the workflow's gate. Every other run counts as bad, whatever the cause. That includes a run you stopped, a finished run whose node skift couldn't show afterwards, and a run on a Mac that slept past a limit, because the limits go by the clock on the wall.
 
 At the workflow's gate mill exits, and the node is blocked until a person answers. Until then the tick refuses the repository, even if the backlog has a newer finding for it. After the answer, a later tick resumes the run, and mill closes the node. almanac files no second finding while one is open, but if the backlog does have a newer one, the tick takes that one, and never goes back to the older node. The older node stays open with its gate answered, so close it by hand once its pull request is merged.
+
+When a step runs out of retries, mill parks the run: it files a gate of its own that asks a person what to do, and exits 0. The node is blocked the same way, but the tick logs the run as `parked`, exits 1 and counts it as bad.
 
 To let a node past the three-run limit, move `ticks.jsonl` aside once you know why it failed. A new finding for the same repository starts from zero.
 
@@ -60,6 +62,6 @@ What it can't do:
 A tick that takes a node to run also writes:
 
 - `start`, just before mill starts. A `start` without an `outcome` is a tick that was killed outright.
-- `outcome`: `done`, `waiting` (blocked, normally on the gate), `unfinished`, `failed`, `killed`, or `not started` when a check or the token failed first. mill exits 0 for the first three, so the tick reads the node to tell them apart.
+- `outcome`: `done`, `waiting` (at the workflow's gate), `parked`, `unfinished`, `failed`, `killed`, or `not started` when a check or the token failed first. mill exits 0 for the first four, so the tick reads the node, and for a blocked one asks `mill logs --follow`, whose exit status is 3 for a waiting run and 4 for a parked one. Any other answer is logged as `unfinished`.
 
 If a line in the log isn't one the tick can read, every tick that gets past the budget rule stops with exit status 1, whatever the repository, because it can't count earlier runs. A full disk or a power cut can leave a half-written line. The error names the line: delete it, and the next tick works again.
