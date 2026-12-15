@@ -21,6 +21,7 @@ fail() {
 mkdir "$TMP/bin"
 cat >"$TMP/bin/curl" <<'STUB'
 #!/usr/bin/env bash
+[[ $1 == -q ]] || { echo "curl would read the account's .curlrc"; exit 2; }
 verb=${*: -1}
 verb=${verb##*/}
 echo "$verb" >>"$CALLS"
@@ -138,6 +139,11 @@ grep -q 'the forge is away' "$TMP/stderr" || fail "the forge's answer is not in 
 git commit -q --allow-empty -m 'fix(deps): x' -m 'Alert 13 is a secret.'
 refused 'commit message' "$good"
 
+# A replacement ref shows git another message than the one that is pushed.
+git replace HEAD "$(git commit-tree -p HEAD^ -m 'fix(deps): x' 'HEAD^{tree}')"
+refused 'commit message' "$good"
+git replace -d HEAD >/dev/null
+
 git reset -q --hard HEAD^
 
 # If git can't list the messages, that is not a pass.
@@ -170,6 +176,16 @@ gpgsig -----BEGIN PGP SIGNATURE-----\
  -----END PGP SIGNATURE-----' | git hash-object -t commit -w --stdin)"
 run 0 "$good"
 [[ ! -e $TMP/ran ]] || fail "a program in the git config ran"
+# In a partial clone, git fetches an object that is missing, and the config names the program that does it.
+git config core.repositoryformatversion 1
+git config extensions.partialClone origin
+git config remote.origin.promisor true
+git config remote.origin.uploadpack "$TMP/program"
+rm -f .git/packed-refs
+mkdir -p .git/refs/remotes/origin
+printf '1%.0s' {1..40} >.git/refs/remotes/origin/main
+refused 'no base commit' "$good"
+[[ ! -e $TMP/ran ]] || fail "a fetch ran a program in the git config"
 # Without a base there is no telling which messages are new.
 git remote remove origin
 refused 'no base commit' "$good"

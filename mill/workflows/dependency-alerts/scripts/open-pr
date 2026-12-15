@@ -12,8 +12,10 @@
 #
 # The session can write the checkout's git config, and this step holds a
 # token. So the commits are read with rev-list, which runs no program from
-# that config. git log can.
+# that config, and git may not fetch a missing object, which can run one.
+# Replacement refs are ignored, since a push sends the real commits.
 set -euo pipefail
+export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
 
 cd "$(git rev-parse --show-toplevel)"
 file=.git/dependency-pr.md
@@ -80,7 +82,7 @@ verb() {
   local request out pause
   request=$(cat)
   for pause in 5 20 0; do
-    if out=$(curl -sS --fail-with-body --max-time 300 --unix-socket "$WORKSPACE_SOCKET" \
+    if out=$(curl -q -sS --fail-with-body --max-time 300 --unix-socket "$WORKSPACE_SOCKET" \
       -H "Authorization: Bearer $STEP_TOKEN" -H 'Content-Type: application/json' \
       --data @- "http://mill/v1/$1" <<<"$request" 2>&1); then
       return 0
