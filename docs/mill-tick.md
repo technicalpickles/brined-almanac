@@ -14,11 +14,11 @@ There is no sandbox, by choice. mill runs as it is on its `main`.
 
 ## Before a first real run
 
-1. The `dependency-alerts` workflow is on `main` at `mill/workflows/dependency-alerts`. It comes from [its own pull request](https://github.com/technicalpickles/brined-almanac/pull/108), which merges first. Without the directory `--run` stops before it mints a token.
+1. The `dependency-alerts` workflow is on `main` at `mill/workflows/dependency-alerts`. It comes from [its own pull request](https://github.com/technicalpickles/brined-almanac/pull/108), and `--run` needs it. Without the directory, `--run` stops before it mints a token.
 2. That version of the workflow is pushed to mill's store, and the store (`mill serve`) is running. mill takes the steps from the store and the steps' scripts from the checkout, so push again when the directory changes. The tick can't tell when the two differ.
 3. `mill` is on `PATH`, `MILL_SIDECAR` is the absolute path of its built sidecar, and Claude is logged in for the account.
 4. skift answers on a unix socket on that host: `$SKIFT_SOCKET`, or `/run/skift/skift.sock`. mill doesn't use skift's `address` setting. The tick checks that the node behind that socket is the one it judged.
-5. The repository's skift project has the repository's name, and its `vcs_url` is the repository on GitHub. mill opens the pull request there.
+5. The repository's skift project has the repository's name, and its `vcs_url` is the plain address of the repository on GitHub, like `https://github.com/technicalpickles/name`. mill opens the pull request there. The tick refuses a `vcs_url` with a trailing slash or in another case.
 6. The GitHub App and `scripts/github-app-token` grant what a push and a pull request need. Today the token can write issues and only read code and pull requests, so the run would fail at its `pr` step.
 7. The transcripts directory (`ALMANAC_BUDGET_TRANSCRIPTS`) holds transcripts. With none, the tick refuses to guess that nobody is working.
 8. The repository declares `fair_game` and `untrusted_input`, with the gap above accepted.
@@ -27,12 +27,16 @@ There is no sandbox, by choice. mill runs as it is on its `main`.
 
 | Limit | Value | Why |
 | --- | --- | --- |
-| One run | 4 hours | Holds one pass of every step at its own timeout. The tick adds up the workflow's timeouts and refuses to start if they don't fit. Retries and revisions can still run into the limit. |
+| One run | 6 hours | The steps before the merge gate may take 257 minutes at their own timeouts, so this leaves more than an hour and a half for retries. |
 | Token renewal | every 40 minutes | The token lasts an hour, and mill rereads the file each time it uses it. The new file replaces the old one in one step. |
 | Token age | 55 minutes | If renewal keeps failing, the run is stopped. |
-| Bad runs of one node | three | A run that was killed, failed, or ended with the node still open and unblocked is a bad run. The next tick would resume it, so after three the tick refuses the node. |
+| Bad runs of one node | three | Each tick would resume the run, so after three that didn't end well the tick refuses the node. |
 
-A run that stops at the workflow's gate is a good one: mill exits, the node is blocked until a person answers, and a later tick resumes it. If a newer finding for the repository turns up first, that one is taken instead and the older run stays where it was.
+A run that reaches the six hours is stopped like any other ([below](#when-a-tick-is-stopped)), and the tick exits 1. Finished steps are kept. Once the lease has expired, a later tick resumes the run at the step that was cut off, with another six hours. Retries can use up the limit, and nothing checks the timeouts before a run. The test does when the workflow is in the checkout.
+
+A run ends well when the node is closed or waits on a gate. Every other run counts as bad, whatever the cause. That includes a run you stopped, a finished run whose node skift couldn't show afterwards, and a run on a Mac that slept past a limit, because the limits go by the clock on the wall.
+
+At the workflow's gate mill exits, and the node is blocked until a person answers. Until then the tick refuses the repository, even if almanac files a newer finding for it. After the answer, a later tick resumes the run, and mill closes the node. But if there is a newer finding by then, the tick takes that one, and never goes back to the older node. The older node stays open with its gate answered, so close it by hand once its pull request is merged.
 
 To let a node past the three-run limit, move `ticks.jsonl` aside once you know why it failed. A new finding for the same repository starts from zero.
 
@@ -40,9 +44,11 @@ To let a node past the three-run limit, move `ticks.jsonl` aside once you know w
 
 On SIGTERM, SIGINT or SIGHUP, and at either time limit, the tick stops mill, waits up to 30 seconds for it, and then stops whatever mill left behind. Further signals don't interrupt that. mill needs the help: at `a9e2626` it dies on SIGTERM at once, and its steps run in process groups of their own and keep going. Under systemd, use `KillMode=mixed` and a `TimeoutStopSec` of at least a minute, so the tick gets to do this.
 
+The tick only signals processes it can confirm are its own, by pid and start time. If it can't list processes it stops mill alone. When it can't confirm that everything stopped, it names the pids on stderr and in the log, and exits 1 even if the run was good.
+
 What it can't do:
 
-- **SIGKILL, a crash or a power cut** ends the tick with no cleanup. If mill is still alive, it carries on with no time limit and a token that isn't renewed. mill and its steps hold the tick's lock, so no second tick starts while they live, and the next one after that removes the token directory. A process that closed the files it inherited doesn't hold the lock.
+- **SIGKILL, a crash or a power cut** ends the tick with no cleanup. If mill is still alive, it carries on with no time limit and a token that isn't renewed. The lock goes with the tick, so the next `--run` isn't held up. It removes the token directory, so that mill is left without a token. mill's lease keeps ticks off its node and its repository for as long as mill renews it, but a run in another repository can start beside it. If only steps of a dead mill are left, the lease expires and nothing holds the next run back, so look for them after a tick was killed.
 - **On macOS, a process can get away** if it starts and its parent exits between two looks at the process list, 5 seconds apart. On Linux orphans are handed to the tick, so they stay in sight.
 - **Anything another daemon started**, like a container, isn't a child of mill and isn't stopped.
 - **The lease on the node stays** until it expires, 15 minutes by default. Until then the node isn't ready, and ticks refuse the repository.
@@ -55,3 +61,5 @@ A tick that takes a node to run also writes:
 
 - `start`, just before mill starts. A `start` without an `outcome` is a tick that was killed outright.
 - `outcome`: `done`, `waiting` (blocked, normally on the gate), `unfinished`, `failed`, `killed`, or `not started` when a check or the token failed first. mill exits 0 for the first three, so the tick reads the node to tell them apart.
+
+If a line in the log isn't one the tick can read, every tick that gets past the budget rule stops with exit status 1, whatever the repository, because it can't count earlier runs. A full disk or a power cut can leave a half-written line. The error names the line: delete it, and the next tick works again.

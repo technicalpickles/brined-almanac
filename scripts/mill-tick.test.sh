@@ -412,6 +412,12 @@ reset
 { node 1 technicalpickles/alpha true; node 2 technicalpickles/alpha true mine; } | nodes
 refused "newest-finding-mine" "alpha#2: alpha#2 is labelled mine"
 
+# The id says which finding is newest. References sort another way.
+reset
+{ node 9 technicalpickles/alpha true | as '.reference = "alpha#10"'; node 3 technicalpickles/alpha true | as '.reference = "alpha#9"'; } | nodes
+try
+has "newest-is-by-id-not-reference" "$TMP/out" "decision: take alpha#10"
+
 for status in 'done' dropped; do
   reset
   { node 1 technicalpickles/alpha true; node 2 technicalpickles/alpha false | as ".status = \"$status\""; } | nodes
@@ -437,6 +443,27 @@ for ref in alpha#40 alpha.web#2; do
   refused "claimed-node-in-the-repository [$ref]" "alpha#3: a worker has $ref, in the same repository"
 done
 
+# However the other project spells the address of the same repository.
+for url in https://github.com/technicalpickles/alpha/ https://github.com/TechnicalPickles/Alpha.git \
+  http://github.com/technicalpickles/alpha https://user@github.com/technicalpickles/alpha.git/ \
+  ssh://git@github.com:22/technicalpickles/alpha.git git@ssh.github.com:technicalpickles/alpha; do
+  reset
+  alpha
+  jq -c --arg url "$url" 'map(if .slug == "alpha.web" then .vcs_url = $url else . end)' "$TMP/projects.json" >"$TMP/edited"
+  cp "$TMP/edited" "$TMP/projects.json"
+  echo '[{"reference": "alpha.web#2", "status": "open", "claimed": true}]' >"$TMP/others.json"
+  refused "claimed-node-behind-another-spelling [$url]" "a worker has alpha.web#2, in the same repository"
+done
+
+reset
+alpha
+jq -c '. + [{slug: "longer", vcs_url: "https://github.com/technicalpickles/not-alpha"}, {slug: "forked", vcs_url: "https://github.com/nottechnicalpickles/alpha"}]' \
+  "$TMP/projects.json" >"$TMP/edited"
+cp "$TMP/edited" "$TMP/projects.json"
+echo '[{"reference": "longer#1", "status": "open", "claimed": true}, {"reference": "forked#1", "status": "open", "claimed": true}]' >"$TMP/others.json"
+try
+has "a-repository-with-a-similar-name-does-not-matter" "$TMP/out" "decision: take alpha#3"
+
 reset
 alpha
 echo '[{"reference": "beta#1", "status": "open", "claimed": true}, {"reference": "alpha#5", "status": "open"}]' >"$TMP/others.json"
@@ -453,7 +480,8 @@ reset
 refused "older-title-and-project-disagree" "beta#1 is in another project"
 
 for url in '"https://github.com/technicalpickles/beta"' '"https://example.com/technicalpickles/alpha"' \
-  '"https://github.com/technicalpickles/alpha\n"' '"https://github.com/technicalpickles/alpha/tree"' null 7; do
+  '"https://github.com/technicalpickles/alpha\n"' '"https://github.com/technicalpickles/alpha/tree"' \
+  '"https://github.com/technicalpickles/alpha/"' null 7; do
   reset
   alpha
   echo "[{\"slug\": \"alpha\", \"vcs_url\": $url}]" >"$TMP/projects.json"
@@ -552,7 +580,7 @@ sed 's/zeta/alpha/' "$R/local/tiers.toml" >"$TMP/edited"
 cp "$TMP/edited" "$R/local/tiers.toml"
 stopped "declared-in-both-files" "technicalpickles/alpha is declared twice"
 
-# What src/tiers.rs refuses, this refuses.
+# What src/tiers.rs refuses about the keys the tick reads, this refuses.
 bad_tiers() { # bad_tiers WHY TOML
   reset
   alpha
@@ -567,8 +595,6 @@ bad_tiers "declares no tiers" '[[repo]]\nname = "technicalpickles/alpha"\ntiers 
 bad_tiers "declares no tiers" '[[repo]]\nname = "technicalpickles/alpha"\n'
 bad_tiers "untrusted_input needs fair_game" "${entry}untrusted_input = [\"mill\"]\n"
 bad_tiers "unknown keys ['fair_gme']" "${entry}fair_gme = [\"mill\"]\n"
-bad_tiers "signal must be a string" "${entry}signal = 1\n"
-bad_tiers "note must be a string" "${entry}note = [\"x\"]\n"
 bad_tiers "is declared twice" "$entry${entry//technicalpickles/TechnicalPickles}"
 bad_tiers "something other than [[repo]] tables" "top = 1\n$entry"
 bad_tiers "something other than [[repo]] tables" '[repo]\nname = "technicalpickles/alpha"\ntiers = ["active"]\n'
@@ -631,22 +657,6 @@ reset
 alpha
 rm "$flow/scripts/clean-tree"
 unfit "no-step-script" "$flow/scripts/clean-tree is missing or not executable"
-reset
-alpha
-sed 's/timeout: 2h/timeout: 3h59m/' "$flow/workflow.yaml" >"$TMP/edited"
-cp "$TMP/edited" "$flow/workflow.yaml"
-unfit "workflow-longer-than-a-run" "one pass of the workflow may take 241 minutes, and a run is stopped after 240"
-for timeout in 'timeout: soon' 'x: 1'; do
-  reset
-  alpha
-  sed "s/timeout: 2m/$timeout/" "$flow/workflow.yaml" >"$TMP/edited"
-  cp "$TMP/edited" "$flow/workflow.yaml"
-  unfit "step-without-a-timeout [$timeout]" "has a step whose timeout this can't read"
-done
-reset
-alpha
-echo 'name: dependency-alerts' >"$flow/workflow.yaml"
-unfit "workflow-without-steps" "has a step whose timeout this can't read"
 reset
 alpha
 touch "$TMP/mill-dry-run-fails"
@@ -773,7 +783,7 @@ ran b alpha#3 failed
 try
 has "two-bad-runs-are-retried" "$TMP/out" "decision: take alpha#3"
 ran c alpha#3 # killed outright: no outcome
-refused "three-bad-runs-are-enough" "alpha#3: 3 of its runs were killed or failed, so a person looks first"
+refused "three-bad-runs-are-enough" "alpha#3: 3 of its runs did not end well, so a person looks first"
 { node 3 technicalpickles/alpha true; node 4 technicalpickles/alpha true; } | nodes
 try
 has "a-newer-finding-starts-over" "$TMP/out" "decision: take alpha#4"
@@ -795,18 +805,29 @@ for line in 'not json' '[]' '{"event": "start"}'; do
   alpha
   ran a alpha#3 "done"
   echo "$line" >>"$ALMANAC_MILL_LOG_DIR/ticks.jsonl"
-  stopped "unreadable-log [$line]" "so earlier runs can't be counted"
+  stopped "unreadable-log [$line]" "ticks.jsonl line 3 can't be read, so earlier runs can't be counted"
 done
+# The docs' remedy for a line cut short: delete the line the error names.
+reset
+alpha
+ran a alpha#3 "done"
+printf '{"tick": "b", "ev' >>"$ALMANAC_MILL_LOG_DIR/ticks.jsonl"
+stopped "torn-log-line" "ticks.jsonl line 3 can't be read"
+stopped "torn-log-line-again" "ticks.jsonl line 3 can't be read"
+sed 3d "$ALMANAC_MILL_LOG_DIR/ticks.jsonl" >"$TMP/edited"
+cp "$TMP/edited" "$ALMANAC_MILL_LOG_DIR/ticks.jsonl"
+try
+has "deleting-the-torn-line-is-enough" "$TMP/out" "decision: take alpha#3"
 
 # --- time -----------------------------------------------------------------------------------------
-check "limits-are-the-documented-ones" "4h 40m 55m 3" "$(python3 - "$here/mill-tick" <<'PY'
+check "limits-are-the-documented-ones" "6h 40m 55m 3" "$(python3 - "$here/mill-tick" <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
 limit = lambda name: eval(re.search(rf"^{name} = ([0-9 *]+)$", text, re.M).group(1))
 print(f"{limit('RUN_SECONDS') // 3600}h {limit('RENEW_SECONDS') // 60}m {limit('TOKEN_SECONDS') // 60}m {limit('MAX_BAD_RUNS')}")
 PY
 )"
-for row in "| One run | 4 hours |" "| Token renewal | every 40 minutes |" "| Token age | 55 minutes |" "| Bad runs of one node | three |"; do
+for row in "| One run | 6 hours |" "| Token renewal | every 40 minutes |" "| Token age | 55 minutes |" "| Bad runs of one node | three |"; do
   has "docs-say [$row]" "$repo_root/docs/mill-tick.md" "$row"
 done
 committed=$repo_root/mill/workflows/dependency-alerts
@@ -816,7 +837,15 @@ if [ -e "$committed/workflow.yaml" ]; then
   rm -r "$flow"
   cp -R "$committed" "$flow"
   try --run
-  check "the-committed-workflow-fits" "0" "$rc"
+  check "the-committed-workflow-runs" "0" "$rc"
+  # The steps before the gate at their own timeouts. A run needs room for that and some retries.
+  check "the-committed-workflow-fits-in-a-run" "yes" "$(awk '
+    /^  - name:/ { if (n && !gate) sum += t; n++; gate = t = 0 }
+    /^    kind: gate/ { gate = 1 }
+    /^    timeout: [0-9]+[hm]$/ { t = $2 * ($2 ~ /h$/ ? 60 : 1) }
+    /^    timeout:/ && !t { bad = 1 }
+    END { if (!gate) sum += t; print (n > 1 && !bad && sum > 0 && sum <= 330 ? "yes" : "no: " sum " minutes") }
+  ' "$committed/workflow.yaml")"
 else
   committed_skipped=1
 fi
@@ -837,6 +866,14 @@ PY
 try --run
 check "token-is-renewed-in-place" "0 ${TOKEN}1 ${TOKEN}2 ${TOKEN}3 600" "$rc $(cat "$TMP/worker-tokens")"
 
+# The age limit is the newest token's, so a run outlasts the first one.
+reset
+alpha
+limits RENEW_SECONDS=1 TOKEN_SECONDS=4
+does <<<'time.sleep(7)'
+try --run
+check "a-renewed-token-starts-its-age-again" "0 done" "$rc $(ticks '.[-1].outcome')"
+
 reset
 alpha
 limits RENEW_SECONDS=1 RENEW_RETRY_SECONDS=1 TOKEN_SECONDS=4
@@ -849,17 +886,14 @@ check "renewal-was-retried" "yes" "$([ "$(minted)" -ge 3 ] && echo yes || echo n
 
 reset
 alpha
-limits RUN_SECONDS=7320
-limits WATCH_SECONDS=0.2
-sed 's/if now - started >= RUN_SECONDS/if now - started >= 2/' "$tick" >"$TMP/edited"
-cat "$TMP/edited" >"$tick"
+limits RUN_SECONDS=2 WATCH_SECONDS=0.2
 does <<'PY'
 step("import time; time.sleep(60)")
 time.sleep(60)
 PY
 try --run
 check "run-over-the-limit-is-stopped" "1 0" "$rc $(running)"
-check "run-over-the-limit-is-logged" "killed stopped at the limit of 122 minutes" "$(ticks '.[-1] | "\(.outcome) \(.detail)"')"
+check "run-over-the-limit-is-logged" "killed stopped at the limit of 0 minutes" "$(ticks '.[-1] | "\(.outcome) \(.detail)"')"
 
 # --- stopping -------------------------------------------------------------------------------------
 start() { # start: a tick in the background, until mill says its steps are up
@@ -923,11 +957,12 @@ check "more-signals-keep-the-first-status" "143" "$rc"
 check "more-signals-still-stop-everything" "0 0" "$(running) $(token_dirs)"
 check "more-signals-still-log-the-outcome" "killed stopped by SIGTERM" "$(ticks '.[-1] | "\(.outcome) \(.detail)"')"
 
-# A step whose parent ends as it starts is still known by its process group.
-reset
-alpha
-limits WATCH_SECONDS=1
-does <<'PY'
+# On Linux the tick adopts a process whose parent ends between two looks. On macOS it gets away.
+if [ "$(uname)" = Linux ]; then
+  reset
+  alpha
+  limits WATCH_SECONDS=1
+  does <<'PY'
 step(f"""import subprocess, sys, time
 time.sleep(4)
 child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
@@ -935,11 +970,12 @@ open({str(TMP / 'pids')!r}, 'a').write(f'{{child.pid}}\\n')""").wait()
 (TMP / "worker-up").touch()
 time.sleep(60)
 PY
-start "$TMP/worker-up"
-check "orphan-is-running-before-the-signal" "2" "$(running)"
-kill -TERM "$pid"
-finish
-check "orphan-in-a-known-group-is-stopped" "143 0" "$rc $(running)"
+  start "$TMP/worker-up"
+  check "orphan-is-running-before-the-signal" "2" "$(running)"
+  kill -TERM "$pid"
+  finish
+  check "orphan-between-looks-is-stopped" "143 0" "$rc $(running)"
+fi
 
 # mill gets time to stop its own run.
 reset
@@ -980,8 +1016,84 @@ PY
 try --run
 check "leftovers-of-a-finished-run-are-stopped" "0 0" "$rc $(running)"
 
-# Killed outright, the tick can stop nothing. The run it left holds the lock, so no second one
-# starts beside it, and the next tick after that cleans up and counts it.
+# With SIGKILL taken out of the tick, a step that ignores SIGTERM stands in for one nothing can stop.
+reset
+alpha
+limits WATCH_SECONDS=0.2 LEFTOVER_GRACE_SECONDS=1
+sed 's/in (signal.SIGTERM, signal.SIGKILL):/in (signal.SIGTERM,):/' "$tick" >"$TMP/edited"
+cat "$TMP/edited" >"$tick"
+does <<'PY'
+step(IGNORE + "time.sleep(60)")
+time.sleep(1.5)
+PY
+try --run
+check "a-process-left-running-fails-a-good-run" "1 1 done" "$rc $(running) $(ticks '.[-1].outcome')"
+check "a-process-left-running-is-logged" "$(tail -1 "$TMP/pids")" "$(ticks '.[-1].left_running | join(" ")')"
+
+# What can't be staged from outside: a reused pid, a process list that fails, and a chain of
+# processes that all appear between two looks.
+while IFS= read -r line; do
+  case $line in ok*) pass "${line#ok }" ;; *) fail "processes" "$line" ;; esac
+done < <(python3 - "$here/mill-tick" 2>&1 <<'PY'
+import importlib.machinery, importlib.util, subprocess, sys
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("mill_tick", sys.argv[1])
+tick = importlib.util.module_from_spec(importlib.util.spec_from_loader("mill_tick", loader))
+loader.exec_module(tick)
+tick.MILL_GRACE_SECONDS = tick.LEFTOVER_GRACE_SECONDS = 1
+real = tick.processes
+
+def sleeper():
+    return subprocess.Popen(["sleep", "60"], start_new_session=True)
+
+def say(name, good):
+    print(("ok " if good else "wrong: ") + name)
+
+def no_list():
+    raise tick.Stop("can't list processes")
+
+# The bystanders get another parent, or Linux would count them as orphans the tick adopted.
+def table():
+    return {pid: ((1, *rest) if pid in bystanders else (parent, *rest)) for pid, (parent, *rest) in real().items()}
+
+mill, other = sleeper(), sleeper()
+bystanders = {other.pid}
+tick.processes = table
+family = tick.Family(mill)
+family.alive[other.pid] = "another start time"
+left = family.stop()
+say("a-reused-pid-is-not-signalled", other.poll() is None and left == [])
+say("mill-itself-is-stopped", mill.poll() is not None)
+
+mill = sleeper()
+family = tick.Family(mill)
+family.look()
+family.alive[other.pid] = real()[other.pid][-1]
+tick.processes = no_list
+left = family.stop()
+say("nothing-unconfirmed-is-signalled", other.poll() is None)
+say("mill-is-stopped-without-a-list", mill.wait(5) is not None)
+say("what-could-not-be-confirmed-is-reported", other.pid in left)
+
+mill = sleeper()
+family = tick.Family(mill)
+left = family.stop()
+say("a-list-that-never-worked-is-reported", left == [mill.pid])
+mill.wait(5)
+
+mill = sleeper()
+tick.processes = lambda: {904: (903, "s"), 903: (902, "s"), 902: (mill.pid, "s"), mill.pid: (1, "s"), 905: (1, "s")}
+family = tick.Family(mill)
+family.look()
+say("one-look-finds-grandchildren", set(family.alive) == {mill.pid, 902, 903, 904})
+for proc in (mill, other):
+    proc.kill()
+    proc.wait()
+PY
+)
+
+# Killed outright, the tick can stop nothing and mill goes on. It doesn't hold the lock, so the next
+# tick works: it takes the token away and counts the run. The lease keeps it off the node.
 reset
 alpha
 does <<'PY'
@@ -993,15 +1105,11 @@ start "$TMP/worker-up"
 kill -KILL "$pid"
 finish
 check "kill-leaves-the-token-until-the-next-tick" "1" "$(token_dirs)"
+node 3 technicalpickles/alpha false | nodes
 try --run
-check "kill-keeps-the-lock-while-mill-runs" "0 1" "$rc $(minted)"
-has "kill-says-so" "$TMP/out" "another tick, or something a killed tick started, holds the lock; nothing done"
-check "locked-is-logged" "locked" "$(ticks '.[-1].decision')"
-while read -r p; do kill -KILL "$p" 2>/dev/null || true; done <"$TMP/pids"
-rm "$TMP"/worker-*
-echo '{"decision":"skip","idle_minutes":2,"reason":"busy"}' >"$TMP/budget-says"
-try --run
-check "next-tick-removes-the-token-even-when-it-skips" "0 0" "$rc $(token_dirs)"
+check "what-a-killed-tick-left-does-not-hold-the-lock" "0 2 1" "$rc $(running) $(minted)"
+has "its-node-is-leased" "$TMP/out" "alpha#3 is not ready: leased or blocked"
+check "next-tick-removes-the-token" "0" "$(token_dirs)"
 check "a-killed-tick-has-a-start-and-no-outcome" "1 0" "$(ticks '[map(select(.event == "start")), map(select(.event == "outcome"))] | map(length) | join(" ")')"
 
 # --- the lock and the log -------------------------------------------------------------------------
@@ -1012,7 +1120,8 @@ does <<<'(TMP / "worker-up").touch(); time.sleep(3)'
 start "$TMP/worker-up"
 try --run
 check "second-tick-exits-clean" "0" "$rc"
-has "second-tick-says-so" "$TMP/out" "holds the lock; nothing done"
+has "second-tick-says-so" "$TMP/out" "another tick holds the lock; nothing done"
+check "locked-is-logged" "locked" "$(ticks '.[-1].decision')"
 try
 has "dry-run-needs-no-lock" "$TMP/out" "decision: take alpha#3"
 finish
@@ -1020,9 +1129,11 @@ check "first-tick-is-undisturbed" "0 1" "$rc $(minted)"
 
 reset
 alpha
-mkdir -p "$ALMANAC_MILL_LOG_DIR"
-chmod 755 "$ALMANAC_MILL_LOG_DIR"
-stopped "open-log-directory" "must be a directory only you can use"
+for mode in 755 750 710; do
+  mkdir -p "$ALMANAC_MILL_LOG_DIR"
+  chmod "$mode" "$ALMANAC_MILL_LOG_DIR"
+  stopped "open-log-directory [$mode]" "must be a directory only you can use"
+done
 reset
 alpha
 mkdir -p "$TMP/elsewhere"
