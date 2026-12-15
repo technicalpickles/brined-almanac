@@ -56,11 +56,12 @@ Almanac files work, and workers claim it, both through one backlog ([ADR 0003](a
 - The router sends `task:` targets to the skift tracker instead of taskwarrior. Built: `SKIFT_ADDRESS` puts skift on the tasks side, under the bare project name the import uses. Live in prod since 2026-12-10: the import ran and prod.env carries `SKIFT_ADDRESS`.
 - Done 2026-12-10: the skift tracker labels a node `untrusted-input` when its body quotes `Untrusted` text ([steading-ai/almanac#46](https://github.com/steading-ai/almanac/pull/46)), and the almanac pin moved to `be8e7b3` to pick it up. Nodes filed before the bump carry no label, and no worker refuses on it yet, so it changes nothing about claims until farmhand does
 - The taskwarrior import, [dotfiles#152](https://github.com/technicalpickles/dotfiles/pull/152), applied once. Tasks almanac filed keep their keys as `almanac-key:` labels, so the first scan after the import files nothing new
-- farmhand claims from skift's ready set with a lease, and its hold lines, `.awaiting-<repo>` markers and `checks/almanac-awaiting` go away
-- The farmhand skill reads nodes instead of `gh issue list` and `task export`
+- farmhand claims from skift with a lease, and its hold lines, `.awaiting-<repo>` markers and `checks/almanac-awaiting` go away
+  - Built, off by default: `FARMHAND_SOURCE=skift` claims one node, works it, comments and releases it (brined-almanac#74)
+  - Still to do: the VM's access to skift (brined-almanac#108), the [switch](runbooks/almanac-runner.md#moving-farmhand-to-skift), harvesting case records from nodes, and then removing the GitHub path with its hold lines and markers
 - Decided 2026-12-08: bugsink-issues files skift nodes too, and resolve-on-close watches node completion ([workflows.md](workflows.md) "bugsink-issues" has the switch order)
   - Built, off by default: `BUGSINK_ISSUES_DESTINATION=skift` files nodes and makes resolve-on-close read nodes and GitHub issues together (brined-almanac#76)
-  - Still to do, in order: farmhand reads nodes (brined-almanac#74), set the destination to `skift` in prod.env, close the old GitHub issues with a link to their node
+  - Still to do, in order: switch farmhand to skift (above), set the destination to `skift` in prod.env, close the old GitHub issues with a link to their node
 - Decided 2026-12-08: the skift tracker lands in Rust only, which stays in service, and the Go port records it as a gap ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md))
 
 **Done when** a scan files to skift, a rerun files nothing new, a worker tick claims a ready node and releases it with its result written on the node, and no workflow or worker reads taskwarrior.
@@ -102,18 +103,21 @@ Already in place:
 - The budget rule's idle windows in `budget.toml`, applied by `scripts/budget-check` with each decision logged to `ticks.jsonl` ([#70](https://github.com/technicalpickles/brined-almanac/pull/70))
 - A GitHub App, minting a one-hour token narrowed to the repository each tick works ([#72](https://github.com/technicalpickles/brined-almanac/pull/72), [#75](https://github.com/technicalpickles/brined-almanac/pull/75)). It is installed on fair-game repositories, and later on maintained-tier repositories for M5
 
-Still to build, in the worker contract and farmhand:
+Still to build, in the worker contract and the workers:
 
 - The rest of the budget rule: the about-to-expire exception, from a probe that reads `unifiedWindows.five_hour` from a headless `claude -p` run, and the likely-free and likely-mine prior from the 2026-11-08 histogram
 - Burst detection by repository, with the repository taken from each message's `cwd`, then tool-call paths, rather than the transcript's project field, and eval-harness sessions excluded by their `/private/tmp` project path, so a burst in one repository stops only that repository's worker
-- The worker opening and updating pull requests, with the App token, on top of today's comment-only runs
+- mill opening and updating pull requests, with an App token. farmhand stays comment-only
 - `park` writing portable handoffs: branch pushed, work in progress committed, repository-relative paths
 
-If mill fills the slot too, which isn't scheduled:
+mill replaces farmhand's runner. farmhand is a skill that investigates a report and a homemade runner around it. The skill stays and becomes a mill workflow, and the timers, the claim state and `scripts/farmhand-harvest` go away. In order:
 
-- The budget rule in mill, the one clause of the contract it misses. It already backs off when the provider refuses a request and plans per-run and per-day cost caps, but has nothing that holds off while I'm in a burst
-- mill running somewhere I control, picklelab or the runner VM, with the host roles its sandbox needs
-- The farmhand skill as a mill workflow: the skill as a skill step, its "cannot tell" and "needs a decision" endings as gates, its case record as the run's result. The same skill keeps running as farmhand, so either worker can take a case
+1. farmhand claims from skift, which gets its queue to where mill can take it. After that its runner gets fixes and no new features, so opening pull requests is mill's job.
+2. mill proves itself on `sb` dependency alerts, with a person at the merge gate. `scripts/mill-tick` asks the budget rule for it, before each claim and not during a run. It also needs a host of its own and a GitHub App of its own ([ADR 0004](adrs/0004-run-stock-mill-behind-a-tick.md)).
+3. The farmhand skill becomes a mill workflow: the skill as a skill step, its "cannot tell" and "needs a decision" endings as gates, its case record as the run's result. A case can end with no commit, so the workflow needs an ending without a pull request. It also needs the transcripts, which are most of farmhand's evidence. Both workers then run the same past cases.
+4. farmhand's timers stop once mill's verdicts on those cases are as good.
+
+Neither worker keeps the untrusted-input clause of [the worker contract](workflows.md#the-worker-contract) today, and the move doesn't fix that by itself.
 
 Still to build, in almanac:
 

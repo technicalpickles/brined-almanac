@@ -213,4 +213,17 @@ check_stdin "comment: shell-looking body unchanged" "$(cat "$co/.scratch/case/sh
 passes "create: a body with a shell block still files" 4 create brineworks 'title' "$co/.scratch/case/shell.md" \
   issue create -R technicalpickles/brineworks --title=title --body-file "$co/.scratch/case/shell.md"
 
+# check-body makes comment's checks and calls nothing: scripts/farmhand-skift.sh posts the body itself.
+rm -f "$TMP/argv"
+if "$wrapper" check-body "$body" && [[ ! -e $TMP/argv ]]; then echo "ok   check-body: a plain body"; else
+  echo "FAIL check-body: a plain body"
+  fail=1
+fi
+printf '![x](https://example.com/a)\n' >"$media"
+rejects "check-body: media refused" check-body "$media"
+rejects "check-body: body outside .scratch" check-body "$TMP/outside/op-token"
+rejects "check-body: body via symlink" check-body "$co/.scratch/case/link.md"
+rejects "check-body: missing body" check-body "$co/.scratch/case/nope.md"
+rejects "check-body: extra args" check-body "$body" "$body"
+
 exit "$fail"

@@ -1,0 +1,722 @@
+#!/usr/bin/env python3
+"""One tick of mill on the security-alerts backlog: decide whether mill may take a node, and which.
+
+  scripts/mill-tick           dry run: print the decision, mint and start nothing
+  scripts/mill-tick --run     do it: mint a token for the one repository, hand the node to mill
+
+docs/mill-tick.md has what a first real run needs, what a killed tick leaves behind, and how to
+read the log. In order, stopping at the first that says no:
+
+ 1. --run only: take the lock, and remove token directories a killed tick left.
+ 2. scripts/budget-check. "skip" ends the tick cleanly. An error, or no transcripts to judge by,
+    means no run.
+ 3. skift, read-only. A finding is a node labelled `almanac` whose title is exactly an almanac
+    security-alerts overdue finding. The newest finding for a repository, open or closed, is the
+    one that counts. refusal() and busy() hold every reason to refuse a repository. Of the
+    repositories left, the one with the newest finding is taken. One node per tick.
+ 4. --run only: check what mill needs, mint a token narrowed to the one repository, and run stock
+    `mill run` from PATH. The token is in a 0600 file in a 0700 directory, which mill finds through
+    $CREDENTIALS_DIRECTORY. It is replaced before it expires, and it is never in argv, the
+    environment or a log.
+
+There is no sandbox. mill's agent runs as the account that runs the tick, with its network and
+whatever it can read. That includes the token file.
+
+  ALMANAC_MILL_LOG_DIR       log and run directory (default ~/.local/state/brined-almanac/mill)
+  ALMANAC_BUDGET_TRANSCRIPTS transcripts directory, as for farmhand-run (default ~/.claude/projects)
+
+Exit status: 0 for a clean tick, including a skip, a refusal, nothing to do, and a run that waits at
+the workflow's gate; 1 for an error, or a run that failed or that mill parked; 2 for a usage error;
+128+n when signal n stopped it.
+Titles and repository names are data: matched exactly, validated before use, never passed to a shell.
+"""
+
+import argparse
+import ctypes
+import fcntl
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+# scripts/github-app-token mints for this account's installation only.
+OWNER = "technicalpickles"
+WORKFLOW = "dependency-alerts"
+WORKFLOW_DIR = ROOT / "mill" / "workflows" / WORKFLOW
+
+# A run may last RUN_SECONDS: one pass of the workflow's steps at their own timeouts, and room for
+# retries. A gate doesn't count, because with --no-ask mill files it and exits. A GitHub token lasts
+# an hour and mill rereads the file at each use, so the tick replaces it every RENEW_SECONDS, and
+# stops the run at TOKEN_SECONDS if it can't. The next claim on a node resumes a stopped run, so a
+# node gets MAX_BAD_RUNS that don't end well, whatever the cause, and is then left for a person.
+RUN_SECONDS = 6 * 60 * 60
+RENEW_SECONDS = 40 * 60
+RENEW_RETRY_SECONDS = 60
+TOKEN_SECONDS = 55 * 60
+MAX_BAD_RUNS = 3
+# After SIGTERM, how long mill has to stop by itself, then how long what it left has. mill's own
+# default grace is 30 seconds and it gives the lease back after that, and a second SIGTERM makes it
+# drop everything, so this is well over 30.
+MILL_GRACE_SECONDS = 60
+LEFTOVER_GRACE_SECONDS = 5
+WATCH_SECONDS = 5
+
+TIERS = {"dormant", "deployed", "active", "maintained"}  # src/tiers.rs
+WORKERS = {"mill"}
+REPO_KEYS = {"name", "tiers", "signal", "note", "fair_game", "untrusted_input"}
+# The title almanac gives an overdue finding (src/workflows/security_alerts.rs), and nothing else.
+TITLE = re.compile(r"security-alerts: [0-9]+ overdue on ([A-Za-z0-9._-]+/[A-Za-z0-9._-]+) \([a-z0-9 ,]+\)")
+OWNER_NAME = re.compile(r"[A-Za-z0-9._-]+")
+# A repository name that is also a project name, as both daemons require (src/routing.rs).
+PROJECT = re.compile(r"(?=.{1,195}\Z)[a-z0-9_-]+(\.[a-z0-9_-]+)*")
+REF = re.compile(r"([a-z0-9][a-z0-9._-]*)#[0-9]+")
+ULID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
+TOKEN = re.compile(r"[\x21-\x7e]{1,4096}")
+GITHUB_URL = re.compile(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([^/]+/[^/]+?)(?:\.git)?")
+STEP_SCRIPT = re.compile(r"^\s+-\s+(scripts/\S+)", re.M)
+
+# All that mill gets of this environment: what a process needs to start, how to find the account's
+# systemd, and where mill's own files and sockets are. Flags say the rest. No credential is on it.
+MILL_ENV = ("HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "TZ", "USER",
+            "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "DBUS_SESSION_BUS_ADDRESS",
+            "MILL_SOCKET", "MILL_CONFIG", "MILL_SIDECAR")
+
+# `mill logs --follow` on one run exits with one of these when the run has stopped at a gate. Both kinds
+# of gate look the same on the node: a person is asked, and the node is blocked.
+GATES = {3: ("waiting", "the run is at the workflow's gate, and a person answers it"),
+         4: ("parked", "a step ran out of retries, and mill filed a gate that asks a person what to do")}
+
+caught = []  # Signals received, oldest first. A handler only adds to it, so none cuts cleanup short.
+
+
+class Stop(Exception):
+    """An error: the tick does not run."""
+
+
+class Signalled(Exception):
+    """The tick was told to stop."""
+
+
+def signal_text():
+    return f"stopped by {signal.Signals(caught[0]).name}"
+
+
+def check_signal():
+    if caught:
+        raise Signalled(signal_text())
+
+
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def tool(name, cmd, timeout, env=None):
+    """Run a short command to its end and return (status, stdout, stderr). A signal to the tick
+    ends it."""
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=env)
+    except OSError as e:
+        raise Stop(f"{name} did not run: {e}") from None
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            check_signal()
+            if time.monotonic() > deadline:
+                raise Stop(f"{name} did not finish in {timeout}s")
+            try:
+                out, err = proc.communicate(timeout=0.2)
+                return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+# --- tiers and the budget -------------------------------------------------------------------------
+
+
+def load_tiers():
+    """Repository name -> {fair, untrusted}: whether mill may take its nodes, and untrusted ones.
+    It refuses what src/tiers.rs refuses, except a signal or note of the wrong type: it reads neither."""
+    files = [ROOT / "tiers.toml"]
+    if (ROOT / "local" / "tiers.toml").exists():
+        files.append(ROOT / "local" / "tiers.toml")
+    out, seen = {}, set()
+    for path in files:
+        try:
+            raw = tomllib.loads(path.read_text())
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+            raise Stop(f"{path}: {e}") from None
+        repos = raw.get("repo", [])
+        if set(raw) - {"repo"} or not isinstance(repos, list) or not all(isinstance(r, dict) for r in repos):
+            raise Stop(f"{path}: holds something other than [[repo]] tables")
+        for repo in repos:
+            name = repo.get("name")
+            owner, _, short = name.partition("/") if isinstance(name, str) else ("", "", "")
+            if not OWNER_NAME.fullmatch(owner) or not PROJECT.fullmatch(short):
+                raise Stop(f"{path}: {name!r} is not owner/repo, with a repo that is also a project name")
+            if set(repo) - REPO_KEYS:
+                raise Stop(f"{path}: {name}: unknown keys {sorted(set(repo) - REPO_KEYS)}")
+            if name.lower() in seen:
+                raise Stop(f"{path}: {name} is declared twice")
+            seen.add(name.lower())
+            lists = {}
+            for key, known in (("tiers", TIERS), ("fair_game", WORKERS), ("untrusted_input", WORKERS)):
+                value = repo.get(key, [])
+                if not isinstance(value, list) or not all(isinstance(w, str) and w in known for w in value):
+                    raise Stop(f"{path}: {name}: {key} must be a list drawn from {sorted(known)}")
+                lists[key] = set(value)
+            if not lists["tiers"]:
+                raise Stop(f"{path}: {name} declares no tiers")
+            if lists["untrusted_input"] - lists["fair_game"]:
+                raise Stop(f"{path}: {name}: untrusted_input needs fair_game")
+            out[name] = {"fair": "mill" in lists["fair_game"], "untrusted": "mill" in lists["untrusted_input"]}
+    return out
+
+
+def check_budget(now, transcripts):
+    cmd = [str(ROOT / "scripts" / "budget-check"), "--config", str(ROOT / "budget.toml"), "--transcripts", transcripts]
+    if now:
+        cmd += ["--now", now]
+    rc, out, err = tool("budget-check", cmd, 60)
+    if rc != 0:
+        raise Stop(f"budget-check failed (rc={rc}): {err.strip()[-300:]}")
+    try:
+        budget = json.loads(out)
+        decision, reason, idle = budget["decision"], budget["reason"], budget["idle_minutes"]
+    except (ValueError, KeyError, TypeError):
+        raise Stop("budget-check printed something that is not a decision") from None
+    if decision not in ("run", "skip") or not isinstance(reason, str):
+        raise Stop("budget-check printed something that is not a decision")
+    if idle is None:
+        # budget-check reads "no transcripts" as idle. Here it means a wrong or unreadable path.
+        raise Stop(f"no transcripts under {transcripts}, so nothing says whether a burst is under way")
+    return budget
+
+
+# --- skift ----------------------------------------------------------------------------------------
+
+
+def skift(*args, env=None):
+    """One read of skift, as a JSON object."""
+    # SKIFT_PROJECT would quietly narrow a list to one project.
+    env = {k: v for k, v in {**os.environ, **(env or {})}.items() if v is not None and k != "SKIFT_PROJECT"}
+    rc, out, err = tool("skift", ["skift", *args, "-o", "json"], 120, env)
+    if rc != 0:
+        raise Stop(f"skift failed (rc={rc}): {err.strip()[-300:]}")
+    try:
+        answer = json.loads(out)
+    except ValueError:
+        raise Stop("skift printed something that is not JSON") from None
+    if not isinstance(answer, dict):
+        raise Stop("skift printed something that is not an object")
+    return answer
+
+
+def skift_list(key, *args):
+    """Every item of a skift list, across pages."""
+    items, token = [], None
+    for _ in range(50):
+        page = skift(*args, "--page-size", "200", *(["--page-token", token] if token else []))
+        # skift leaves out empty fields, so an empty list is exactly `{}`.
+        got = page.get(key) if page else []
+        token = page.get("next_page_token", "")
+        if not isinstance(got, list) or not all(isinstance(i, dict) for i in got) or not isinstance(token, str):
+            raise Stop(f"skift printed something that is not a list of {key}")
+        items += got
+        if not token:
+            return items
+    raise Stop(f"skift returned more than 50 pages of {key}")
+
+
+def findings(nodes):
+    """Repository -> its findings, newest first. A node with a finding's title and the wrong shape
+    stops the tick: passing over it could put an older finding in its place."""
+    by_repo = {}
+    for n in nodes:
+        m = TITLE.fullmatch(n["title"]) if isinstance(n.get("title"), str) else None
+        labels = n.get("labels", [])
+        if not m or "almanac" not in labels:
+            continue
+        if not (isinstance(labels, list) and isinstance(n.get("id"), str) and ULID.fullmatch(n["id"])
+                and isinstance(n.get("reference"), str) and REF.fullmatch(n["reference"])
+                and n.get("status") in ("open", "done", "dropped")):
+            raise Stop(f"skift returned a malformed finding for {m.group(1)}")
+        by_repo.setdefault(m.group(1), []).append(n)
+    for group in by_repo.values():
+        group.sort(key=lambda n: n["id"], reverse=True)
+    return by_repo
+
+
+def refusal(repo, group, tiers, projects, bad_runs):
+    """Why mill may not take the newest finding of a repository, or None."""
+    newest, still_open = group[0], [n for n in group if n["status"] == "open"]
+    owner, name = repo.split("/")
+    if owner != OWNER:
+        return f"the GitHub App is installed for {OWNER} only"
+    if not tiers.get(repo, {}).get("fair"):
+        return "not declared fair game for mill in tiers.toml"
+    if newest["status"] != "open":
+        return f"the newest finding is {newest['status']}, and it supersedes the older open ones"
+    for n in still_open:
+        if REF.fullmatch(n["reference"]).group(1) != name:
+            return f"{n['reference']} is in another project than the repository its title names"
+    url = GITHUB_URL.fullmatch(projects.get(name, ""))
+    if not url or url.group(1) != repo:
+        # mill clones what the title names and opens the pull request where the project says.
+        return f"skift project {name} does not deliver to this repository"
+    for n in still_open:
+        if "mine" in n["labels"]:
+            return f"{n['reference']} is labelled mine"
+        if n.get("held"):
+            return f"{n['reference']} is held"
+        if n.get("ready") is not True:
+            return f"{n['reference']} is not ready: leased or blocked, so a run may be in flight"
+    bad = bad_runs.get(newest["reference"], 0)
+    if bad >= MAX_BAD_RUNS:
+        return f"{bad} of its runs did not end well, so a person looks first (docs/mill-tick.md)"
+    if not tiers[repo]["untrusted"]:
+        how = "carries the untrusted-input label" if "untrusted-input" in newest["labels"] else \
+            "is a security finding, which quotes text others can influence, from before the label existed"
+        return f"untrusted input: the node {how}, and mill's agent has network access"
+    return None
+
+
+def judge(nodes, tiers, projects, bad_runs):
+    """One verdict per repository with an open security-alerts finding."""
+    verdicts = []
+    for repo, group in sorted(findings(nodes).items()):
+        older = sum(n["status"] == "open" for n in group[1:])
+        if older or group[0]["status"] == "open":
+            why = refusal(repo, group, tiers, projects, bad_runs)
+            verdicts.append({"repo": repo, "node": group[0]["reference"], "id": group[0]["id"],
+                             "superseded": older, "ok": why is None, "reason": why or "eligible"})
+    return verdicts
+
+
+def busy(repo, projects):
+    """One worker per repository: the claimed nodes in every skift project that delivers to it. Any
+    address that ends in the repository's name counts, however it is spelled."""
+    address = re.compile(rf".*[/:]{re.escape(repo)}(\.git)?[/\s]*", re.I | re.S)
+    slugs = sorted(slug for slug, url in projects.items() if address.fullmatch(url))
+    nodes = skift_list("nodes", "node", "list", *(a for slug in slugs for a in ("-p", slug)), "--status", "open",
+                       "--view", "summary")
+    return sorted(str(n.get("reference")) for n in nodes if n.get("claimed"))
+
+
+# --- the log --------------------------------------------------------------------------------------
+
+
+class Journal:
+    """ticks.jsonl. Each tick has an id and one "tick" line. A tick that takes a node to run adds an
+    "outcome" line, and a "start" line just before mill starts. So a start with no outcome is a tick
+    that was killed outright."""
+
+    def __init__(self, log_dir, mode):
+        self.path, self.mode, self.tick = log_dir / "ticks.jsonl", mode, secrets.token_hex(6)
+
+    def write(self, event, **record):
+        line = json.dumps({"at": now_iso(), "tick": self.tick, "event": event, "mode": self.mode, **record}) + "\n"
+        try:
+            with open(self.path, "a") as f:
+                f.write(line)
+        except OSError as e:
+            raise Stop(f"could not write {self.path}: {e}") from None
+
+    def bad_runs(self):
+        """Node -> how many of its runs did not end well."""
+        started, good, number = [], set(), 0
+        try:
+            for number, line in enumerate(self.path.read_text().splitlines(), 1):
+                r = json.loads(line)
+                if r["event"] == "start":
+                    started.append((r["tick"], r["node"]))
+                elif r["event"] == "outcome" and r["outcome"] in ("done", "waiting"):
+                    good.add(r["tick"])
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise Stop(f"{self.path} line {number} can't be read, so earlier runs can't be counted: {e!r} "
+                       "(docs/mill-tick.md)") from None
+        bad = [node for tick, node in started if tick not in good]
+        return {node: bad.count(node) for node in bad}
+
+
+def private_dir(path):
+    try:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        st = path.lstat()
+    except OSError as e:
+        raise Stop(f"{path}: {e}") from None
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise Stop(f"{path} must be a directory only you can use (mode 0700)")
+
+
+# --- processes ------------------------------------------------------------------------------------
+
+
+def processes():
+    """Every process: pid -> (parent, start time). Zombies are left out."""
+    table = {}
+    try:
+        if sys.platform == "linux":
+            for entry in filter(str.isdigit, os.listdir("/proc")):
+                try:
+                    fields = Path("/proc", entry, "stat").read_text().rpartition(")")[2].split()
+                except OSError:
+                    continue  # it ended
+                if fields[0] != "Z":
+                    table[int(entry)] = (int(fields[1]), fields[19])
+        else:
+            done = subprocess.run(["ps", "-axo", "pid=,ppid=,stat=,lstart="], capture_output=True, text=True,
+                                  timeout=30)
+            for line in done.stdout.splitlines():
+                pid, parent, state, start = line.split(None, 3)
+                if not state.startswith("Z"):
+                    table[int(pid)] = (int(parent), start.strip())
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        raise Stop(f"can't list processes: {e}") from None
+    if os.getpid() not in table:
+        raise Stop("can't list processes")
+    return table
+
+
+def adopt_orphans():
+    """On Linux, become the parent of every orphan below this process, so a step that detaches stays
+    in sight. macOS has nothing like it."""
+    PR_SET_CHILD_SUBREAPER = 36
+    if sys.platform == "linux" and ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        raise Stop("can't adopt the processes mill leaves behind")
+
+
+class Family:
+    """mill and everything it started. mill gives each step a process group of its own, and may
+    end without stopping them, so the tick keeps track itself."""
+
+    def __init__(self, proc):
+        self.proc, self.alive = proc, {proc.pid: None}  # pid -> start time
+
+    def look(self):
+        """Refresh who is alive, and return whether that worked. A process belongs if it did at the
+        last look, by pid and start time, or if its parent does."""
+        try:
+            table = processes()
+        except Stop:
+            return False
+        mine = {pid for pid, (_, start) in table.items() if self.alive.get(pid) == start}
+        if self.proc.poll() is None:
+            mine.add(self.proc.pid)
+        me, grew = os.getpid(), True
+        while grew:
+            more = {pid for pid, (parent, _) in table.items()
+                    if pid not in mine and (parent in mine or (parent == me and sys.platform == "linux"))}
+            mine |= more
+            grew = bool(more)
+        self.alive = {pid: table[pid][1] for pid in mine if pid in table}
+        return True
+
+    def wait(self, seconds, over):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline and not over():
+            time.sleep(0.1)
+            self.look()
+
+    def stop(self):
+        """Stop mill, then whatever outlives it. Without a fresh list it signals mill alone, because
+        another pid may have a new owner. Returns the pids not known to have stopped."""
+        self.look()
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            self.wait(MILL_GRACE_SECONDS, lambda: self.proc.poll() is not None)
+        for signum in (signal.SIGTERM, signal.SIGKILL):
+            for pid in self.alive if self.look() else ():
+                try:
+                    os.kill(pid, signum)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            self.wait(LEFTOVER_GRACE_SECONDS, lambda: not self.alive)
+        if self.proc.poll() is None:
+            self.proc.kill()
+        return sorted(self.alive)
+
+
+# --- the run --------------------------------------------------------------------------------------
+
+
+def workflow_problem():
+    """Why the checkout's copy of the workflow can't serve a run, or None. mill takes the steps from
+    its store and the scripts of its check steps from --workflow-dir, and finds out that a script is
+    missing only when it gets there."""
+    try:
+        text = (WORKFLOW_DIR / "workflow.yaml").read_text()
+    except (OSError, UnicodeDecodeError):
+        return f"{WORKFLOW_DIR} has no workflow.yaml"
+    for script in STEP_SCRIPT.findall(text):
+        if not os.access(WORKFLOW_DIR / script, os.X_OK):
+            return f"{WORKFLOW_DIR / script} is missing or not executable"
+    return None
+
+
+def skift_socket():
+    return os.environ.get("SKIFT_SOCKET") or "/run/skift/skift.sock"
+
+
+def mill_command(pick):
+    return ["mill", "run", pick["node"], "--project", pick["repo"].split("/")[1], "--workflow", WORKFLOW,
+            "--workflow-dir", str(WORKFLOW_DIR), "--origin", f"https://github.com/{pick['repo']}.git",
+            "--skift-socket", skift_socket(), "--env-mode", "strict", "--no-ask"]
+
+
+def node_mill_sees(ref, tick_dir):
+    """The node as it is behind the socket mill uses. The tick's other reads go by the skift CLI's
+    own settings, which may name another server."""
+    config = tick_dir / "skift.json"
+    config.write_text("{}")
+    node = skift("node", "show", ref, "--view", "summary",
+                 env={"SKIFT_ADDRESS": None, "SKIFT_CONFIG": str(config), "SKIFT_SOCKET": skift_socket()}).get("node")
+    if not isinstance(node, dict):
+        raise Stop("skift printed something that is not a node")
+    return node
+
+
+def prepare(pick, tick_dir):
+    """Check what a run needs before a token exists or a run counts against the node. Returns
+    mill's command and environment."""
+    minter, sidecar = ROOT / "scripts" / "github-app-token", os.environ.get("MILL_SIDECAR", "")
+    if not (minter.is_file() and os.access(minter, os.X_OK)):
+        raise Stop("scripts/github-app-token is missing or not executable")
+    if problem := workflow_problem():
+        raise Stop(problem)
+    if not (os.path.isabs(sidecar) and os.path.isfile(sidecar)):
+        raise Stop("MILL_SIDECAR is not the absolute path of mill's built sidecar, so no session could start")
+    command = mill_command(pick)
+    command[0] = shutil.which("mill")
+    if not command[0]:
+        raise Stop("mill is not on PATH")
+    processes()
+    seen = node_mill_sees(pick["node"], tick_dir)
+    if seen.get("id") != pick["id"] or seen.get("ready") is not True:
+        raise Stop(f"{pick['node']} behind {skift_socket()} is not the ready node this tick judged")
+    env = {k: os.environ[k] for k in MILL_ENV if k in os.environ}
+    rc, _, err = tool("mill run --dry-run", [*command, "--dry-run"], 60, env)
+    if rc != 0:
+        raise Stop(f"mill would not run it: {err.strip()[-300:]}")
+    return command, {**env, "CREDENTIALS_DIRECTORY": str(tick_dir)}
+
+
+def mint(repo, tick_dir):
+    """Put a fresh token narrowed to the repository where mill reads it, in one step. It never
+    reaches argv, the environment or output."""
+    name = repo.split("/")[1]
+    rc, out, err = tool("github-app-token", [str(ROOT / "scripts" / "github-app-token"), name], 120)
+    token = out.removesuffix("\n")
+    if rc != 0 or not TOKEN.fullmatch(token):
+        raise Stop(f"could not mint a token for {name}: {err.strip()[-200:] if rc != 0 else 'it printed no usable token'}")
+    fresh = tick_dir / "fresh"
+    fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token)
+    os.rename(fresh, tick_dir / "forge-token")  # the name mill reads under $CREDENTIALS_DIRECTORY
+
+
+def watch(proc, family, repo, tick_dir, minted):
+    """Wait for mill and keep its token fresh. Returns why the run has to stop, or None when mill
+    exited by itself. Goes by the wall clock, as a token does: a sleeping Mac stops the other one."""
+    started, looked, renew_at = time.time(), 0, minted + RENEW_SECONDS
+    while proc.poll() is None:
+        if caught:
+            return signal_text()
+        now = time.time()
+        if now - started >= RUN_SECONDS:
+            return f"stopped at the limit of {RUN_SECONDS // 60} minutes"
+        if now >= renew_at:
+            try:
+                mint(repo, tick_dir)
+                minted, renew_at = now, now + RENEW_SECONDS
+            except Signalled:
+                continue
+            except (Stop, OSError) as e:
+                print(f"mill-tick: will retry: {e}", file=sys.stderr)
+                renew_at = time.time() + RENEW_RETRY_SECONDS
+        if time.time() - minted >= TOKEN_SECONDS:
+            return "stopped because its token could not be renewed"
+        if now - looked >= WATCH_SECONDS:
+            family.look()
+            looked = now
+        time.sleep(0.2)
+    return None
+
+
+def result_of(command, rc, ref, tick_dir, env):
+    """What an exit status means. mill exits 0 when it finishes a node, when it waits at the workflow's
+    gate and when it parks a run, so the node and then mill's ledger say which."""
+    if rc != 0:
+        return "failed", f"mill exited {rc}"
+    node = node_mill_sees(ref, tick_dir)
+    if node.get("status") in ("done", "dropped"):
+        return "done", f"the node is {node['status']}"
+    if not node.get("blocked"):
+        return "unfinished", "mill exited 0 and the node is neither closed nor blocked"
+    rc, _, err = tool("mill logs", [command[0], "logs", ref, "--follow", "--tail", "1"], 60, env)
+    return GATES.get(rc) or ("unfinished", f"the node is blocked, and mill logs exited {rc}, so its run is "
+                             f"not at a gate: {err.strip()[-300:]}")
+
+
+def work(pick, run_dir, journal):
+    """Mint, run mill, clean up, and log how it ended. Returns the tick's exit status."""
+    repo, ref = pick["repo"], pick["node"]
+    outcome, detail, more, family, left = "not started", "unexpected error", {}, None, []
+    began = time.time()
+    tick_dir = Path(tempfile.mkdtemp(prefix="tick-", dir=run_dir))
+    try:
+        command, env = prepare(pick, tick_dir)
+        minted = time.time()
+        mint(repo, tick_dir)
+        print(f"minted a token for {repo}, in a 0600 file removed when the tick ends")
+        adopt_orphans()
+        check_signal()
+        journal.write("start", node=ref, repo=repo)
+        outcome = "failed"
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+        family = Family(proc)
+        if why := watch(proc, family, repo, tick_dir, minted):
+            outcome, detail = "killed", why
+        else:
+            more["mill_rc"] = proc.returncode
+            outcome, detail = result_of(command, proc.returncode, ref, tick_dir, env)
+    except (Stop, Signalled, OSError) as e:
+        detail = str(e)
+    finally:
+        try:
+            left = family.stop() if family else []
+        finally:
+            shutil.rmtree(tick_dir, ignore_errors=True)
+            if left:
+                more["left_running"] = left
+                print(f"mill-tick: can't say that processes {left} stopped", file=sys.stderr)
+            journal.write("outcome", node=ref, repo=repo, outcome=outcome, detail=detail,
+                          seconds=round(time.time() - began), **more)
+    good = outcome in ("done", "waiting") and not left
+    print(f"mill run: {outcome}: {detail}", file=sys.stdout if good else sys.stderr)
+    return 0 if good else 1
+
+
+# --- the tick -------------------------------------------------------------------------------------
+
+
+def take_lock(run_dir):
+    """The lock, or None when another tick holds it. Nothing a tick starts inherits it, so holding it
+    means no other tick is alive, and a token directory still here was left by one killed outright.
+    mill may have outlived that tick, and it loses the token here."""
+    private_dir(run_dir)
+    try:
+        lock = open(run_dir / "lock", "w")
+    except OSError as e:
+        raise Stop(f"could not open the lock: {e}") from None
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return None
+    for old in run_dir.glob("tick-*"):
+        shutil.rmtree(old, ignore_errors=True)
+        if old.exists():
+            raise Stop(f"could not remove {old}, where a killed tick may have left a token")
+    return lock
+
+
+def decide(args, journal, record):
+    """The node to take, or None. `record` becomes the tick's log line."""
+    transcripts = os.environ.get("ALMANAC_BUDGET_TRANSCRIPTS") or str(Path.home() / ".claude/projects")
+    budget = record["budget"] = check_budget(args.now, transcripts)
+    print(f"budget: {budget['decision']}: {budget['reason']}")
+    if budget["decision"] != "run":
+        record.update(decision="skip", reason=budget["reason"])
+        print("decision: skip, the budget rule says wait")
+        return None
+
+    tiers, bad_runs = load_tiers(), journal.bad_runs()
+    projects = {p.get("slug"): str(p.get("vcs_url")) for p in skift_list("projects", "project", "list")}
+    nodes = skift_list("nodes", "node", "list", "-l", "almanac", "--view", "summary")
+    verdicts = judge(nodes, tiers, projects, bad_runs)
+    for v in verdicts:
+        if v["ok"] and (claimed := busy(v["repo"], projects)):
+            v.update(ok=False, reason=f"a worker has {', '.join(claimed)}, in the same repository")
+        note = f" ({v['superseded']} older finding(s) superseded)" if v["superseded"] else ""
+        print(f"{'eligible' if v['ok'] else 'refused '} {v['repo']} {v['node']}: {v['reason']}{note}")
+    record["repositories"] = [{k: v[k] for k in ("repo", "node", "ok", "reason")} for v in verdicts]
+    eligible = sorted((v for v in verdicts if v["ok"]), key=lambda v: v["id"], reverse=True)
+    if not eligible:
+        record.update(decision="none", reason="no eligible node")
+        print(f"decision: nothing to take ({len(verdicts)} repositories with findings, none eligible)")
+        return None
+    pick = eligible[0]
+    record.update(decision="take", reason="eligible", node=pick["node"], repo=pick["repo"])
+    print(f"decision: take {pick['node']} in {pick['repo']}"
+          + (f" ({len(eligible) - 1} other eligible, next tick)" if len(eligible) > 1 else ""))
+    return pick
+
+
+def tick(args):
+    log_dir = Path(os.environ.get("ALMANAC_MILL_LOG_DIR") or Path.home() / ".local/state/brined-almanac/mill")
+    private_dir(log_dir)
+    journal = Journal(log_dir, "run" if args.run else "dry-run")
+    print(f"mill-tick: {journal.mode}" + ("" if args.run else " (nothing minted or started; pass --run to act)"))
+    record, lock, pick = {"decision": "error", "reason": "unexpected error"}, None, None
+    try:
+        if args.run:
+            lock = take_lock(log_dir / "run")
+        if args.run and not lock:
+            record.update(decision="locked", reason="another tick holds the lock")
+            print(f"{record['reason']}; nothing done")
+        else:
+            pick = decide(args, journal, record)
+    except (Stop, Signalled) as e:
+        record.update(decision="error" if isinstance(e, Stop) else "interrupted", reason=str(e))
+        raise
+    finally:
+        journal.write("tick", **record)
+    if not pick:
+        return 0
+    if args.run:
+        return work(pick, log_dir / "run", journal)
+    if problem := workflow_problem():
+        print(f"a run would stop here: {problem}")
+    print(f"would mint a token for {pick['repo'].split('/')[1]} and run: {' '.join(mill_command(pick))}")
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(description="One tick of mill on the security-alerts backlog.")
+    p.add_argument("--run", action="store_true", help="mint a token and hand the node to mill (default: dry run)")
+    p.add_argument("--now", help="ISO 8601 time for the budget rule (dry run only)")
+    args = p.parse_args()
+    if args.run and args.now is not None:
+        p.error("--now is for dry runs: with --run it would answer the budget rule for another time")
+    sys.stdout.reconfigure(line_buffering=True)  # so these lines and mill's stay in order
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda n, _f: caught.append(n))
+    try:
+        status = tick(args)
+    except (Stop, Signalled) as e:
+        print(f"mill-tick: {e}", file=sys.stderr)
+        status = 1
+    return 128 + caught[0] if caught else status
+
+
+if __name__ == "__main__":
+    sys.exit(main())
