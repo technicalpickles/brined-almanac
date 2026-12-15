@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""One tick of mill on the security-alerts backlog: decide whether mill may take a node, and which.
+
+  scripts/mill-tick           dry run: print the decision, mint and start nothing
+  scripts/mill-tick --run     do it: mint a token for the one repository, hand the node to mill
+
+A tick does these things in order and stops at the first that says no:
+
+ 1. scripts/budget-check. "skip" ends the tick cleanly with its reason. An error means no run.
+ 2. skift: the open nodes labelled `almanac`, read-only. A node is a candidate when its title is
+    exactly an almanac security-alerts overdue finding. For each repository the newest finding is
+    the one that counts, since a newer finding supersedes the older ones. That node is refused,
+    with the reason printed, unless:
+      - tiers.toml declares the repository `fair_game = ["mill"]`. No repository does today.
+      - it has no `mine` label, and is not held, leased or blocked, and no other finding for the
+        repository is in flight (one run per repository at a time);
+      - it is not untrusted input (below).
+    Of the repositories that pass, the one with the newest node is taken. One node per tick.
+ 3. --run only: scripts/github-app-token mints a token narrowed to that one repository. It is
+    written to a 0600 file in a 0700 directory under the run directory, and removed on every exit
+    path (a SIGKILL leaves it for the next tick's sweep, and it expires within the hour). It is
+    never in argv, the environment or a log.
+ 4. --run only: stock `mill run <slug#N> --workflow dependency-alerts --origin
+    https://github.com/<owner/name>.git --no-ask`, from PATH, with no other flags. mill takes its
+    forge credential from $CREDENTIALS_DIRECTORY/forge-token and never from a flag, so the tick
+    points CREDENTIALS_DIRECTORY at its private directory, which holds that one file. mill is
+    killed after 55 minutes so a run cannot outlive its token. Its exit status is the tick's.
+
+There is no sandbox. mill's agent runs as the account that runs the tick: it has network access
+and whatever that account can read. mill reaches skift by unix socket only ($SKIFT_SOCKET, default
+/run/skift/skift.sock), so the tick must run where that socket is; tick's own reads use the skift
+CLI, which may be configured differently.
+
+Untrusted input. Almanac files a security finding with the alert lines in a body typed Untrusted
+(package names, manifest paths, advisory URLs, text others can influence), and skift labels nodes
+filed since the almanac pin of 2026-12-10 `untrusted-input`. Older findings carry no label but are
+the same text, so every security-alerts finding counts as untrusted input, labelled or not. The
+worker contract says a worker whose agent has network access doesn't claim those. mill's agent is
+unisolated here, so by default mill-tick refuses them all. A repository opts in with
+`untrusted_input = ["mill"]` in tiers.toml (it also needs fair_game). No repository does.
+
+Every tick appends JSON lines to ticks.jsonl in the log directory: the budget decision, each
+repository's verdict and reason, the node taken, and with --run mill's outcome.
+
+  ALMANAC_MILL_LOG_DIR       log and run directory (default ~/.local/state/brined-almanac/mill)
+  ALMANAC_BUDGET_TRANSCRIPTS transcripts directory, as for farmhand-run (default ~/.claude/projects)
+
+Exit status: 0 for a clean tick, including a skip, a refusal and nothing to do; 1 for an error or
+a failed mill run; 2 for a usage error. Titles and repository names are data: matched exactly,
+validated before use, never passed to a shell.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+# scripts/github-app-token mints for this account's installation only.
+OWNER = "technicalpickles"
+WORKFLOW = "dependency-alerts"
+WORKER_SECONDS = 55 * 60
+WORKERS = {"mill"}
+REPO_KEYS = {"name", "tiers", "signal", "note", "fair_game", "untrusted_input"}
+# The title almanac gives an overdue finding (src/workflows/security_alerts.rs), and nothing else.
+TITLE = re.compile(r"^security-alerts: [0-9]+ overdue on ([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+) \([a-z0-9 ,]+\)$")
+NAME = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+REF = re.compile(r"^[a-z0-9][a-z0-9._-]*#[0-9]+$")
+ULID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
+TOKEN = re.compile(r"^[\x21-\x7e]{1,4096}$")
+# Credentials the tick itself may hold, kept out of mill's environment.
+AMBIENT = ("GH_TOKEN", "GITHUB_TOKEN", "MILL_FORGE_TOKEN", "OP_SERVICE_ACCOUNT_TOKEN", "OP_TOKEN_FILE")
+
+
+class Stop(Exception):
+    """An error: the tick does not run."""
+
+
+def now_iso():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_tiers():
+    """Repository name -> {fair, untrusted}: whether mill may take its nodes, and untrusted ones."""
+    files = [ROOT / "tiers.toml"]
+    if (ROOT / "local" / "tiers.toml").is_file():
+        files.append(ROOT / "local" / "tiers.toml")
+    out = {}
+    for path in files:
+        try:
+            raw = tomllib.loads(path.read_text())
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            raise Stop(f"{path}: {e}") from None
+        for repo in raw.get("repo", []):
+            name = repo.get("name")
+            if not isinstance(name, str) or not NAME.match(name):
+                raise Stop(f"{path}: {name!r} is not owner/repo")
+            if set(repo) - REPO_KEYS:
+                raise Stop(f"{path}: {name}: unknown keys {sorted(set(repo) - REPO_KEYS)}")
+            if name in out:
+                raise Stop(f"{path}: {name} is declared twice")
+            lists = {}
+            for key in ("fair_game", "untrusted_input"):
+                value = repo.get(key, [])
+                if not isinstance(value, list) or not all(isinstance(w, str) and w in WORKERS for w in value):
+                    raise Stop(f"{path}: {name}: {key} must be a list drawn from {sorted(WORKERS)}")
+                lists[key] = set(value)
+            if lists["untrusted_input"] - lists["fair_game"]:
+                raise Stop(f"{path}: {name}: untrusted_input needs fair_game")
+            out[name] = {"fair": "mill" in lists["fair_game"], "untrusted": "mill" in lists["untrusted_input"]}
+    return out
+
+
+def check_budget(now, transcripts):
+    cmd = [str(ROOT / "scripts" / "budget-check"), "--config", str(ROOT / "budget.toml"), "--transcripts", transcripts]
+    if now:
+        cmd += ["--now", now]
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Stop(f"budget-check did not run: {e}") from None
+    if done.returncode != 0:
+        raise Stop(f"budget-check failed (rc={done.returncode}): {done.stderr.strip()[-300:]}")
+    try:
+        decision = json.loads(done.stdout)
+        assert decision["decision"] in ("run", "skip") and isinstance(decision["reason"], str)
+    except (ValueError, KeyError, TypeError, AssertionError):
+        raise Stop("budget-check printed something that is not a decision") from None
+    return decision
+
+
+def skift_nodes(*args):
+    """Every node a read-only `skift node list` returns, across pages."""
+    nodes, token = [], None
+    for _ in range(50):
+        cmd = ["skift", "node", "list", *args, "--view", "summary", "--page-size", "200", "-o", "json"]
+        if token:
+            cmd += ["--page-token", token]
+        try:
+            done = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise Stop(f"skift did not run: {e}") from None
+        if done.returncode != 0:
+            raise Stop(f"skift failed (rc={done.returncode}): {done.stderr.strip()[-300:]}")
+        try:
+            page = json.loads(done.stdout)
+            nodes += page.get("nodes") or []
+            token = page.get("next_page_token")
+        except (ValueError, AttributeError, TypeError):
+            raise Stop("skift printed something that is not a node list") from None
+        if not token:
+            return nodes
+    raise Stop("skift returned more than 50 pages of almanac nodes")
+
+
+def judge(nodes, held, tiers):
+    """One verdict per repository with a security-alerts finding: its newest finding, and why or
+    why not mill may take it."""
+    by_repo = {}
+    for n in nodes:
+        if not isinstance(n, dict) or not isinstance(n.get("title"), str) or n.get("status") != "open":
+            continue
+        labels = n.get("labels")
+        m = TITLE.match(n["title"])
+        if not m or not isinstance(labels, list) or "almanac" not in labels:
+            continue
+        if not (isinstance(n.get("id"), str) and ULID.match(n["id"]) and isinstance(n.get("reference"), str)
+                and REF.match(n["reference"])):
+            continue
+        by_repo.setdefault(f"{m.group(1)}/{m.group(2)}", []).append(n)
+
+    verdicts = []
+    for repo in sorted(by_repo):
+        group = sorted(by_repo[repo], key=lambda n: n["id"], reverse=True)
+        node, older = group[0], group[1:]
+        labels = node["labels"]
+        owner, name = repo.split("/")
+        refusal = None
+        if owner != OWNER or set(name) == {"."}:
+            refusal = f"the GitHub App is installed for {OWNER} only"
+        elif not tiers.get(repo, {}).get("fair"):
+            refusal = "not declared fair game for mill in tiers.toml"
+        elif "mine" in labels:
+            refusal = "labelled mine"
+        elif node["reference"] in held:
+            refusal = "held"
+        elif node.get("ready") is not True:
+            refusal = "not ready: leased or blocked"
+        elif any(o.get("ready") is not True and o["reference"] not in held for o in older):
+            refusal = "another finding for this repository is leased or blocked, so a run may be in flight"
+        elif not tiers[repo]["untrusted"]:
+            how = "carries the untrusted-input label" if "untrusted-input" in labels else \
+                "is a security finding, which quotes text others can influence, from before the label existed"
+            refusal = f"untrusted input: the node {how}, and mill's agent has network access"
+        verdicts.append({"repo": repo, "node": node["reference"], "id": node["id"], "superseded": len(older),
+                         "ok": refusal is None, "reason": refusal or "eligible"})
+    return verdicts
+
+
+def private_dir(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = path.lstat()
+    if not path.is_dir() or path.is_symlink() or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise Stop(f"{path} must be a directory only you can use (mode 0700)")
+
+
+def log(log_dir, record):
+    try:
+        with open(log_dir / "ticks.jsonl", "a") as f:
+            f.write(json.dumps({"at": now_iso(), **record}) + "\n")
+    except OSError as e:
+        raise Stop(f"could not write {log_dir / 'ticks.jsonl'}: {e}") from None
+
+
+def mint(repo_name, token_path):
+    """Write a token narrowed to repo_name to token_path (a new 0600 file). It never reaches argv,
+    the environment or output."""
+    try:
+        done = subprocess.run([str(ROOT / "scripts" / "github-app-token"), repo_name], capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Stop(f"github-app-token did not run: {e}") from None
+    token = done.stdout.strip()
+    if done.returncode != 0 or not TOKEN.match(token):
+        why = done.stderr.strip()[-200:] if done.returncode != 0 else "it printed no usable token"
+        raise Stop(f"could not mint a token for {repo_name}: {why}")
+    fd = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(token)
+
+
+def work(verdict, log_dir):
+    """Mint, run mill, clean up. Returns mill's exit status."""
+    repo, ref = verdict["repo"], verdict["node"]
+    minter, mill = ROOT / "scripts" / "github-app-token", shutil.which("mill")
+    if not (minter.is_file() and os.access(minter, os.X_OK)):
+        raise Stop("scripts/github-app-token is missing or not executable; no token minted")
+    if not mill:
+        raise Stop("mill is not on PATH; no token minted")
+    run_dir = log_dir / "run"
+    private_dir(run_dir)
+    lock = open(run_dir / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another tick holds the lock; nothing done")
+        log(log_dir, {"event": "outcome", "node": ref, "outcome": "locked"})
+        return 0
+    # With the lock held, any tick-* directory is left by a run that was killed outright.
+    for old in run_dir.glob("tick-*"):
+        if old.is_dir() and not old.is_symlink():
+            shutil.rmtree(old, ignore_errors=True)
+    tick_dir = Path(tempfile.mkdtemp(prefix="tick-", dir=run_dir))
+    token_path = tick_dir / "forge-token"  # the name mill reads under $CREDENTIALS_DIRECTORY
+    proc = None
+    started = time.monotonic()
+    try:
+        mint(repo.split("/")[1], token_path)
+        print(f"minted a token for {repo}, in a 0600 file removed when the tick ends")
+        env = {k: v for k, v in os.environ.items() if k not in AMBIENT}
+        env["CREDENTIALS_DIRECTORY"] = str(tick_dir)
+        proc = subprocess.Popen([mill, "run", ref, "--workflow", WORKFLOW, "--origin", f"https://github.com/{repo}.git",
+                                 "--no-ask"], stdin=subprocess.DEVNULL, env=env)
+        try:
+            rc = proc.wait(timeout=WORKER_SECONDS)
+            outcome = "ok" if rc == 0 else f"mill exited {rc}"
+        except subprocess.TimeoutExpired:
+            stop_child(proc)
+            rc, outcome = 1, f"mill killed after {WORKER_SECONDS // 60} minutes, before its token expired"
+        print(f"mill run: {outcome}")
+        log(log_dir, {"event": "outcome", "node": ref, "repo": repo, "outcome": outcome, "mill_rc": rc,
+                      "seconds": round(time.monotonic() - started)})
+        return 0 if rc == 0 else 1
+    finally:
+        if proc is not None and proc.poll() is None:
+            stop_child(proc)
+        shutil.rmtree(tick_dir, ignore_errors=True)
+        lock.close()
+
+
+def stop_child(proc):
+    proc.terminate()
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def tick(args):
+    log_dir = Path(os.environ.get("ALMANAC_MILL_LOG_DIR") or Path.home() / ".local/state/brined-almanac/mill")
+    private_dir(log_dir)
+    mode = "run" if args.run else "dry-run"
+    print(f"mill-tick: {mode}" + ("" if args.run else " (nothing minted or started; pass --run to act)"))
+
+    transcripts = os.environ.get("ALMANAC_BUDGET_TRANSCRIPTS") or str(Path.home() / ".claude/projects")
+    budget = check_budget(args.now, transcripts)
+    print(f"budget: {budget['decision']}: {budget['reason']}")
+    if budget["decision"] != "run":
+        log(log_dir, {"event": "tick", "mode": mode, "budget": budget, "decision": "skip", "reason": budget["reason"]})
+        print("decision: skip, the budget rule says wait")
+        return 0
+
+    tiers = load_tiers()
+    nodes = skift_nodes("--status", "open", "-l", "almanac")
+    held = {n.get("reference") for n in skift_nodes("--held", "--status", "open", "-l", "almanac")}
+    verdicts = judge(nodes, held, tiers)
+    for v in verdicts:
+        note = f" ({v['superseded']} older finding(s) superseded)" if v["superseded"] else ""
+        print(f"{'eligible' if v['ok'] else 'refused '} {v['repo']} {v['node']}: {v['reason']}{note}")
+    eligible = sorted((v for v in verdicts if v["ok"]), key=lambda v: v["id"], reverse=True)
+    record = {"event": "tick", "mode": mode, "budget": budget,
+              "repositories": [{k: v[k] for k in ("repo", "node", "ok", "reason")} for v in verdicts]}
+    if not eligible:
+        log(log_dir, {**record, "decision": "none", "reason": "no eligible node"})
+        print(f"decision: nothing to take ({len(verdicts)} repositories with findings, none eligible)")
+        return 0
+    pick = eligible[0]
+    log(log_dir, {**record, "decision": "take", "node": pick["node"], "repo": pick["repo"]})
+    print(f"decision: take {pick['node']} in {pick['repo']}" + (
+        f" ({len(eligible) - 1} other eligible, next tick)" if len(eligible) > 1 else ""))
+    if not args.run:
+        print(f"would mint a token for {pick['repo'].split('/')[1]} and run: mill run {pick['node']} "
+              f"--workflow {WORKFLOW} --origin https://github.com/{pick['repo']}.git --no-ask")
+        return 0
+    return work(pick, log_dir)
+
+
+def main():
+    p = argparse.ArgumentParser(description="One tick of mill on the security-alerts backlog.")
+    p.add_argument("--run", action="store_true", help="mint a token and hand the node to mill (default: dry run)")
+    p.add_argument("--now", help="ISO 8601 time for the budget rule (tests)")
+    args = p.parse_args()
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda n, _f: sys.exit(128 + n))
+    try:
+        return tick(args)
+    except Stop as e:
+        print(f"mill-tick: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

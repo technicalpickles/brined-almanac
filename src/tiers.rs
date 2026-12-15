@@ -15,6 +15,15 @@ pub enum Tier {
     Maintained,
 }
 
+/// A worker that can be declared fair game for a repository (docs/workflows.md, "The worker
+/// contract"). Nothing reads the declaration here: `scripts/mill-tick` does. It is parsed so a
+/// typo fails at startup, like a tier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Worker {
+    Mill,
+}
+
 pub const WATCHED_BY_SECURITY_ALERTS: &[Tier] = &[Tier::Deployed, Tier::Active, Tier::Maintained];
 
 #[derive(Deserialize)]
@@ -25,6 +34,10 @@ struct Declaration {
     tiers: BTreeSet<Tier>,
     signal: Option<String>,
     note: Option<String>,
+    #[serde(default)]
+    fair_game: BTreeSet<Worker>,
+    #[serde(default)]
+    untrusted_input: BTreeSet<Worker>,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +113,15 @@ fn read(
             .map_err(|e| format!("{source}: {name:?}: {e}"))?;
         if declaration.tiers.is_empty() {
             return Err(format!("{source}: {name} declares no tiers"));
+        }
+        if let Some(worker) = declaration
+            .untrusted_input
+            .iter()
+            .find(|w| !declaration.fair_game.contains(w))
+        {
+            return Err(format!(
+                "{source}: {name} allows untrusted input for {worker:?} but does not declare it fair game"
+            ));
         }
         if by_repo.insert(slug, declaration.tiers).is_some() {
             return Err(format!(

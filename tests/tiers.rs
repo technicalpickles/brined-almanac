@@ -60,6 +60,43 @@ teirs = ["active"]
 }
 
 #[test]
+fn fair_game_and_untrusted_input_parse() {
+    let public = r#"
+[[repo]]
+name = "technicalpickles/a"
+tiers = ["active"]
+fair_game = ["mill"]
+untrusted_input = ["mill"]
+"#;
+    Tiers::parse(public, None).unwrap();
+}
+
+#[test]
+fn an_unknown_worker_is_an_error() {
+    let public = r#"
+[[repo]]
+name = "technicalpickles/a"
+tiers = ["active"]
+fair_game = ["Mill"]
+"#;
+    let err = Tiers::parse(public, None).unwrap_err();
+    assert!(err.contains("Mill"), "{err}");
+}
+
+#[test]
+fn untrusted_input_without_fair_game_is_an_error() {
+    let public = r#"
+[[repo]]
+name = "technicalpickles/a"
+tiers = ["active"]
+untrusted_input = ["mill"]
+"#;
+    let err = Tiers::parse(public, None).unwrap_err();
+    assert!(err.contains("technicalpickles/a"), "{err}");
+    assert!(err.contains("fair game"), "{err}");
+}
+
+#[test]
 fn an_empty_tier_list_is_an_error() {
     let public = r#"
 [[repo]]
