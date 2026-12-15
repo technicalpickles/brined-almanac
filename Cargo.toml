@@ -30,3 +30,8 @@ tracing = "0.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util"] }
 tempfile = "3"
 tracing-subscriber = "0.3"
+
+# Keep backtraces with file and line numbers, skip the variable and type info only a
+# step debugger reads. It makes target/ noticeably smaller.
+[profile.dev]
+debug = "line-tables-only"
