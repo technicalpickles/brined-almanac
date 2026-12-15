@@ -62,6 +62,6 @@ What it can't do:
 A tick that takes a node to run also writes:
 
 - `start`, just before mill starts. A `start` without an `outcome` is a tick that was killed outright.
-- `outcome`: `done`, `waiting` (at the workflow's gate), `parked`, `unfinished`, `failed`, `killed`, or `not started` when a check or the token failed first. mill exits 0 for the first four, so the tick reads the node, and for a blocked one asks `mill logs --follow`, whose exit status is 3 for a waiting run and 4 for a parked one. Any other answer is logged as `unfinished`.
+- `outcome`: `done`, `waiting` (at the workflow's gate), `parked`, `unfinished`, `failed`, `killed`, or `not started` when a check or the token failed first. mill exits 0 for the first four, so the tick reads the node, and for a blocked one asks `mill logs --follow`, whose exit status is 3 for a waiting run and 4 for a parked one. Any other status is logged as `unfinished`, and no answer within 60 seconds as `failed`.
 
 If a line in the log isn't one the tick can read, every tick that gets past the budget rule stops with exit status 1, whatever the repository, because it can't count earlier runs. A full disk or a power cut can leave a half-written line. The error names the line: delete it, and the next tick works again.
