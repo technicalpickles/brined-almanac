@@ -26,6 +26,11 @@ The options are to accept comment-only until it pushes code, to move the work in
 
 Recommendation: the second. A [spike](spikes/2026-12-13-farmhand-no-network-case.md) worked one real report that way. A step with no model fetched everything first, every tool call ran in a container with no network and no credentials, and code checked the comment before a dry-run post. farmhand can stay a shell script that calls one small program. Until that ships, farmhand keeps to comments, as an exception that ends then, and pushes no code from a report. Refusing labelled nodes doesn't work, because every report farmhand gets quotes transcript text and older ones lack the label.
 
+Taking reports from skift (brined-almanac#74, built and off by default) doesn't answer this. farmhand claims `untrusted-input` nodes and works them comment-only, as it does the same reports from GitHub. Two things differ, and both belong in the answer:
+
+- The run no longer posts its own comment. Code checks it and posts it, which is one part of the recommendation above.
+- skift knows a caller by its tailnet node and not by a token. Once the VM can reach skift (brined-almanac#108), every process on it can, the model's session included, and there is no credential to keep from it. Only the command allowlist stands between an injected instruction and a write to the backlog.
+
 ## Where would the budget rule live in mill?
 
 Open as of 2026-12-08, and only if mill fills the worker slot ([ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md)). The budget rule is part of the [worker contract](workflows.md#the-worker-contract), and mill has no rule for holding off while I'm using my own usage window. It backs off when the model provider refuses a request, and its roadmap plans per-run and per-day cost caps that park a run with a gate. The budget rule is a different check: before claiming, is anyone working, and am I in a burst. Options are a check mill runs before each claim, configured per worker, or a gate the worker can't pass while the rule says no. The first keeps the claim loop simple and matches how `scripts/budget-check` works today. Settle it in mill, with Ivy, before mill takes work here.
