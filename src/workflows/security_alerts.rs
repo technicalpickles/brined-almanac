@@ -11,7 +11,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Date, OffsetDateTime, UtcOffset};
 
 use crate::routing::Project;
-use crate::skift_nodes::Nodes;
+use crate::skift_nodes::{Nodes, OpenTitles};
 use crate::tiers::{Tiers, WATCHED_BY_SECURITY_ALERTS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -445,15 +445,15 @@ fn alerts_of(read: &RepoRead) -> Vec<Alert> {
     alerts
 }
 
-/// `filed` names the repositories whose overdue finding is already an open node.
+/// `held` names the repositories that file nothing overdue this scan.
 fn overdue_findings(
     reads: &[(Slug, RepoRead)],
     today: Date,
-    filed: &BTreeSet<String>,
+    held: &BTreeSet<String>,
 ) -> Result<Vec<(String, Value)>, StepError> {
     let mut out = vec![];
     for (repo, read) in reads {
-        if filed.contains(&repo.to_string()) {
+        if held.contains(&repo.to_string()) {
             continue;
         }
         out.extend(overdue_finding(repo, &alerts_of(read), today)?);
@@ -477,10 +477,14 @@ pub fn findings(
 pub struct Tick {
     pub reads: Vec<(Slug, RepoRead)>,
     pub failed: Vec<StepError>,
-    /// Repositories whose overdue finding is already an open node, from `skip_filed`.
-    filed: BTreeSet<String>,
-    /// Whether a coverage node is already open, from `skip_filed`.
-    coverage_filed: bool,
+    /// What has overdue alerts or coverage gaps but an archived skift project, as log lines.
+    pub archived: Vec<String>,
+    /// Repositories whose overdue finding is an open node, or has no project to go to.
+    held: BTreeSet<String>,
+    /// The same for the coverage finding.
+    coverage_held: bool,
+    /// Whether `skip_filed` ran, so an open node and not the delivery id stops a second filing.
+    asked_skift: bool,
 }
 
 impl Tick {
@@ -488,8 +492,10 @@ impl Tick {
         let mut tick = Tick {
             reads: vec![],
             failed: vec![],
-            filed: BTreeSet::new(),
-            coverage_filed: false,
+            archived: vec![],
+            held: BTreeSet::new(),
+            coverage_held: false,
+            asked_skift: false,
         };
         for (repo, result) in results {
             match result {
@@ -501,14 +507,18 @@ impl Tick {
     }
 
     /// Asks skift which findings are already open nodes, so a changed alert set does not file the
-    /// same work again. The check is level-triggered: once a node is done or dropped, the next
-    /// scan files the set as it stands.
+    /// same work again. Once the node is done or dropped, the next scan files the set as it
+    /// stands, unless that same set was already filed earlier the same UTC day. Then the first
+    /// scan of the next day files it. `findings` says why.
     ///
     /// A repository whose nodes cannot be read moves to `failed`, as a repository whose alerts
     /// cannot be read does, so it files nothing, holds the coverage task, and is logged with the
     /// rest. Only a repository with something overdue is checked, and coverage only when it would
     /// otherwise be filed.
+    ///
+    /// An archived project is a decision and not a failure, so it holds back only its own finding.
     pub async fn skip_filed(&mut self, nodes: &Nodes, today: Date) {
+        self.asked_skift = true;
         for (repo, read) in std::mem::take(&mut self.reads) {
             if overdue(&alerts_of(&read), today).is_empty() {
                 self.reads.push((repo, read));
@@ -520,14 +530,21 @@ impl Tick {
                 continue;
             };
             match nodes.open_titles(project.to_string().as_str()).await {
-                Ok(titles) => {
+                Ok(OpenTitles::Titles(titles)) => {
                     let name = repo.to_string();
                     if titles
                         .iter()
                         .any(|t| overdue_subject(t) == Some(name.as_str()))
                     {
-                        self.filed.insert(name);
+                        self.held.insert(name);
                     }
+                    self.reads.push((repo, read));
+                }
+                Ok(OpenTitles::Archived) => {
+                    self.archived.push(format!(
+                        "{repo} has overdue alerts, but its skift project {project} is archived"
+                    ));
+                    self.held.insert(repo.to_string());
                     self.reads.push((repo, read));
                 }
                 Err(why) => self.failed.push(StepError(format!("{repo}: {why}"))),
@@ -535,7 +552,15 @@ impl Tick {
         }
         if self.failed.is_empty() && coverage_finding(&self.reads).is_some() {
             match nodes.open_titles(COVERAGE_PROJECT).await {
-                Ok(titles) => self.coverage_filed = titles.iter().any(|t| is_coverage_title(t)),
+                Ok(OpenTitles::Titles(titles)) => {
+                    self.coverage_held = titles.iter().any(|t| is_coverage_title(t));
+                }
+                Ok(OpenTitles::Archived) => {
+                    self.archived.push(format!(
+                        "alerts are off somewhere, but the skift project {COVERAGE_PROJECT} is archived"
+                    ));
+                    self.coverage_held = true;
+                }
                 Err(why) => self.failed.push(StepError(format!("coverage: {why}"))),
             }
         }
@@ -544,14 +569,26 @@ impl Tick {
     /// Every repository failing points at the token or GitHub, so that still fails the scan. The
     /// coverage digest spans every repository, so a partial read holds it rather than file a
     /// coverage task for a set that is missing a repository.
+    ///
+    /// Almanac's store never forgets a delivery id and drops a repeat without a word, so an id
+    /// made of the set alone could file that set only once, ever. After `skip_filed`, the id also
+    /// carries the UTC day. Within a day it still stops a rescan from filing again before the
+    /// first node lands, and a node closed with its alerts still open comes back at most once a
+    /// day. Without skift nothing says whether a task is still open, so the id stays the set's
+    /// own and the set files once.
     pub fn findings(&self, today: Date) -> Result<Vec<(String, Value)>, StepError> {
         if self.reads.is_empty() && !self.failed.is_empty() {
             let all: Vec<&str> = self.failed.iter().map(|e| e.0.as_str()).collect();
             return Err(StepError(all.join("; ")));
         }
-        let mut out = overdue_findings(&self.reads, today, &self.filed)?;
-        if self.failed.is_empty() && !self.coverage_filed {
+        let mut out = overdue_findings(&self.reads, today, &self.held)?;
+        if self.failed.is_empty() && !self.coverage_held {
             out.extend(coverage_finding(&self.reads));
+        }
+        if self.asked_skift {
+            for (delivery_id, _) in &mut out {
+                delivery_id.push_str(&format!("~{today}"));
+            }
         }
         Ok(out)
     }
@@ -630,6 +667,9 @@ pub async fn scan(scanner: &Scanner) -> Result<Vec<Scanned<SecurityFinding>>, St
     }
     for err in &tick.failed {
         eprintln!("security-alerts: skipping {}", err.0);
+    }
+    for why in &tick.archived {
+        eprintln!("security-alerts: filing nothing: {why}");
     }
     Ok(tick
         .findings(today)?

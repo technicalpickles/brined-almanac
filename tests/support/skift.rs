@@ -21,6 +21,10 @@ struct State {
     broken_projects: BTreeSet<String>,
     /// Makes `ListNodes` of a project nothing created answer `not_found`, as the live service does.
     strict_projects: bool,
+    /// Projects that are archived. The live service refuses to list or write one.
+    archived: BTreeSet<String>,
+    /// Makes `ApplyPatch` answer with a Connect error.
+    refuses_writes: bool,
 }
 
 pub struct Skift {
@@ -107,6 +111,19 @@ impl Skift {
             .insert(project.to_string());
     }
 
+    /// Archives a project, so listing its nodes or filing one answers `failed_precondition`.
+    pub fn archive(&self, project: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .archived
+            .insert(project.to_string());
+    }
+
+    pub fn refuse_writes(&self, refuse: bool) {
+        self.state.lock().unwrap().refuses_writes = refuse;
+    }
+
     /// What a person or worker does to a node: completes it (`done`) or drops it.
     pub fn finish(&self, reference: &str, status: &str) {
         let mut state = self.state.lock().unwrap();
@@ -175,6 +192,11 @@ fn answer(state: &mut State, method: &str, request: Value) -> (&'static str, Val
                 .insert(request["slug"].as_str().unwrap().to_string());
             ("200 OK", json!({"project": {}}))
         }
+        "ListNodes" if state.archived.contains(&project_filter(&request)) => archived(),
+        "ApplyPatch" if state.archived.contains(&project) => archived(),
+        "ApplyPatch" if state.refuses_writes => {
+            ("503 Service Unavailable", json!({"code": "unavailable"}))
+        }
         "ListNodes"
             if state.broken || state.broken_projects.contains(&project_filter(&request)) =>
         {
@@ -205,6 +227,13 @@ fn answer(state: &mut State, method: &str, request: Value) -> (&'static str, Val
         }
         _ => ("404 Not Found", json!({"code": "unimplemented"})),
     }
+}
+
+fn archived() -> (&'static str, Value) {
+    (
+        "400 Bad Request",
+        json!({"code": "failed_precondition", "message": "project is archived"}),
+    )
 }
 
 fn project_filter(request: &Value) -> String {

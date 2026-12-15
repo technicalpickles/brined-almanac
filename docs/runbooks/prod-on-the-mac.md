@@ -382,7 +382,9 @@ Copy prod's database into a throwaway Postgres and run the backfill there with
 no `GITHUB_TOKEN` and no TaskChampion settings. Without them the almanac uses a
 tracker that only prints, so nothing can file, whatever the mode. The run does
 get the read-only `GITHUB_ALERTS_TOKEN` and the private tiers file, so
-security-alerts scans the same repositories prod does. A dry run against prod's own database
+security-alerts scans the same repositories prod does. The run does not get `SKIFT_ADDRESS`, so
+security-alerts cannot see which nodes are open and its delivery ids carry no day: the preview
+lists sets that prod holds back. A dry run against prod's own database
 would be harmless to `seen`, since 416e8e6 keeps dry-run rows under their own
 almanac name, but it spends prod's run budget, so use the copy.
 

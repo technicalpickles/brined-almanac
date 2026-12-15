@@ -12,7 +12,7 @@
 //! effect's run id, which does not name the Bugsink issue or its generation.
 
 use serde_json::{Value, json};
-use skift::client::Connect;
+use skift::client::{Connect, Failure};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -21,6 +21,15 @@ use crate::cutover::{Linked, Reason, Standing, bugsink_link_in_body, generation_
 /// The label every node almanac files carries.
 const LABEL: &str = "almanac";
 const PAGE: u32 = 100;
+
+/// What `Nodes::open_titles` found in a project.
+pub enum OpenTitles {
+    /// The titles of the open nodes. None for a project skift has never heard of, since the
+    /// tracker creates it on the first filing.
+    Titles(Vec<String>),
+    /// The project is archived, so skift takes no node there. It refuses a listing that names one.
+    Archived,
+}
 
 /// A read-only client for the nodes in skift.
 pub struct Nodes {
@@ -40,32 +49,36 @@ impl Nodes {
     pub async fn linked(&self, project: &str) -> Result<Vec<Linked>, String> {
         let filter = json!({"projects": [project], "labels": [LABEL]});
         let mut out = Vec::new();
-        for node in self.list(project, filter, "VIEW_FULL", false).await? {
+        let nodes = self.pages(filter, "VIEW_FULL").await;
+        for node in nodes.map_err(|failure| listing(project, failure))? {
             out.extend(linked_from(project, &node)?);
         }
         Ok(out)
     }
 
-    /// The titles of the open `almanac` nodes in `project`. A project skift has never heard of
-    /// has none, since the tracker creates it on the first filing. Any other failure, and any
-    /// failed page, fails the read, so a caller never takes a half-read list for the whole one.
-    pub async fn open_titles(&self, project: &str) -> Result<Vec<String>, String> {
+    /// The titles of the open `almanac` nodes in `project`. Any failure but a missing or archived
+    /// project, and any failed page, fails the read, so a caller never takes a half-read list for
+    /// the whole one.
+    pub async fn open_titles(&self, project: &str) -> Result<OpenTitles, String> {
         let filter = json!({"projects": [project], "labels": [LABEL], "status": "STATUS_OPEN"});
-        let nodes = self.list(project, filter, "VIEW_SUMMARY", true).await?;
-        Ok(nodes
-            .iter()
-            .filter_map(|node| node["title"].as_str().map(str::to_string))
-            .collect())
+        match self.pages(filter, "VIEW_SUMMARY").await {
+            Ok(nodes) => Ok(OpenTitles::Titles(
+                nodes
+                    .iter()
+                    .filter_map(|node| node["title"].as_str().map(str::to_string))
+                    .collect(),
+            )),
+            Err(failure) if failure.is_not_found() => Ok(OpenTitles::Titles(vec![])),
+            // For a listing by project, archived is the only state skift gives this code for.
+            Err(Failure::Refused { code, .. }) if code == "failed_precondition" => {
+                Ok(OpenTitles::Archived)
+            }
+            Err(failure) => Err(listing(project, failure)),
+        }
     }
 
     /// Every page of `ListNodes` for `filter`.
-    async fn list(
-        &self,
-        project: &str,
-        filter: Value,
-        view: &str,
-        missing_is_empty: bool,
-    ) -> Result<Vec<Value>, String> {
+    async fn pages(&self, filter: Value, view: &str) -> Result<Vec<Value>, Failure> {
         let mut out = Vec::new();
         let mut token = String::new();
         loop {
@@ -75,13 +88,7 @@ impl Nodes {
                 "pageToken": token,
                 "view": view,
             });
-            let page = match self.client.call("ListNodes", &list).await {
-                Ok(page) => page,
-                Err(failure) if missing_is_empty && failure.is_not_found() => return Ok(vec![]),
-                Err(failure) => {
-                    return Err(failure.during(&format!("listing the nodes of {project}")).0);
-                }
-            };
+            let page = self.client.call("ListNodes", &list).await?;
             out.extend(page["nodes"].as_array().cloned().unwrap_or_default());
             // The wire says `next_page_token`; the camel-case spelling is proto-JSON's other form.
             let next = page["next_page_token"]
@@ -94,6 +101,10 @@ impl Nodes {
             token = next.to_string();
         }
     }
+}
+
+fn listing(project: &str, failure: Failure) -> String {
+    failure.during(&format!("listing the nodes of {project}")).0
 }
 
 fn field<'a>(node: &'a Value, snake: &str, camel: &str) -> &'a Value {
