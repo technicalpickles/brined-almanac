@@ -620,6 +620,7 @@ class Npm(Case):
         self.check("fixed", workspace(manifest={"workspaces": {"packages": ["packages/**"]}}))
         self.check("cannot_tell", workspace({"name": "a", "version": "1.0.0"}), why="does not match")
         self.check("cannot_tell", workspace(packages={}), why="workspace member packages/a has no entry")
+        self.check("cannot_tell", workspace(packages={}, manifest={"workspaces": {"packages": ["packages/*"]}}))
         self.check("gone", workspace(packages={}, manifest={"workspaces": ["packages/*", "!packages/a"]}))
         self.check("gone", workspace(packages={}, manifest={"workspaces": ["other/*", "package?"]}))
         self.check("cannot_tell", workspace(packages={}, manifest={"workspaces": ["./packages/?"]}))
