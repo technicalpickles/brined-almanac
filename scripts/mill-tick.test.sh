@@ -831,7 +831,7 @@ try
 has "deleting-the-torn-line-is-enough" "$TMP/out" "decision: take alpha#3"
 
 # --- time -----------------------------------------------------------------------------------------
-check "limits-are-the-documented-ones" "6h 40m 55m 3 60s" "$(python3 - "$here/mill-tick" <<'PY'
+check "limits-are-the-documented-ones" "6h 40m 55m 3 100s" "$(python3 - "$here/mill-tick" <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
 limit = lambda name: eval(re.search(rf"^{name} = ([0-9 *]+)$", text, re.M).group(1))
@@ -839,7 +839,7 @@ print(f"{limit('RUN_SECONDS') // 3600}h {limit('RENEW_SECONDS') // 60}m {limit('
 PY
 )"
 for row in "| One run | 6 hours |" "| Token renewal | every 40 minutes |" "| Token age | 55 minutes |" "| Bad runs of one node | three |" \
-  "waits up to 60 seconds for it"; do
+  "waits up to 100 seconds for it"; do
   has "docs-say [$row]" "$repo_root/docs/mill-tick.md" "$row"
 done
 committed=$repo_root/mill/workflows/dependency-alerts
@@ -1037,6 +1037,55 @@ PY
 try --run
 check "a-process-left-running-fails-a-good-run" "1 1 done" "$rc $(running) $(ticks '.[-1].outcome')"
 check "a-process-left-running-is-logged" "$(tail -1 "$TMP/pids")" "$(ticks '.[-1].left_running | join(" ")')"
+
+# A mill that needs longer than the old 60 second wait to stop, with a fake clock so it takes no
+# time: it stops 90 seconds after SIGTERM, as a `mill run` does that spends its 30 second grace
+# and then its minute of clean-up. The tick must wait for it, not signal it again. Another that
+# never stops must be dealt with inside the two minutes the docs advise for TimeoutStopSec.
+while IFS= read -r line; do
+  case $line in ok*) pass "${line#ok }" ;; *) fail "slow-stop" "$line" ;; esac
+done < <(python3 - "$here/mill-tick" 2>&1 <<'PY'
+import importlib.machinery, importlib.util, sys, types
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("mill_tick", sys.argv[1])
+tick = importlib.util.module_from_spec(importlib.util.spec_from_loader("mill_tick", loader))
+loader.exec_module(tick)
+
+now = [0.0]
+tick.time = types.SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+signals = []
+tick.os.kill = lambda pid, sig: signals.append((pid, sig))
+MILL = 999999
+current = []
+tick.processes = lambda: {tick.os.getpid(): (1, "s"), **({} if current[0].poll() is not None else {MILL: (tick.os.getpid(), "s")})}
+
+class Mill:
+    pid = MILL
+    def __init__(self, stops_after):
+        self.stops_after, self.asked, self.killed = stops_after, None, False
+    def terminate(self):
+        self.asked = now[0]
+    def kill(self):
+        self.killed = True
+    def poll(self):
+        return 0 if self.asked is not None and now[0] - self.asked >= self.stops_after else None
+
+def say(name, good):
+    print(("ok " if good else "wrong: ") + name)
+
+mill = Mill(90)
+current[:] = [mill]
+left = tick.Family(mill).stop()
+say("a-mill-that-needs-90s-to-stop-is-waited-for", mill.poll() == 0 and not mill.killed and signals == [] and left == [])
+
+now[0], signals[:] = 0.0, []
+mill = Mill(10 ** 6)
+current[:] = [mill]
+tick.Family(mill).stop()
+say("a-mill-that-never-stops-is-killed", mill.killed)
+say("stopping-fits-two-minutes", now[0] <= 120)
+PY
+)
 
 # What can't be staged from outside: a reused pid, a process list that fails, and a chain of
 # processes that all appear between two looks.
