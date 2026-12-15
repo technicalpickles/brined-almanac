@@ -25,8 +25,9 @@ whatever it can read. That includes the token file.
   ALMANAC_MILL_LOG_DIR       log and run directory (default ~/.local/state/brined-almanac/mill)
   ALMANAC_BUDGET_TRANSCRIPTS transcripts directory, as for farmhand-run (default ~/.claude/projects)
 
-Exit status: 0 for a clean tick, including a skip, a refusal, nothing to do, and a run that waits on
-a person; 1 for an error or a run that failed; 2 for a usage error; 128+n when signal n stopped it.
+Exit status: 0 for a clean tick, including a skip, a refusal, nothing to do, and a run that waits at
+the workflow's gate; 1 for an error, or a run that failed or that mill parked; 2 for a usage error;
+128+n when signal n stopped it.
 Titles and repository names are data: matched exactly, validated before use, never passed to a shell.
 """
 
@@ -90,6 +91,11 @@ STEP_SCRIPT = re.compile(r"^\s+-\s+(scripts/\S+)", re.M)
 MILL_ENV = ("HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "TZ", "USER",
             "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "DBUS_SESSION_BUS_ADDRESS",
             "MILL_SOCKET", "MILL_CONFIG", "MILL_SIDECAR")
+
+# `mill logs --follow` on one run exits with one of these when the run has stopped at a gate. Both kinds
+# of gate look the same on the node: a person is asked, and the node is blocked.
+GATES = {3: ("waiting", "the run is at the workflow's gate, and a person answers it"),
+         4: ("parked", "a step ran out of retries, and mill filed a gate that asks a person what to do")}
 
 caught = []  # Signals received, oldest first. A handler only adds to it, so none cuts cleanup short.
 
@@ -555,16 +561,19 @@ def watch(proc, family, repo, tick_dir, minted):
     return None
 
 
-def result_of(rc, node):
-    """What an exit status means. mill exits 0 both when it finishes a node and when it stops at a
-    gate, so the node says which."""
+def result_of(command, rc, ref, tick_dir, env):
+    """What an exit status means. mill exits 0 when it finishes a node, when it waits at the workflow's
+    gate and when it parks a run, so the node and then mill's ledger say which."""
     if rc != 0:
         return "failed", f"mill exited {rc}"
+    node = node_mill_sees(ref, tick_dir)
     if node.get("status") in ("done", "dropped"):
         return "done", f"the node is {node['status']}"
-    if node.get("blocked"):
-        return "waiting", "the node is blocked, by a gate a person answers"
-    return "unfinished", "mill exited 0 and the node is neither closed nor blocked"
+    if not node.get("blocked"):
+        return "unfinished", "mill exited 0 and the node is neither closed nor blocked"
+    rc, _, err = tool("mill logs", [command[0], "logs", ref, "--follow", "--tail", "1"], 60, env)
+    return GATES.get(rc) or ("unfinished", f"the node is blocked, and mill logs exited {rc}, so its run is "
+                             f"not at a gate: {err.strip()[-300:]}")
 
 
 def work(pick, run_dir, journal):
@@ -588,7 +597,7 @@ def work(pick, run_dir, journal):
             outcome, detail = "killed", why
         else:
             more["mill_rc"] = proc.returncode
-            outcome, detail = result_of(proc.returncode, {} if proc.returncode else node_mill_sees(ref, tick_dir))
+            outcome, detail = result_of(command, proc.returncode, ref, tick_dir, env)
     except (Stop, Signalled, OSError) as e:
         detail = str(e)
     finally:

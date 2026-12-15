@@ -62,6 +62,11 @@ def die(why):
     sys.exit(f"mill: {why}")
 
 args, flags, nodes = sys.argv[1:], {}, []
+# How the node's run stands in mill's ledger, as the exit status of a followed log.
+if args[:1] == ["logs"]:
+    if args[1:] != ["alpha#3", "--follow", "--tail", "1"]:
+        die("not a read the tick makes")
+    sys.exit(int((TMP / "mill-logs-rc").read_text()))
 if not args or args.pop(0) != "run":
     die("unknown command")
 while args:
@@ -716,17 +721,23 @@ check "mill-environment-is-an-allowlist" "CREDENTIALS_DIRECTORY MILL_CONFIG MILL
 lacks "ambient-credentials-stay-out" "$TMP/worker-env" "secret"
 has "mill-keeps-path" "$TMP/worker-env" "PATH=$PATH"
 
-# mill exits 0 when it finishes and when it stops at a gate. The node says which.
-outcome() { # outcome NAME AFTER STATUS WANT
+# mill exits 0 when it finishes, when it waits at the workflow's gate, and when it parks a run whose
+# step ran out of retries. The node says whether it finished, and mill's ledger which gate it is.
+outcome() { # outcome NAME AFTER STATUS WANT [LOGS_RC]
   reset
   alpha
   echo "$2" >"$TMP/after.json"
+  echo "${5:-1}" >"$TMP/mill-logs-rc"
   try --run
   check "$1-exit-status" "$3" "$rc"
   check "$1-outcome" "$4" "$(ticks '.[-1].outcome')"
 }
 outcome "dropped-node" '{"status": "dropped"}' 0 "done"
-outcome "gated-node" '{"status": "open", "blocked": true}' 0 waiting
+outcome "gated-node" '{"status": "open", "blocked": true}' 0 waiting 3
+outcome "parked-node" '{"status": "open", "blocked": true}' 1 parked 4
+has "parked-node-says-so" "$TMP/err" "mill run: parked: a step ran out of retries"
+outcome "blocked-node-of-a-failed-run" '{"status": "open", "blocked": true}' 1 unfinished 1
+outcome "blocked-node-of-a-finished-run" '{"status": "open", "blocked": true}' 1 unfinished 0
 outcome "node-left-ready" '{"status": "open", "ready": true}' 1 unfinished
 outcome "node-left-leased" '{"status": "open", "claimed": true}' 1 unfinished
 reset
@@ -779,7 +790,7 @@ ran() { # ran TICK NODE [OUTCOME]: the log lines of an earlier run
 reset
 alpha
 ran a alpha#3 killed
-ran b alpha#3 failed
+ran b alpha#3 parked
 try
 has "two-bad-runs-are-retried" "$TMP/out" "decision: take alpha#3"
 ran c alpha#3 # killed outright: no outcome
@@ -1188,6 +1199,8 @@ if [ -z "$skip_reason" ]; then
   read -ra words <<<"$(sed -n 's/^would mint .* and run: mill //p' "$TMP/out")"
   real_mill "${words[@]}" >"$TMP/real-mill-out"
   has "real-mill-takes-the-ticks-command" "$TMP/real-mill-out" "get node alpha#3: unavailable: dial unix /nonexistent/skift.sock"
+  real_mill logs alpha#3 --follow --tail 1 --socket /nonexistent/mill.sock >"$TMP/real-mill-out"
+  has "real-mill-takes-the-ticks-question" "$TMP/real-mill-out" "dial unix /nonexistent/mill.sock"
   real_mill "${words[@]}" --dry-run --socket /nonexistent/mill.sock >"$TMP/real-mill-out"
   has "real-mill-dry-run-needs-its-store" "$TMP/real-mill-out" "dial unix /nonexistent/mill.sock"
   rm -rf "$home"
