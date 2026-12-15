@@ -820,35 +820,32 @@ try
 has "deleting-the-torn-line-is-enough" "$TMP/out" "decision: take alpha#3"
 
 # --- time -----------------------------------------------------------------------------------------
-check "limits-are-the-documented-ones" "6h 40m 55m 3" "$(python3 - "$here/mill-tick" <<'PY'
+check "limits-are-the-documented-ones" "6h 40m 55m 3 60s" "$(python3 - "$here/mill-tick" <<'PY'
 import re, sys
 text = open(sys.argv[1]).read()
 limit = lambda name: eval(re.search(rf"^{name} = ([0-9 *]+)$", text, re.M).group(1))
-print(f"{limit('RUN_SECONDS') // 3600}h {limit('RENEW_SECONDS') // 60}m {limit('TOKEN_SECONDS') // 60}m {limit('MAX_BAD_RUNS')}")
+print(f"{limit('RUN_SECONDS') // 3600}h {limit('RENEW_SECONDS') // 60}m {limit('TOKEN_SECONDS') // 60}m {limit('MAX_BAD_RUNS')} {limit('MILL_GRACE_SECONDS')}s")
 PY
 )"
-for row in "| One run | 6 hours |" "| Token renewal | every 40 minutes |" "| Token age | 55 minutes |" "| Bad runs of one node | three |"; do
+for row in "| One run | 6 hours |" "| Token renewal | every 40 minutes |" "| Token age | 55 minutes |" "| Bad runs of one node | three |" \
+  "waits up to 60 seconds for it"; do
   has "docs-say [$row]" "$repo_root/docs/mill-tick.md" "$row"
 done
 committed=$repo_root/mill/workflows/dependency-alerts
-if [ -e "$committed/workflow.yaml" ]; then
-  reset
-  alpha
-  rm -r "$flow"
-  cp -R "$committed" "$flow"
-  try --run
-  check "the-committed-workflow-runs" "0" "$rc"
-  # The steps before the gate at their own timeouts. A run needs room for that and some retries.
-  check "the-committed-workflow-fits-in-a-run" "yes" "$(awk '
-    /^  - name:/ { if (n && !gate) sum += t; n++; gate = t = 0 }
-    /^    kind: gate/ { gate = 1 }
-    /^    timeout: [0-9]+[hm]$/ { t = $2 * ($2 ~ /h$/ ? 60 : 1) }
-    /^    timeout:/ && !t { bad = 1 }
-    END { if (!gate) sum += t; print (n > 1 && !bad && sum > 0 && sum <= 330 ? "yes" : "no: " sum " minutes") }
-  ' "$committed/workflow.yaml")"
-else
-  committed_skipped=1
-fi
+reset
+alpha
+rm -r "$flow"
+cp -R "$committed" "$flow"
+try --run
+check "the-committed-workflow-runs" "0" "$rc"
+# The steps before the gate at their own timeouts. A run needs room for that and some retries.
+check "the-committed-workflow-fits-in-a-run" "yes" "$(awk '
+  /^  - name:/ { if (n && !gate) sum += t; n++; gate = t = 0 }
+  /^    kind: gate/ { gate = 1 }
+  /^    timeout: [0-9]+[hm]$/ { t = $2 * ($2 ~ /h$/ ? 60 : 1) }
+  /^    timeout:/ && !t { bad = 1 }
+  END { if (!gate) sum += t; print (n > 1 && !bad && sum > 0 && sum <= 330 ? "yes" : "no: " sum " minutes") }
+' "$committed/workflow.yaml")"
 
 # mill sees a new token before the old one expires.
 reset
@@ -906,7 +903,7 @@ start() { # start: a tick in the background, until mill says its steps are up
 }
 finish() { rc=0; wait "$pid" || rc=$?; }
 
-# mill dies on SIGTERM and leaves its steps: one that stops when told, one that has to be killed,
+# mill ends on SIGTERM and leaves its steps: one that stops when told, one that has to be killed,
 # and one whose parent is gone.
 for sig in TERM INT HUP; do
   reset
@@ -1196,9 +1193,6 @@ if [ -z "$skip_reason" ]; then
   rm -rf "$home"
 fi
 
-if [ "${committed_skipped:-}" ]; then
-  echo "SKIPPED: the limits against the real workflow: mill/workflows/dependency-alerts is not in this checkout"
-fi
 if [ -n "$skip_reason" ]; then
   {
     echo "****************************************************************************************"

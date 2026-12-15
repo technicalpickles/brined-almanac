@@ -14,7 +14,7 @@ There is no sandbox, by choice. mill runs as it is on its `main`.
 
 ## Before a first real run
 
-1. The `dependency-alerts` workflow is on `main` at `mill/workflows/dependency-alerts`. It comes from [its own pull request](https://github.com/technicalpickles/brined-almanac/pull/108), and `--run` needs it. Without the directory, `--run` stops before it mints a token.
+1. The checkout the tick runs from has the `dependency-alerts` workflow, at `mill/workflows/dependency-alerts`. Without it, `--run` stops before it mints a token.
 2. That version of the workflow is pushed to mill's store, and the store (`mill serve`) is running. mill takes the steps from the store and the steps' scripts from the checkout, so push again when the directory changes. The tick can't tell when the two differ.
 3. `mill` is on `PATH`, `MILL_SIDECAR` is the absolute path of its built sidecar, and Claude is logged in for the account.
 4. skift answers on a unix socket on that host: `$SKIFT_SOCKET`, or `/run/skift/skift.sock`. mill doesn't use skift's `address` setting. The tick checks that the node behind that socket is the one it judged.
@@ -32,17 +32,17 @@ There is no sandbox, by choice. mill runs as it is on its `main`.
 | Token age | 55 minutes | If renewal keeps failing, the run is stopped. |
 | Bad runs of one node | three | Each tick would resume the run, so after three that didn't end well the tick refuses the node. |
 
-A run that reaches the six hours is stopped like any other ([below](#when-a-tick-is-stopped)), and the tick exits 1. Finished steps are kept. Once the lease has expired, a later tick resumes the run at the step that was cut off, with another six hours. Retries can use up the limit, and nothing checks the timeouts before a run. The test does when the workflow is in the checkout.
+A run that reaches the six hours is stopped like any other ([below](#when-a-tick-is-stopped)), and the tick exits 1. Finished steps are kept. Once the lease is given back or has expired, a later tick resumes the run at the step that was cut off, with another six hours. Retries can use up the limit, and nothing checks the timeouts before a run. The test for the script does.
 
 A run ends well when the node is closed or waits on a gate. Every other run counts as bad, whatever the cause. That includes a run you stopped, a finished run whose node skift couldn't show afterwards, and a run on a Mac that slept past a limit, because the limits go by the clock on the wall.
 
-At the workflow's gate mill exits, and the node is blocked until a person answers. Until then the tick refuses the repository, even if almanac files a newer finding for it. After the answer, a later tick resumes the run, and mill closes the node. But if there is a newer finding by then, the tick takes that one, and never goes back to the older node. The older node stays open with its gate answered, so close it by hand once its pull request is merged.
+At the workflow's gate mill exits, and the node is blocked until a person answers. Until then the tick refuses the repository, even if the backlog has a newer finding for it. After the answer, a later tick resumes the run, and mill closes the node. almanac files no second finding while one is open, but if the backlog does have a newer one, the tick takes that one, and never goes back to the older node. The older node stays open with its gate answered, so close it by hand once its pull request is merged.
 
 To let a node past the three-run limit, move `ticks.jsonl` aside once you know why it failed. A new finding for the same repository starts from zero.
 
 ## When a tick is stopped
 
-On SIGTERM, SIGINT or SIGHUP, and at either time limit, the tick stops mill, waits up to 30 seconds for it, and then stops whatever mill left behind. Further signals don't interrupt that. mill needs the help: at `a9e2626` it dies on SIGTERM at once, and its steps run in process groups of their own and keep going. Under systemd, use `KillMode=mixed` and a `TimeoutStopSec` of at least a minute, so the tick gets to do this.
+On SIGTERM, SIGINT or SIGHUP, and at either time limit, the tick stops mill, waits up to 60 seconds for it, and then stops whatever mill left behind. Further signals don't interrupt that. The wait is longer than mill's own 30 seconds of grace, so a mill that handles the signal can stop its steps and give the lease back. One that doesn't, like `a9e2626`, ends at once and leaves its steps running in process groups of their own, and the tick stops those. Under systemd, use `KillMode=mixed` and a `TimeoutStopSec` of at least two minutes, so the tick gets to do this.
 
 The tick only signals processes it can confirm are its own, by pid and start time. If it can't list processes it stops mill alone. When it can't confirm that everything stopped, it names the pids on stderr and in the log, and exits 1 even if the run was good.
 
@@ -51,7 +51,7 @@ What it can't do:
 - **SIGKILL, a crash or a power cut** ends the tick with no cleanup. If mill is still alive, it carries on with no time limit and a token that isn't renewed. The lock goes with the tick, so the next `--run` isn't held up. It removes the token directory, so that mill is left without a token. mill's lease keeps ticks off its node and its repository for as long as mill renews it, but a run in another repository can start beside it. If only steps of a dead mill are left, the lease expires and nothing holds the next run back, so look for them after a tick was killed.
 - **On macOS, a process can get away** if it starts and its parent exits between two looks at the process list, 5 seconds apart. On Linux orphans are handed to the tick, so they stay in sight.
 - **Anything another daemon started**, like a container, isn't a child of mill and isn't stopped.
-- **The lease on the node stays** until it expires, 15 minutes by default. Until then the node isn't ready, and ticks refuse the repository.
+- **The lease on the node can stay**, if mill ended without giving it back, until it expires, 15 minutes by default. Until then the node isn't ready, and ticks refuse the repository.
 
 ## The log
 

@@ -64,8 +64,10 @@ RENEW_SECONDS = 40 * 60
 RENEW_RETRY_SECONDS = 60
 TOKEN_SECONDS = 55 * 60
 MAX_BAD_RUNS = 3
-# After SIGTERM, how long mill has to stop by itself, then how long what it left has.
-MILL_GRACE_SECONDS = 30
+# After SIGTERM, how long mill has to stop by itself, then how long what it left has. mill's own
+# default grace is 30 seconds and it gives the lease back after that, and a second SIGTERM makes it
+# drop everything, so this is well over 30.
+MILL_GRACE_SECONDS = 60
 LEFTOVER_GRACE_SECONDS = 5
 WATCH_SECONDS = 5
 
@@ -396,8 +398,8 @@ def adopt_orphans():
 
 
 class Family:
-    """mill and everything it started. mill gives each step a process group of its own, and dies on
-    SIGTERM without stopping them (a9e2626), so the tick keeps track itself."""
+    """mill and everything it started. mill gives each step a process group of its own, and may
+    end without stopping them, so the tick keeps track itself."""
 
     def __init__(self, proc):
         self.proc, self.alive = proc, {proc.pid: None}  # pid -> start time
