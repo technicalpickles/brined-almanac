@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/check-mill-gates [ROOT]
+
+Fail if any mill workflow under ROOT (default mill/workflows) has a key named
+`auto`. In mill, `auto` on a gate is an approval policy that closes the gate
+without a person. Almanac's workflows keep a person on every gate, so the key
+may not appear anywhere in a workflow.yaml.
+
+The file is parsed with the YAML library mill uses, so the spelling of the key
+doesn't matter, and text or a comment that mentions auto is fine. A file that
+doesn't parse fails, and so does a symlink, which the check doesn't follow.
+
+Exits 1 on a hit and prints path:line. Exits 1 if ROOT has no workflow.yaml
+at all, so the check cannot go quiet by the directory moving. Read-only.
+Needs go.
+USAGE
+}
+
+case "${1:-}" in
+  -h | --help)
+    usage
+    exit 0
+    ;;
+esac
+
+if [[ $# -gt 1 ]]; then
+  usage >&2
+  exit 2
+fi
+
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+# -C moves to the module, so a relative ROOT has to be resolved first.
+root=${1:-$repo/mill/workflows}
+[[ $root == /* ]] || root=$PWD/$root
+exec go run -C "$repo" ./cmd/check-mill-gates "$root"
