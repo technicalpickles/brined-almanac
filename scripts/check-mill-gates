@@ -10,11 +10,15 @@ Fail if any mill workflow under ROOT (default mill/workflows) has a key named
 without a person. Almanac's workflows keep a person on every gate, so the key
 may not appear anywhere in a workflow.yaml.
 
+Fail too if a workflow's last step isn't a gate with `evidence: gate`. That is
+the gate a person closes before a merge. With `evidence: status` mill merges by
+itself once the gate is approved.
+
 The file is parsed with the YAML library mill uses, so the spelling of the key
 doesn't matter, and text or a comment that mentions auto is fine. A file that
 doesn't parse fails, and so does a symlink, which the check doesn't follow.
 
-Exits 1 on a hit and prints path:line. Exits 1 if ROOT has no workflow.yaml
+Exits 1 on a hit and prints the path, with the line of an auto key. Exits 1 if ROOT has no workflow.yaml
 at all, so the check cannot go quiet by the directory moving. Read-only.
 Needs go.
 USAGE
