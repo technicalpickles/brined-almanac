@@ -147,7 +147,7 @@ Almanac reports problems in running services and deployed repositories.
 - More checks: container images, CA packages, releases past end of life, and site checksums
 - picklehome's watchdogs rewritten as checks one at a time, each retiring its timer and Telegram alert
 - merged-on-red, with CI queue time and runner count, deploy-drift, skill-drift, and credential-expiry as a scan of agent transcripts for authentication errors. Its host check was tried in M1 on 2026-11-10 and dropped: the broker approves by launcher, so a check launchd runs can't see what an agent session sees ([the host-state design](superpowers/specs/2026-11-10-host-state-design.md) has the measurement)
-- deployed-upkeep: Renovate on deployed-tier repositories, then repairing what breaks under the budget rule, either by upstream's `almanacs/renovate` or by the worker loop taking a node per broken pull request ([open questions](open-questions.md))
+- deployed-upkeep: Renovate on deployed-tier repositories, then repairing what breaks under the budget rule, by mill taking a node per broken pull request once a worker meets the untrusted-input clause ([workflows.md](workflows.md#deployed-upkeep))
 - container-logs, once brineworks logs each call
 - eval-queue, running queued plugin evals in likely-free hours under the budget rule
 
