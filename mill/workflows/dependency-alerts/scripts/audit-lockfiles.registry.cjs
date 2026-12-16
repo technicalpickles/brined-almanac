@@ -10,13 +10,24 @@ const zlib = require("node:zlib");
 
 const [portfile, downfile] = process.argv.slice(2);
 
-// name -> version -> dependencies. mkdirp asks for ^1.2.5, so either minimist satisfies it.
+// name -> version -> the rest of its package.json, and files for other files in the tarball. mkdirp asks for
+// ^1.2.5, so either minimist satisfies it. bundled carries its own minimist 1.2.5, aix-only runs on no machine
+// the tests do, and peer only names minimist as a peer.
 const PACKAGES = {
-  mkdirp: { "0.5.5": { minimist: "^1.2.5" } },
+  mkdirp: { "0.5.5": { dependencies: { minimist: "^1.2.5" } } },
   minimist: { "1.2.5": {}, "1.2.6": {} },
   growl: { "1.9.2": {} },
   marsdb: { "0.6.11": {} },
   "node-serialize": { "0.0.4": {} },
+  bundled: {
+    "1.0.0": {
+      dependencies: { minimist: "^1.2.5" }, bundleDependencies: ["minimist"],
+      files: { "node_modules/minimist/package.json": { name: "minimist", version: "1.2.5" } },
+    },
+  },
+  "aix-only": { "1.0.0": { os: ["aix"], dependencies: { minimist: "^1.2.5" } } },
+  "has-optional": { "1.0.0": { optionalDependencies: { "aix-only": "1.0.0" } } },
+  peer: { "1.0.0": { peerDependencies: { minimist: "^1.2.5" } } },
 };
 // name -> [advisory, vulnerable range]. The last three are the packages audit-lockfiles plants.
 const ADVISORIES = {
@@ -26,12 +37,16 @@ const ADVISORIES = {
   "node-serialize": ["GHSA-cana-ryyy-0003", "*"],
 };
 
-// tgz returns a gzipped tar holding only package/package.json.
-function tgz(manifest) {
-  const body = Buffer.from(JSON.stringify(manifest));
+// tgz returns a gzipped tar of files, a map of path inside package/ to JSON.
+function tgz(files) {
+  return zlib.gzipSync(Buffer.concat([...Object.entries(files).flatMap(([name, json]) => entry(name, json)), Buffer.alloc(1024)]));
+}
+
+function entry(name, json) {
+  const body = Buffer.from(JSON.stringify(json));
   const header = Buffer.alloc(512);
   const put = (text, at) => header.write(text, at, "latin1");
-  put("package/package.json", 0);
+  put(`package/${name}`, 0);
   put("0000644\0", 100);
   put("0000000\0", 108);
   put("0000000\0", 116);
@@ -44,23 +59,23 @@ function tgz(manifest) {
   for (const byte of header) sum += byte;
   put(sum.toString(8).padStart(6, "0") + "\0 ", 148);
   const pad = Buffer.alloc((512 - (body.length % 512)) % 512);
-  return zlib.gzipSync(Buffer.concat([header, body, pad, Buffer.alloc(1024)]));
+  return [header, body, pad];
 }
 
 const tarballs = new Map();
 for (const [name, versions] of Object.entries(PACKAGES)) {
-  for (const [version, dependencies] of Object.entries(versions)) {
-    tarballs.set(`/${name}/-/${name}-${version}.tgz`, tgz({ name, version, dependencies }));
+  for (const [version, { files, ...rest }] of Object.entries(versions)) {
+    tarballs.set(`/${name}/-/${name}-${version}.tgz`, tgz({ "package.json": { name, version, ...rest }, ...files }));
   }
 }
 
 function packument(name, origin) {
   const versions = {};
-  for (const [version, dependencies] of Object.entries(PACKAGES[name])) {
+  for (const [version, { files, ...rest }] of Object.entries(PACKAGES[name])) {
     const file = `/${name}/-/${name}-${version}.tgz`;
     const data = tarballs.get(file);
     versions[version] = {
-      name, version, dependencies,
+      name, version, ...rest,
       dist: {
         tarball: origin + file,
         integrity: "sha512-" + crypto.createHash("sha512").update(data).digest("base64"),
