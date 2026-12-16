@@ -112,7 +112,7 @@ Type=oneshot
 WorkingDirectory=$checkout
 ExecStart=$checkout/scripts/farmhand-run --when-idle $repo
 # A oneshot has no start timeout by default, so a hung claude -p would block every later tick.
-# GitHub App installation tokens last an hour, so a run must not outlive one.
+# GitHub App installation tokens and skift leases last an hour, so a run must not outlive one.
 TimeoutStartSec=55min
 # --- farmhand-$repo.timer
 [Unit]
