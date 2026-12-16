@@ -1,35 +1,54 @@
 # mill-tick
 
-`scripts/mill-tick` decides whether [mill](https://github.com/steading-ai/mill) may take one security finding off the backlog, and with `--run --repo <name>` it hands that one node to stock `mill run`. It's off: no repository in `tiers.toml` declares `fair_game`, and nothing runs it on a schedule. No real run has happened yet.
+`scripts/mill-tick` decides whether [mill](https://github.com/steading-ai/mill) may take one node off the backlog, a security finding or an ordinary node marked for it, and with `--run --repo <name>` it hands that one node to stock `mill run`. It's off: no repository in `tiers.toml` declares `fair_game`, and nothing runs it on a schedule. No real run has happened yet.
 
-Without `--run` it prints its decision and reads skift, nothing more. It reads skift at `$SKIFT_ADDRESS` only, so a dry run on the Mac needs that too: `SKIFT_ADDRESS=http://<skift>:<port> scripts/mill-tick`. The refusal reasons are in the script (`refusal` and `busy`).
+Without `--run` it prints its decision and reads skift, nothing more. It reads skift at `$SKIFT_ADDRESS` only, so a dry run on the Mac needs that too: `SKIFT_ADDRESS=http://<skift>:<port> scripts/mill-tick`. The refusal reasons are in the script (`refusal` and `busy` for findings, `passed_over` and `occupied` for ordinary nodes).
 
 In the mill-runner VM, root starts it as `mill-tick@<repo>.service`, and only by hand ([the runbook](runbooks/mill-runner.md#the-tick)). The unit runs it as user `mill` with `--run --repo <repo>`, and with the token that `mill-token@<repo>.service` keeps for that repository. The tick mints nothing. With `--repo` it refuses a finding for any other repository, because the token reaches that one only.
+
+## Ordinary nodes
+
+A security finding goes first. When none is eligible, the tick looks at the open nodes labelled `mill-ready` and takes the one with the highest priority, then the oldest. It runs the `gated-quick-fix` workflow, which opens a pull request and waits at a gate. [The design](superpowers/plans/2026-12-15-mill-general-lane.md) has the reasons.
+
+**To mark a node,** read its title and body first. They tell mill what to build, and they can end up in the pull request. Then set the label with `skift update <node> -l mill-ready`. That replaces the node's labels, so repeat `-l` for each one it already has. Only I set it, or a session I tell to. skift doesn't enforce that, and the tick can't see who set it or whether the text changed afterwards. Leave the label on until the node is done, because the tick needs it to finish the run after you answer the gate.
+
+**Marking turns nothing on.** No repository declares `fair_game`, so every marked node is passed over, and nothing runs the tick on a schedule.
+
+**What it leaves:**
+
+- A node in a repository that doesn't declare `fair_game = ["mill"]`. `untrusted_input` isn't needed here.
+- A node that is held, blocked, claimed or not ready, that only a person can complete, or that had three bad runs.
+- A node labelled `mine` or `untrusted-input`, and any security finding. Those have their own rules.
+- Every marked node in a repository where a worker has a node, a mill gate is open, or another node's run started and that node is still open. To free a repository from an abandoned run, close its node.
+
+**To see what it would do,** run a dry run. It names the node it would take, and prints the reason for every other marked node. When a finding is taken it doesn't look at marked nodes, and says so.
+
+**What stops a merge.** mill never merges in this workflow. Its last step is a gate that only closes on an answer, and `scripts/check-mill-gates` fails without it. The agent can read a token that can merge, though, so lock `main` to yourself before you opt a repository in. The tick doesn't check that you did.
 
 ## What it doesn't protect against
 
 There is no sandbox, by choice ([ADR 0004](adrs/0004-run-stock-mill-behind-a-tick.md)). mill runs as it is on its `main`.
 
 - **The agent can read the GitHub token.** mill reads the token from a file in `$CREDENTIALS_DIRECTORY`, which root's token unit writes. The tick passes mill an allowlist of variables and `--env-mode strict`, so neither the token nor that path is in the agent's environment. The agent runs as the same account, though, so it can find and read the file, and everything else the account can read. The token reaches one repository and lasts an hour at most.
-- **The agent has the network.** With the point above, mill doesn't meet the untrusted-input clause of [the worker contract](workflows.md#the-worker-contract). Every security finding counts as untrusted input, so mill takes nothing until a repository declares both `fair_game` and `untrusted_input`, and declaring the second one accepts this gap.
+- **The agent has the network.** With the point above, mill doesn't meet the untrusted-input clause of [the worker contract](workflows.md#the-worker-contract). Every security finding counts as untrusted input, so mill takes no finding until a repository declares both `fair_game` and `untrusted_input`, and declaring the second one accepts this gap.
 - **The budget rule is asked once**, before the claim. A burst that starts during a run doesn't stop it.
 
 ## Before a first real run
 
-1. The checkout the tick runs from has the `dependency-alerts` workflow, at `mill/workflows/dependency-alerts`. Without it, `--run` stops before mill starts.
-2. That version of the workflow is pushed to mill's store, and the store (`mill serve`) is running. mill takes the steps from the store and the steps' scripts from the checkout, so push again when the directory changes. The tick can't tell when the two differ.
+1. The checkout the tick runs from has the workflow the node gets, `mill/workflows/dependency-alerts` for a finding or `mill/workflows/gated-quick-fix` for an ordinary node. Without it, `--run` stops before mill starts.
+2. This checkout's version of that workflow is pushed to mill's store, and the store (`mill serve`) is running. mill takes the steps from the store and the steps' scripts from the checkout, so push again when the directory changes. The tick can't tell when the two differ.
 3. `mill` is on `PATH`, `MILL_SIDECAR` is the absolute path of its built sidecar, and Claude is logged in for the account.
 4. `$SKIFT_ADDRESS` is skift's address, `http(s)://host[:port]` and nothing else, and the account can reach it. Every skift read goes there, the tick's and mill's (`--skift-address`). The tick ignores `$SKIFT_SOCKET` and `$SKIFT_PROJECT`, and gives the `skift` command the checkout's empty configuration file, `mill/skift.json`, so nothing in the account's home sends a read elsewhere. mill needs a version with `--skift-address`, which came after 0.2.0 ([steading-ai/mill#106](https://github.com/steading-ai/mill/pull/106)).
-5. The repository's skift project has the repository's name, and its `vcs_url` is the plain address of the repository on GitHub, like `https://github.com/technicalpickles/name`. mill opens the pull request there. The tick refuses a `vcs_url` with a trailing slash or in another case.
+5. For a finding, the repository's skift project has the repository's name. For any node, its project's `vcs_url` is the plain address of the repository on GitHub, like `https://github.com/technicalpickles/name`. mill opens the pull request there. The tick refuses a `vcs_url` with a trailing slash or in another case.
 6. A token is in `$CREDENTIALS_DIRECTORY/forge-token`, for the repository named by `--repo`, and it can push and open a pull request. `mill-token@<repo>.service` in the mill-runner VM keeps one there, from mill's own GitHub App, with contents and pull requests write ([the runbook](runbooks/mill-runner.md#the-token)). With no token, or an empty one, `--run` stops before mill starts. If the token goes away during a run, the tick stops mill.
 7. The transcripts directory (`ALMANAC_BUDGET_TRANSCRIPTS`) holds transcripts. With none, the tick refuses to guess that nobody is working.
-8. The repository declares `fair_game` and `untrusted_input`, with the gap above accepted.
+8. The repository declares `fair_game`, and for findings `untrusted_input` too, with the gap above accepted.
 
 ## Time limits
 
 | Limit | Value | Why |
 | --- | --- | --- |
-| One run | 6 hours | The steps before the merge gate may take 257 minutes at their own timeouts, so this leaves more than an hour and a half for retries. |
+| One run | 6 hours | The steps before the merge gate may take 257 minutes at their own timeouts for a finding, and less for an ordinary node, so this leaves more than an hour and a half for retries. |
 | Bad runs of one node | three | Each tick would resume the run, so after three that didn't end well the tick refuses the node. |
 
 The token's renewal and age limits are the token unit's ([the runbook](runbooks/mill-runner.md#the-token)). When it can't renew, systemd stops the tick, which stops mill as below.
@@ -38,7 +57,7 @@ A run that reaches the six hours is stopped like any other ([below](#when-a-tick
 
 A run ends well when the node is closed or waits at the workflow's gate. Every other run counts as bad, whatever the cause. That includes a run you stopped, a finished run whose node skift couldn't show afterwards, and a run on a Mac that slept past a limit, because the limits go by the clock on the wall.
 
-At the workflow's gate mill exits, and the node is blocked until a person answers. Until then the tick refuses the repository, even if the backlog has a newer finding for it. After the answer, a later tick resumes the run, and mill closes the node. almanac files no second finding while one is open, but if the backlog does have a newer one, the tick takes that one, and never goes back to the older node. The older node stays open with its gate answered, so close it by hand once its pull request is merged.
+At the workflow's gate mill exits, and the node is blocked until a person answers. Until then the tick refuses the repository, even if the backlog has a newer finding for it. An ordinary node's gate holds back other ordinary nodes there, and no finding. After the answer, a later tick resumes the run, and mill closes the node. almanac files no second finding while one is open, but if the backlog does have a newer one, the tick takes that one, and never goes back to the older node. The older node stays open with its gate answered, so close it by hand once its pull request is merged.
 
 When a step runs out of retries, mill parks the run: it files a gate of its own that asks a person what to do, and exits 0. The node is blocked the same way, but the tick logs the run as `parked`, exits 1 and counts it as bad.
 

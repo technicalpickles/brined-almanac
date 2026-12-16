@@ -153,6 +153,8 @@ elif args[:2] == ["node", "list"] and value("-l") == ["almanac"]:
     pages = sorted(TMP.glob("page*.json"))
     n = int(token[0]) if token else 0
     page("nodes", json.loads(pages[n].read_text()), **({"next_page_token": str(n + 1)} if n + 1 < len(pages) else {}))
+elif args[:2] == ["node", "list"] and value("-l") == ["mill-ready"] and value("--status") == ["open"]:
+    page("nodes", load("marked.json"))
 elif args[:2] == ["node", "list"] and value("-p") and value("--status") == ["open"]:
     page("nodes", [n for n in load("others.json") if n["reference"].split("#")[0] in value("-p")])
 elif args[:2] == ["node", "show"]:
@@ -161,7 +163,7 @@ elif args[:2] == ["node", "show"]:
     elif (TMP / "seen.json").exists():
         print(json.dumps({"node": load("seen.json")}))
     else:
-        print(json.dumps({"node": next(n for n in load("page1.json") if n["reference"] == args[2])}))
+        print(json.dumps({"node": next(n for n in load("page1.json") + load("marked.json") if n["reference"] == args[2])}))
 else:
     print("skift stub: not a read the tick makes:", *args, file=sys.stderr)
     sys.exit(9)
@@ -225,6 +227,7 @@ reset() {
   : >"$TMP/skift-calls"
   echo '[]' >"$TMP/page1.json"
   echo '[]' >"$TMP/others.json"
+  echo '[]' >"$TMP/marked.json"
   echo '{"status": "done"}' >"$TMP/after.json"
   cat >"$TMP/projects.json" <<'JSON'
 [{"slug": "alpha", "vcs_url": "https://github.com/technicalpickles/alpha"},
@@ -271,6 +274,8 @@ steps:
     kind: gate
     timeout: 168h
 YAML
+  mkdir -p "$R/mill/workflows/gated-quick-fix"
+  cp -R "$R/mill/workflows/dependency-alerts/." "$R/mill/workflows/gated-quick-fix"
 }
 
 # node N REPO READY [LABEL...]: a security-alerts finding, with a ULID-shaped id that sorts by N.
@@ -702,6 +707,154 @@ try --run --repo alpha
 check "a-finding-for-another-repository-is-not-run" "0 no 0" "$rc $(there "$TMP/worker-argv") $(runs)"
 has "a-finding-for-another-repository-is-refused" "$TMP/out" "zeta#8: this tick is for technicalpickles/alpha only"
 
+# --- ordinary nodes ---------------------------------------------------------------------------------
+# work N SLUG PRIORITY [LABEL...]: an ordinary node a person labelled mill-ready.
+work() {
+  local n=$1 slug=$2 priority=$3 labels
+  shift 3
+  labels=$(printf '%s\n' mill-ready "$@" | jq -R . | jq -sc .)
+  jq -nc --arg id "$(printf '01M9%022d' "$n")" --arg ref "$slug#$n" --arg p "$priority" --argjson labels "$labels" \
+    '{id: $id, title: "Say which file is missing", kind: "task", status: "open", priority: $p, labels: $labels, reference: $ref, ready: true}'
+}
+marked() { jq -sc . >"$TMP/marked.json"; }
+others() { jq -sc . >"$TMP/others.json"; }
+over() { # over NAME REASON: a dry run passes over alpha#3, or $node_ref in $node_repo, for the reason
+  refused "$1" "passed over ${node_ref:-alpha#3} (${node_repo:-technicalpickles/alpha}): $2"
+  has "$1-nothing-to-take" "$TMP/out" "(1 nodes labelled mill-ready, none eligible)"
+}
+# alpha declares untrusted_input too, and an ordinary node needs only fair_game.
+fair() {
+  reset
+  sed '/^untrusted_input/d' "$R/tiers.toml" >"$TMP/edited"
+  cp "$TMP/edited" "$R/tiers.toml"
+}
+ordinary_for() { command_for "$1" | sed 's/dependency-alerts/gated-quick-fix/g'; }
+
+fair
+work 3 alpha p2 | marked
+try
+check "ordinary-exits-clean" "0" "$rc"
+has "ordinary-is-taken" "$TMP/out" "decision: take alpha#3 in technicalpickles/alpha: labelled mill-ready, no finding is eligible"
+has "ordinary-prints-the-command" "$TMP/out" "would run: mill $(ordinary_for 3)"
+check "ordinary-is-logged" "take alpha#3 gated-quick-fix true" "$(ticks '.[-1] | "\(.decision) \(.node) \(.workflow) \(.marked[0].ok)"')"
+check "ordinary-dry-run-only-lists" "0 no" "$(grep -vcE '^(node|project) list ' "$TMP/skift-calls" || true) $(there "$TMP/worker-argv")"
+try --run --repo alpha
+check "ordinary-runs" "0 done" "$rc $(ticks '.[-1].outcome')"
+check "ordinary-gets-the-printed-command" "$(ordinary_for 3)" "$(paste -sd' ' "$TMP/worker-argv")"
+
+# A project may have another name than its repository, and mill gets the project's.
+fair
+work 3 alpha.web p2 | marked
+try
+has "ordinary-in-a-project-of-another-name" "$TMP/out" "run alpha.web#3 --project alpha.web --workflow gated-quick-fix"
+
+# Findings first, as before, with no look at the other lane.
+reset
+alpha
+work 9 alpha p0 | marked
+try
+has "a-finding-goes-first" "$TMP/out" "decision: take alpha#3 in technicalpickles/alpha"
+has "a-finding-goes-first-and-says-so" "$TMP/out" "nodes labelled mill-ready: not looked at, because a finding goes first"
+lacks "a-finding-needs-no-look-at-marked-nodes" "$TMP/skift-calls" "mill-ready"
+# An ordinary node's gate does not hold a finding back.
+work 9 alpha p0 mill-gate | others
+try
+has "an-ordinary-gate-leaves-findings-alone" "$TMP/out" "decision: take alpha#3"
+
+fair
+{ work 3 alpha p2; work 5 alpha p1; work 4 alpha p1; work 2 beta p3; } | marked
+try
+has "priority-then-oldest" "$TMP/out" "decision: take alpha#4"
+has "the-others-say-who-is-ahead" "$TMP/out" "eligible alpha#5 (technicalpickles/alpha): eligible, p1, behind alpha#4"
+
+# The label is the only way in. skift filters by it, and the tick checks what came back.
+fair
+work 3 alpha p2 | as '.labels = ["followup"]' | marked
+stopped "ordinary-without-the-label" "skift returned a malformed mill-ready node"
+for broken in '.status = "done"' 'del(.id)' '.reference = "alpha#1; touch PWNED"' 'del(.priority)' '.priority = "urgent"' \
+  '.labels = "mill-ready"' '.title = 7'; do
+  fair
+  work 3 alpha p2 | as "$broken" | marked
+  stopped "malformed-ordinary [$broken]" "skift returned a malformed mill-ready node"
+done
+
+# Only a repository that is opted in, with a project that delivers to it.
+fair
+work 3 gamma p0 | marked
+node_ref=gamma#3 node_repo=technicalpickles/gamma over "ordinary-in-an-undeclared-repository" "not declared fair game for mill"
+work 3 delta p0 | marked
+node_ref=delta#3 node_repo=otherowner/delta over "ordinary-of-another-owner" "the GitHub App is installed for technicalpickles only"
+work 3 notes p0 | marked
+node_ref=notes#3 node_repo="no repository" over "ordinary-with-no-repository" "its skift project does not deliver to a GitHub repository"
+work 3 beta p0 | marked
+try --run --repo alpha
+has "ordinary-for-another-repository" "$TMP/out" "beta#3 (technicalpickles/beta): this tick is for technicalpickles/alpha only"
+check "ordinary-for-another-repository-is-not-run" "0 no" "$rc $(there "$TMP/worker-argv")"
+
+# What the node itself says.
+state() { # state NAME JQ REASON
+  fair
+  work 3 alpha p2 | as "$2" | marked
+  over "$1" "$3"
+}
+state "ordinary-held" '.held = true' "it is held"
+state "ordinary-claimed" '.claimed = true' "a worker has it"
+state "ordinary-blocked" '.blocked = true' "it is blocked, by other work or by a gate"
+state "ordinary-not-ready" 'del(.ready)' "it is not ready"
+state "ordinary-mine" '.labels += ["mine"]' "it is labelled mine"
+state "ordinary-for-a-person" '.assignee_kind = "user"' "only a person can complete it"
+state "finding-marked-as-ordinary" '.title = "security-alerts: 2 overdue on technicalpickles/alpha (2 high)"' "it is a security finding"
+# Even where untrusted_input is declared.
+reset
+work 3 alpha p2 untrusted-input | marked
+over "ordinary-untrusted" "it is labelled untrusted-input"
+
+# One open pull request per repository.
+fair
+work 3 alpha p2 | marked
+echo '[{"reference": "alpha.web#2", "status": "open", "claimed": true}]' >"$TMP/others.json"
+over "ordinary-beside-a-worker" "a worker has alpha.web#2, in the same repository"
+echo '[{"reference": "alpha#8", "status": "open", "labels": ["mill-gate", "mill-run-x"]}]' >"$TMP/others.json"
+over "ordinary-beside-an-open-gate" "mill's gate alpha#8 waits for a person, in the same repository"
+
+ran() { # ran TICK NODE [OUTCOME]: the log lines of an earlier run
+  mkdir -p "$ALMANAC_MILL_LOG_DIR"
+  chmod 700 "$ALMANAC_MILL_LOG_DIR"
+  {
+    jq -nc --arg t "$1" --arg n "$2" '{tick: $t, event: "start", node: $n}'
+    [ -z "${3:-}" ] || jq -nc --arg t "$1" --arg n "$2" --arg o "$3" '{tick: $t, event: "outcome", node: $n, outcome: $o}'
+  } >>"$ALMANAC_MILL_LOG_DIR/ticks.jsonl"
+}
+# A run whose gate was answered goes on before another node starts, whatever the priorities.
+fair
+{ work 3 alpha p0; work 7 alpha p3; } | tee "$TMP/edited" | marked
+others <"$TMP/edited"
+ran a alpha#7 waiting
+try
+has "an-unfinished-run-goes-on-first" "$TMP/out" "decision: take alpha#7"
+has "an-unfinished-run-holds-the-rest-back" "$TMP/out" "passed over alpha#3 (technicalpickles/alpha): the run of alpha#7 is not finished"
+# With the label gone from the unfinished one, nothing starts beside it.
+work 3 alpha p0 | marked
+over "an-unmarked-unfinished-run-holds-the-rest-back" "the run of alpha#7 is not finished"
+work 3 alpha p0 | others
+try
+has "a-finished-run-holds-nothing-back" "$TMP/out" "decision: take alpha#3"
+
+fair
+work 3 alpha p2 | marked
+for t in a b c; do ran $t alpha#3 failed; done
+over "ordinary-with-three-bad-runs" "3 of its runs did not end well"
+
+# The label can go between the decision and the run.
+fair
+work 3 alpha p2 | marked
+work 3 alpha p2 | as '.labels = []' >"$TMP/seen.json"
+stopped "ordinary-unmarked-by-now" "alpha#3 is no longer labelled mill-ready"
+fair
+work 3 alpha p2 | marked
+rm -r "$R/mill/workflows/gated-quick-fix"
+stopped "ordinary-without-its-workflow" "$R/mill/workflows/gated-quick-fix has no workflow.yaml"
+
 # --- before mill starts ---------------------------------------------------------------------------
 flow=$R/mill/workflows/dependency-alerts
 unfit() { # unfit NAME REASON: --run stops, and leaves no run against the node
@@ -864,14 +1017,6 @@ try --run --repo alpha
 check "a-renewed-token-keeps-the-run" "0 done ghs_renewed9" "$rc $(ticks '.[-1].outcome') $(cat "$TMP/creds/forge-token")"
 
 # --- giving up on a node --------------------------------------------------------------------------
-ran() { # ran TICK NODE [OUTCOME]: the log lines of an earlier run
-  mkdir -p "$ALMANAC_MILL_LOG_DIR"
-  chmod 700 "$ALMANAC_MILL_LOG_DIR"
-  {
-    jq -nc --arg t "$1" --arg n "$2" '{tick: $t, event: "start", node: $n}'
-    [ -z "${3:-}" ] || jq -nc --arg t "$1" --arg n "$2" --arg o "$3" '{tick: $t, event: "outcome", node: $n, outcome: $o}'
-  } >>"$ALMANAC_MILL_LOG_DIR/ticks.jsonl"
-}
 reset
 alpha
 ran a alpha#3 killed
@@ -927,21 +1072,23 @@ for row in "| One run | 6 hours |" "| Bad runs of one node | three |" \
   "waits up to 100 seconds for it"; do
   has "docs-say [$row]" "$repo_root/docs/mill-tick.md" "$row"
 done
-committed=$repo_root/mill/workflows/dependency-alerts
-reset
-alpha
-rm -r "$flow"
-cp -R "$committed" "$flow"
-try --run --repo alpha
-check "the-committed-workflow-runs" "0" "$rc"
-# The steps before the gate at their own timeouts. A run needs room for that and some retries.
-check "the-committed-workflow-fits-in-a-run" "yes" "$(awk '
-  /^  - name:/ { if (n && !gate) sum += t; n++; gate = t = 0 }
-  /^    kind: gate/ { gate = 1 }
-  /^    timeout: [0-9]+[hm]$/ { t = $2 * ($2 ~ /h$/ ? 60 : 1) }
-  /^    timeout:/ && !t { bad = 1 }
-  END { if (!gate) sum += t; print (n > 1 && !bad && sum > 0 && sum <= 330 ? "yes" : "no: " sum " minutes") }
-' "$committed/workflow.yaml")"
+for name in dependency-alerts gated-quick-fix; do
+  committed=$repo_root/mill/workflows/$name
+  reset
+  if [ "$name" = dependency-alerts ]; then alpha; else work 3 alpha p2 | marked; fi
+  rm -r "$R/mill/workflows/$name"
+  cp -R "$committed" "$R/mill/workflows/$name"
+  try --run --repo alpha
+  check "the-committed-workflow-runs [$name]" "0 $name" "$rc $(sed -n 6p "$TMP/worker-argv")"
+  # The steps before the gate at their own timeouts. A run needs room for that and some retries.
+  check "the-committed-workflow-fits-in-a-run [$name]" "yes" "$(awk '
+    /^  - name:/ { if (n && !gate) sum += t; n++; gate = t = 0 }
+    /^    kind: gate/ { gate = 1 }
+    /^    timeout: [0-9]+[hm]$/ { t = $2 * ($2 ~ /h$/ ? 60 : 1) }
+    /^    timeout:/ && !t { bad = 1 }
+    END { if (!gate) sum += t; print (n > 1 && !bad && sum > 0 && sum <= 330 ? "yes" : "no: " sum " minutes") }
+  ' "$committed/workflow.yaml")"
+done
 
 reset
 alpha
