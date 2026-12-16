@@ -10,7 +10,7 @@
 #   1. The dump is a non-empty file that ends with pg_dump's completion trailer and holds no
 #      transaction statement of its own. A pinned-<name> with other bytes is never overwritten.
 #      lost-volume: the dump's mtime is before --lost-at.
-#   2. Stop almanac and backup (backup dumps as soon as it starts).
+#   2. Stop almanac and backup (backup dumps as soon as it starts, if today has no dump).
 #   3. db is running. After a lost volume it may be gone; `mise run deploy -- --db-only` starts it alone.
 #   4. Copy the dump to $STATE/backups/pinned-<name>, outside backup's 14-day prune.
 #   5. dropdb, createdb, psql with ON_ERROR_STOP in one transaction.

@@ -1,0 +1,161 @@
+# gated-quick-fix: make the change one ordinary node asks for, and stop at a
+# pull request a person merges.
+#
+# This is steading-ai/mill's workflows/quick-fix at v0.3.0, skills included,
+# with one step changed. quick-fix ends in a gate that approves itself and
+# merges. Here the last step waits for a person, and mill never merges: the
+# gate closes on the answer (evidence: gate) and not on the forge. It has a
+# name of its own so that it can't be taken for quick-fix in mill's store.
+#
+# scripts/mill-tick runs it on a node a person labelled mill-ready. Run by
+# hand, it needs --workflow-dir pointing at this directory, because mill finds
+# scripts/ only there.
+name: gated-quick-fix
+scope: org
+steps:
+  # Ready the machine before any session runs: trust the checkout's mise
+  # configuration and install what it pins. `mise trust` is pre-granted for
+  # /work in the base image, and runs anyway so a repo whose config moved
+  # is trusted too. The step closes on its exit and output whichever way it
+  # ends, and its output stays out of every session; a non-zero exit is a
+  # finding the first session receives, never a failed run (docs/sandbox.md
+  # §"Preparatory steps"). The budget is the step's own, because a warm
+  # install and a cold toolchain are nothing alike.
+  - name: toolchain
+    kind: preparatory
+    check:
+      command:
+        - sh
+        - -c
+        - mise trust /work && mise install
+    evidence: exit
+    capabilities:
+      - exec
+    timeout: 20m
+
+  - name: gather-context
+    kind: skill
+    session: implement
+    skill: gather-context
+    evidence: artifact
+    capabilities:
+      - read
+    harness:
+      claude:
+        model: sonnet
+        effort: medium
+        tools:
+          allow:
+            - Glob
+            - Grep
+            - Read
+    retries: 2
+    timeout: 15m
+
+  - name: implement
+    kind: skill
+    session: implement
+    skill: implement
+    evidence: artifact
+    capabilities:
+      - read
+      - write
+      - exec
+    harness:
+      claude:
+        model: sonnet
+        effort: high
+        tools:
+          allow:
+            - Bash
+            - Edit
+            - Glob
+            - Grep
+            - Read
+            - Write
+    retries: 3
+    timeout: 2h
+
+  - name: commit
+    kind: skill
+    session: implement
+    skill: commit
+    evidence: commit
+    capabilities:
+      - write
+    # No `permission_mode` and no `env`: the defaults are what this step
+    # needs. A session runs under the model classifier, so an unattended
+    # `git add` is answered rather than prompted, and the environment its
+    # sidecar is spawned with is the worker's `--env-mode` — the floor
+    # carries HOME, PATH and the rest git and the SDK need
+    # (docs/architecture.md §"Skill steps: the harness adapter").
+    harness:
+      claude:
+        model: sonnet
+        effort: medium
+    retries: 2
+    timeout: 15m
+
+  # The tree has to be clean before the run leaves the workspace behind.
+  # This is the check that makes "exec can write" detectable in MVP. A check
+  # gets no retries of its own by default — nothing changes between one
+  # attempt and the next unless commit runs again — so a dirty tree goes
+  # straight back to commit, the step that stages and closes on a commit
+  # (docs/domain-model.md §Step, §Check; §Evidence, `commit`).
+  - name: clean-tree
+    kind: check
+    check:
+      command:
+        - scripts/clean-tree
+      exit:
+        - 0
+      stdout: none
+      feedback: revise
+    evidence: exit
+    capabilities:
+      - exec
+    on_failure: revise commit
+    retries: 0
+    timeout: 2m
+
+  - name: pr
+    kind: skill
+    session: implement
+    skill: pr
+    evidence: url
+    capabilities:
+      - forge
+    harness:
+      claude:
+        model: sonnet
+        effort: medium
+    retries: 2
+    timeout: 15m
+
+  # A person decides. No auto policy, ever, and nothing after this step:
+  # scripts/check-mill-gates in this repository fails on either.
+  - name: merge-decision
+    kind: gate
+    gate:
+      ask:
+        title: 'Merge the pull request for {{.NodeRef}}, then complete this'
+        body: |
+          Pull request: {{.PullRequest}}
+          Node: {{.NodeRef}} ({{.NodeTitle}})
+
+          A model wrote this change and nobody has reviewed it. Wait for CI,
+          read the diff, and open any page it changes in a browser, at phone
+          width too.
+
+          Then merge, and complete THIS node, not {{.NodeRef}}. mill marks
+          {{.NodeRef}} done at its next run, merged or not.
+
+          If you won't merge, either of these closes the pull request and
+          deletes its branch:
+
+          - To try again, run `mill restart {{.NodeRef}}`, then complete this
+            node. That approves nothing.
+          - To turn the work down, close {{.NodeRef}}, then complete this node.
+      deny_result: A person answered no. The pull request was left open and not merged by this run.
+    evidence: gate
+    timeout: 168h
