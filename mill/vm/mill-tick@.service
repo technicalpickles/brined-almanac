@@ -1,6 +1,6 @@
 # One tick of mill on one repository: mill-tick@<repo>.service, in the mill-runner VM.
 # scripts/mill-vm-bootstrap installs it, and never enables or starts it. It has no [Install] section
-# and no timer, so nothing starts it on its own: `systemctl start mill-tick@<repo>` does, as root.
+# and no timer, so nothing in the VM starts it: scripts/mill-start does, from the Mac, as root.
 #
 # It runs /opt/brined-almanac/scripts/mill-tick --run as user mill, with the token that
 # mill-token@<repo>.service keeps for the same repository. systemd starts the token unit first, starts
@@ -23,7 +23,11 @@ Environment=PATH=/usr/local/bin:/usr/bin:/bin
 # A home root owns, so neither the tick nor the commands it runs before mill, python3, budget-check
 # and skift, load anything from mill's: user mill can write there. The tick gives mill its own.
 Environment=HOME=/
+# scripts/mill-start sets the time of the Mac's newest transcript on mac.jsonl here, then starts this.
 Environment=ALMANAC_BUDGET_TRANSCRIPTS=/var/lib/mill-budget
+# A time from an earlier start says nothing about now. The change time is when it was sent, whatever
+# time it carries, and the token may take three minutes to come.
+ExecStartPre=/bin/sh -c 'test -n "$$(find /var/lib/mill-budget/mac.jsonl -cmin -5)" || { echo "no transcript time sent in the last 5 minutes; start this with scripts/mill-start on the Mac" >&2; exit 1; }'
 ExecStart=/opt/brined-almanac/scripts/mill-tick --run --repo %i
 # A oneshot gets 90 seconds to start by default, and a run lasts up to six hours: the tick's own
 # limit, then its two minutes to stop.
