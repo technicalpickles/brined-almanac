@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Serve mill's MCP tools from an OrbStack VM to a Claude session on this Mac, over stdin and stdout.
+#   scripts/mill-mcp <vm>
+# The VM has no default, because the trial and the real one answer alike. docs/runbooks/mill-runner.md
+# says how to register it.
+#
+# It runs as the VM's user mill, which owns mill's store, so the session can also cancel and rerun
+# runs and clean their workspaces.
+
+fail() {
+  echo "mill-mcp: $1" >&2
+  exit "${2:-1}"
+}
+
+vm=${1:-}
+if [ $# != 1 ] || [ -z "$vm" ]; then fail "usage: scripts/mill-mcp <vm>" 2; fi
+
+command -v orb >/dev/null || fail "orb not found; install OrbStack"
+
+# `orb list` starts OrbStack, and `orb -m` starts a stopped VM, so ask before each. A VM that stops
+# between the list and the last line would still be started.
+orb status >/dev/null 2>&1 || fail "OrbStack isn't running"
+vms=$(orb list) || fail "orb list failed"
+state=$(awk -v vm="$vm" '$1 == vm { print $2 }' <<<"$vms")
+[ -n "$state" ] || fail "no VM named $vm"
+[ "$state" = running ] || fail "the VM $vm is $state, and this doesn't start it"
+
+# The VM can't see the Mac's directories. Root's mill comes first, because the model can write to the
+# home of user mill.
+cd /
+# shellcheck disable=SC2016 # for the VM's shell
+exec orb -m "$vm" -u mill sh -c '
+for mill in /usr/local/bin/mill /home/mill/bin/mill; do
+  [ ! -x "$mill" ] || exec "$mill" mcp
+done
+echo "mill-mcp: no mill in this VM, at /usr/local/bin or /home/mill/bin" >&2
+exit 1'
