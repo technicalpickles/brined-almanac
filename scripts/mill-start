@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Start one tick of mill in the mill-runner VM, with the time Claude was last used on this Mac.
+
+  scripts/mill-start [--dry-run] [--transcripts DIR] <repo>
+
+Run on the Mac, by the LaunchAgent that scripts/install-mill-start installs, or by hand. The VM has
+no mount, so the tick can't see the Mac's transcripts, and the budget rule needs to know when the
+newest one was written. This finds that time, as scripts/budget-check does, sets it on an empty file
+in the VM as root, and starts mill-tick@<repo>.service. Only the time crosses.
+
+It starts no tick unless it has just read a time and sent it, and it never starts a stopped VM. The
+last line it prints says what happened. docs/runbooks/mill-runner.md has the rest.
+
+Exit status: 0 when systemd took the start, 1 when no tick was started or that isn't known, 2 for a
+usage error. What the tick then does is in the VM's journal.
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+VM = "mill-runner"
+# What scripts/mill-tick takes as a repository name. It becomes part of a unit's name.
+PROJECT = re.compile(r"(?=.{1,195}\Z)[a-z0-9_-]+(\.[a-z0-9_-]+)*")
+
+# Run by root in the VM, as `bash -s -- <time> <repo>`. mill-tick@.service reads the directory as its
+# transcripts, and refuses a file that wasn't sent just before.
+START = """\
+set -eu
+dir=/var/lib/mill-budget
+install -d -m 755 "$dir"
+touch -d "@$1" "$dir/mac.jsonl"
+systemctl start --no-block "mill-tick@$2.service"
+"""
+
+
+class Stop(Exception):
+    pass
+
+
+def newest_transcript(directory):
+    """When the newest *.jsonl under directory was written, in whole seconds. A file that can't be
+    looked at might be the newest, so it stops this. One that's gone doesn't."""
+    def unreadable(e):
+        if not isinstance(e, FileNotFoundError):
+            raise e
+
+    newest = None
+    try:
+        for root, _, files in os.walk(directory, onerror=unreadable):
+            for name in files:
+                if name.endswith(".jsonl"):
+                    try:
+                        mtime = os.stat(os.path.join(root, name)).st_mtime
+                    except FileNotFoundError:
+                        continue
+                    newest = mtime if newest is None else max(newest, mtime)
+    except OSError as e:
+        raise Stop(f"could not read the transcripts: {e}") from None
+    if newest is None:
+        raise Stop(f"no transcripts under {directory}, so nothing says whether a burst is under way")
+    if not 0 < newest <= time.time() + 60:
+        raise Stop(f"the newest transcript's time, {newest:.0f}, is in the future or not a time")
+    return int(newest)
+
+
+def orb(*args, timeout, stdin=""):
+    """orb's (status, output, error). From /, because the VM can't see the Mac's directories."""
+    try:
+        p = subprocess.run(["orb", *args], input=stdin, capture_output=True, text=True, timeout=timeout, cwd="/")
+    except subprocess.TimeoutExpired:
+        raise Stop(f"orb {args[0]} gave no answer in {timeout} seconds") from None
+    except OSError as e:
+        raise Stop(f"could not run orb: {e}") from None
+    return p.returncode, p.stdout, p.stderr.strip()[-300:]
+
+
+def check_running():
+    # `orb -m` starts a VM that's stopped, so ask first.
+    if orb("status", timeout=30)[0] != 0:
+        raise Stop("OrbStack isn't running")
+    rc, out, err = orb("list", timeout=30)
+    if rc != 0:
+        raise Stop(f"orb list failed (rc={rc}): {err}")
+    state = next((f[1] for f in map(str.split, out.splitlines()) if len(f) > 1 and f[0] == VM), "missing")
+    if state != "running":
+        raise Stop(f"the VM {VM} is {state}")
+
+
+def main():
+    p = argparse.ArgumentParser(description="Start one tick of mill in the mill-runner VM.")
+    p.add_argument("repo", help="the repository, without its owner, like sb")
+    p.add_argument("--dry-run", action="store_true", help="print the time it would send, and don't touch the VM")
+    p.add_argument("--transcripts", default=os.path.expanduser("~/.claude/projects"))
+    args = p.parse_args()
+    if not PROJECT.fullmatch(args.repo):
+        p.error("needs a repository name without its owner, like sb")
+
+    def say(text, to=sys.stdout):
+        print(f"{datetime.now().astimezone().isoformat(timespec='seconds')} mill-start: {text}", file=to)
+
+    unit = f"mill-tick@{args.repo}.service"
+    try:
+        newest = newest_transcript(args.transcripts)
+        sent = f"transcript time {newest}, {(time.time() - newest) / 60:.0f}m ago"
+        if args.dry_run:
+            say(f"dry run: would send {sent}, and start {unit}")
+            return 0
+        check_running()
+        rc, _, err = orb("-m", VM, "-u", "root", "bash", "-s", "--", str(newest), args.repo, timeout=60, stdin=START)
+        if rc != 0:
+            raise Stop(f"the VM didn't take the start (rc={rc}): {err}")
+    except Stop as e:
+        say(f"FAILED to start {unit}: {e}", sys.stderr)
+        return 1
+    say(f"sent {sent}, and asked systemd to start {unit}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

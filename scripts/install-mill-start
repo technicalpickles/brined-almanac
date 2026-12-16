@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Installs the LaunchAgent that runs scripts/mill-start <repo> every 30 minutes. There is one agent, so
+# installing it for another repository replaces it. --print renders the plist to stdout and changes
+# nothing.
+set -euo pipefail
+
+label=com.technicalpickles.brined-almanac.mill-start
+usage="Usage: scripts/install-mill-start [--print] <repo>"
+print_only=0
+repo=''
+
+for arg in "$@"; do
+  case $arg in
+    --print) print_only=1 ;;
+    -h | --help)
+      echo "$usage"
+      exit 0
+      ;;
+    *)
+      # mill-start has the last word on the name. This keeps the plist well formed.
+      [[ -z $repo && $arg =~ ^[a-z0-9_][a-z0-9._-]*$ ]] || {
+        echo "install-mill-start: unexpected argument $arg" >&2
+        exit 2
+      }
+      repo=$arg
+      ;;
+  esac
+done
+[[ -n $repo ]] || {
+  echo "$usage" >&2
+  exit 2
+}
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+# The main checkout, not whichever worktree this runs from, so the agent follows main like deploys do.
+checkout=${MILL_START_CHECKOUT:-$(git -C "$here" worktree list --porcelain | sed -n '1s/^worktree //p')}
+state=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}
+plist_dir=$HOME/Library/LaunchAgents
+plist=$plist_dir/$label.plist
+log=$state/mill-start.log
+
+for value in "$checkout" "$HOME" "$state"; do
+  case $value in
+    *[\&\<\>\"\']*)
+      echo "install-mill-start: refusing a path with XML metacharacters: $value" >&2
+      exit 1
+      ;;
+  esac
+done
+((print_only)) || [[ -x $checkout/scripts/mill-start ]] || {
+  echo "install-mill-start: $checkout/scripts/mill-start does not exist; merge it to main first" >&2
+  exit 1
+}
+
+# No RunAtLoad: installing it, or logging in, shouldn't start a run at once.
+render() {
+  cat <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$checkout/scripts/mill-start</string>
+    <string>$repo</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>HOME</key>
+    <string>$HOME</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>1800</integer>
+  <key>StandardOutPath</key>
+  <string>$log</string>
+  <key>StandardErrorPath</key>
+  <string>$log</string>
+</dict>
+</plist>
+PLIST
+}
+
+if ((print_only)); then
+  render
+  exit 0
+fi
+
+domain=gui/$(id -u)
+
+mkdir -p "$plist_dir" "$state"
+new_plist=$(mktemp "$plist_dir/.$label.XXXXXX")
+trap 'rm -f "$new_plist"' EXIT
+render >"$new_plist"
+plutil -lint "$new_plist" >/dev/null
+mv "$new_plist" "$plist"
+
+if launchctl print "$domain/$label" >/dev/null 2>&1; then
+  launchctl bootout "$domain/$label"
+  # bootout returns before launchd has finished tearing the service down, and a bootstrap in that
+  # window fails.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    launchctl print "$domain/$label" >/dev/null 2>&1 || break
+    sleep 1
+  done
+fi
+launchctl bootstrap "$domain" "$plist" || {
+  echo "install-mill-start: the agent is NOT loaded. Load it by hand with: launchctl bootstrap $domain $plist" >&2
+  exit 1
+}
+echo "install-mill-start: loaded $label for $repo, first tick in 30 minutes (log $log)"
