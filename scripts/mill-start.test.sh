@@ -161,11 +161,12 @@ for name in "x;id" "a/b" ".." "x y" 'x$(id)' "" $'sb\nid' $'sb\n' "--nope"; do
   check "refuses the repository name [${name//$'\n'/\\n}]" "2 0" "$rc $(lines calls)"
 done
 
-# The unit's ExecStartPre=, run as systemd would, on this case's directory. "$$" is systemd's "$".
+# The unit's ExecStartPre= that checks the time, run as systemd would, on this case's directory. "$$"
+# is systemd's "$".
 # pre <minutes>: ok when the tick may start, with that many minutes as the limit
 pre() {
   local line
-  line=$(sed -n 's/^ExecStartPre=//p' "$unit" | sed "s|[\$][\$]|\$|g; s|$budget_dir|$CASE/budget|; s|-cmin -5|-cmin -$1|")
+  line=$(sed -n '/ -cmin /s/^ExecStartPre=//p' "$unit" | sed "s|[\$][\$]|\$|g; s|$budget_dir|$CASE/budget|; s|-cmin -5|-cmin -$1|")
   [ -n "$line" ] || { echo "no ExecStartPre"; return; }
   if eval "$line" >/dev/null 2>&1; then echo ok; else echo refused; fi
 }
