@@ -1102,8 +1102,8 @@ with exit 1 and a line that says what to do next.
   dumps whatever store it finds, so a dump written after the loss can hold
   the store almanac rebuilt on the new volume.
 - **Bad migration.** Take `pinned-pre-migration-<date>.sql` if you took one,
-  else the newest `almanac-<date>.sql` written before the bad deploy. `backup`
-  dumped again once the new build had migrated.
+  else the newest `almanac-<date>.sql` written before the bad deploy. A dump
+  written after it holds the migrated store.
 
 Go by the time each file was written, which `ls -l "$STATE/backups"` shows in
 local time. The date in an `almanac-<date>.sql` name is in UTC. A dump written
