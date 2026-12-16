@@ -20,7 +20,7 @@ case "$1" in
   -m)
     [ "$2 $3 $4 $5 $6" = "trial -u mill sh -c" ] && [ $# = 7 ] || exit 64
     pwd >"$CASE/cwd"
-    exec sh -c "$(sed "s|/usr/local/bin/|$CASE/root/|g; s|/home/mill/bin/|$CASE/home/|g" <<<"$7")" ;;
+    exec sh -c "$(sed "s|/usr/local/bin/|$CASE/root/|g; s|/home/mill/bin/|$CASE/home/|g; s|/run/mill/|$CASE/run/|g" <<<"$7")" ;;
   *) exit 64 ;;
 esac
 STUB
@@ -36,7 +36,8 @@ check() {
 # put_mill <root|home>: a mill there that says where it is and how it was called, then echoes stdin.
 put_mill() {
   mkdir -p "$CASE/$1"
-  printf '#!/bin/sh\necho "%s $*"\ncat\nexit 7\n' "$1" >"$CASE/$1/mill"
+  # shellcheck disable=SC2016 # for the stub's shell
+  printf '#!/bin/sh\necho "%s $*"\necho "${MILL_SOCKET-unset}" >"$CASE/socket"\ncat\nexit 7\n' "$1" >"$CASE/$1/mill"
   chmod +x "$CASE/$1/mill"
 }
 # A new case: OrbStack runs, with the VMs trial, up, and other, stopped. No mill in either.
@@ -61,6 +62,14 @@ put_mill home
 run trial
 check "root's mill serves, on this stdin and stdout, with its exit status" $'7 root mcp\n{"id":1}' "$rc $(cat "$CASE/out")"
 check "from a directory the VM has" / "$(cat "$CASE/cwd")"
+check "with no store under /run, mill finds it by itself" unset "$(cat "$CASE/socket")"
+
+new
+put_mill root
+mkdir "$CASE/run"
+touch "$CASE/run/mill.sock"
+run trial
+check "a store under /run/mill is the one it uses" "$CASE/run/mill.sock" "$(cat "$CASE/socket")"
 
 new
 put_mill home
