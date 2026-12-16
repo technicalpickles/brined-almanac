@@ -10,6 +10,7 @@ vm=almanac-runner
 user=runner
 repo_url=https://github.com/technicalpickles/brined-almanac.git
 required_plugin=pstack
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 verify=0
 case ${1:-} in
@@ -49,6 +50,27 @@ in_vm() {
     | orb -m "$vm" -u "$as" bash -s -- "$@")
 }
 
+# served_on_mac <port> <address...>: what a port the runner opens in the VM looks like from the Mac.
+served_on_mac() {
+  local port=$1 addr served=''
+  shift
+  orb -m "$vm" -u root runuser -u "$user" -- env -i PATH=/usr/bin:/bin \
+    timeout 30 python3 -m http.server --bind 0.0.0.0 "$port" >/dev/null 2>&1 &
+  for _ in $(seq 1 25); do
+    [[ $(orb -m "$vm" -u root ss -Htln "sport = :$port") == *LISTEN* ]] && break
+    sleep 0.2
+  done
+  if [[ $(orb -m "$vm" -u root ss -Htln "sport = :$port") != *LISTEN* ]]; then
+    echo "no port served on the Mac: FAIL the runner's listener didn't start, so nothing was tested"
+  else
+    for addr in "$@"; do
+      curl -s -o /dev/null --max-time 3 "http://$addr:$port/" && served+="$addr "
+    done
+    if [[ -z $served ]]; then echo "no port served on the Mac: ok"; else echo "no port served on the Mac: FAIL $served"; fi
+  fi
+  orb -m "$vm" -u root pkill -u "$user" -f "http.server --bind 0.0.0.0 $port" || true
+}
+
 vm_status() { orb list 2>/dev/null | awk -v vm="$vm" '$1 == vm { print $2 }'; }
 
 # Empty when the VM is isolated with exactly the mounts above; otherwise what's wrong.
@@ -71,7 +93,7 @@ marketplace_for() {
 
 cat >"$steps/root.sh" <<'EOF'
 set -euo pipefail
-user=$1
+user=$1 firewall=$2
 say() { printf '%s\n' "$*"; }
 
 if id "$user" >/dev/null 2>&1; then say "already: user $user"; else
@@ -116,7 +138,7 @@ if dpkg-query -W -f '${Status}' gh 2>/dev/null | grep -q 'install ok installed';
   say "removed: apt gh"
 fi
 
-packages=(git jq python3 tzdata coreutils curl openssl 1password-cli mise)
+packages=(git jq python3 tzdata coreutils curl openssl nftables 1password-cli mise)
 missing=()
 for p in "${packages[@]}"; do
   dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
@@ -127,6 +149,20 @@ if [ ${#missing[@]} -eq 0 ]; then say "already: packages"; else
   apt-get install -y -qq "${missing[@]}" >/dev/null
   say "installed: ${missing[*]}"
 fi
+
+# After root's downloads and before anything runs as the runner. nft checks the new file before it
+# replaces the one the VM boots with, so a bad one stops here with the old rules still loaded.
+conf=/etc/nftables.conf
+mkdir -p /etc/nftables.d
+printf '%s' "$firewall" | base64 -d >"$conf.new"
+chmod 644 "$conf.new"
+nft -c -f "$conf.new"
+if cmp -s "$conf.new" "$conf"; then say "already: firewall rules"; else say "installed: firewall rules"; fi
+mv "$conf.new" "$conf"
+systemctl enable --quiet nftables.service
+# A reload swaps the whole ruleset in one step. A restart would leave none for a moment.
+systemctl reload-or-restart nftables.service
+say "loaded: firewall"
 EOF
 
 cat >"$steps/runner.sh" <<'EOF'
@@ -270,6 +306,50 @@ else
 fi
 EOF
 
+cat >"$steps/verify-root.sh" <<'EOF'
+set -uo pipefail
+firewall=$1
+conf=/etc/nftables.conf
+line() { printf '%s: %s\n' "$1" "$2"; }
+if [ "$(stat -c '%U %a' "$conf" 2>/dev/null)" = "root 644" ] && printf '%s' "$firewall" | base64 -d | cmp -s - "$conf"; then
+  line "firewall file" ok
+else
+  line "firewall file" "FAIL $conf differs from this checkout; run the bootstrap again"
+fi
+# Not a pipe into grep -q: that kills nft early, and pipefail then calls a loaded firewall missing.
+if [[ $(nft list chain inet runner output 2>/dev/null) == *'policy drop'* ]]; then line firewall ok; else line firewall "FAIL not loaded"; fi
+if systemctl is-enabled --quiet nftables.service; then line "firewall at boot" ok; else line "firewall at boot" "FAIL nftables.service is not enabled"; fi
+extra=$(cat /etc/nftables.d/*.nft 2>/dev/null | grep -v '^ *\(#.*\)\?$' | tr '\n' ';')
+[ -z "$extra" ] || line "firewall exceptions" "$extra"
+EOF
+
+# Run as the runner, on the system's own tools.
+cat >"$steps/verify-network.sh" <<'EOF'
+set -uo pipefail
+mac_ips=$1 other_ips=$2
+export PATH=/usr/bin:/bin
+line() { printf '%s: %s\n' "$1" "$2"; }
+# blocked <name> <host>: ok only when a TCP connection there has nowhere to go: the firewall refuses
+# it, or there's no route. A refusal from the host itself means it was reached, and silence means
+# something else stopped it. The same check as scripts/mill-vm-bootstrap's.
+blocked() {
+  local err
+  err=$(timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/22"' _ "$2" 2>&1)
+  case $? in
+    0) line "$1" "FAIL connected to $2" ;;
+    124) line "$1" "FAIL no answer from $2, not the firewall's" ;;
+    *) if [[ $err == *"No route to host"* || $err == *"Network is unreachable"* ]]; then line "$1" ok
+       else line "$1" "FAIL $2: ${err##*: }"; fi ;;
+  esac
+}
+for ip in host.orb.internal host.docker.internal $mac_ips; do blocked "no network to the Mac" "$ip"; done
+[ -n "$other_ips" ] || line "no network to other VMs" "FAIL no other VM is running, so nothing was tested"
+for ip in $other_ips; do blocked "no network to other VMs" "$ip"; done
+if curl -sS -o /dev/null --max-time 15 https://api.github.com/zen; then line "network to GitHub" ok; else line "network to GitHub" FAIL; fi
+EOF
+
+firewall=$(base64 <"$repo_root/runner/nftables.conf" | tr -d '\n')
+
 if ((verify)); then
   out=$(
     if [ "$(vm_status)" = running ]; then echo "vm running: ok"; else echo "vm running: FAIL"; fi
@@ -279,7 +359,16 @@ if ((verify)); then
       # /usr/bin/stat is BSD stat; a GNU stat earlier on PATH reads -f differently.
       mac_mtime=$(/usr/bin/stat -f %m "$pull_marker" 2>/dev/null || echo 0)
       mac_recent=$(find "$transcripts" -name '*.jsonl' -mmin -60 2>/dev/null | wc -l | tr -d ' ')
-      in_vm "$user" verify.sh "$required_plugin" "$pull_marker" "$mac_mtime" "$log_dir" "$transcripts" "$mac_recent"
+      in_vm "$user" verify.sh "$required_plugin" "$pull_marker" "$mac_mtime" "$log_dir" "$transcripts" "$mac_recent" \
+        || echo "runner checks: FAIL did not finish"
+      other_ips=$(orb list --format json | jq -r --arg vm "$vm" '.[] | select(.name != $vm and .state == "running") | .name' \
+        | while read -r name; do orb info "$name" --format json | jq -r '.ip4 // empty'; done | tr '\n' ' ')
+      mac_ips=$(/sbin/ifconfig | awk '$1 == "inet" && $2 !~ /^127\./ { print $2 }' | sort -u | tr '\n' ' ')
+      in_vm root verify-root.sh "$firewall" || echo "firewall checks: FAIL did not finish"
+      in_vm "$user" verify-network.sh "$mac_ips" "$other_ips" || echo "network checks: FAIL did not finish"
+      vm_ip=$(orb info "$vm" --format json | jq -r '.ip4 // empty')
+      # shellcheck disable=SC2086 # one address per word
+      served_on_mac $((20000 + RANDOM % 20000)) 127.0.0.1 $mac_ips $vm_ip
     fi
   )
   printf '%s\n' "$out"
@@ -341,6 +430,6 @@ env_body=$(
   printf 'OP_TOKEN_FILE="$HOME/.config/almanac-runner/op-token"\n'
 )
 
-in_vm root root.sh "$user"
+in_vm root root.sh "$user" "$firewall"
 in_vm "$user" runner.sh "$marketplace" "$marketplace_source" "$required_plugin" "$repo_url" "$env_body"
 echo "runner-vm-bootstrap: done. Next: scripts/runner-vm-bootstrap --verify"
