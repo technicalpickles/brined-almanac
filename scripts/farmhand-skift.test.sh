@@ -473,12 +473,44 @@ check "crash-fails-its-tick" "1 none crash 1 0" "$rc $(marker) $(released) $(cra
 run_wrapper --when-idle brineworks
 check "crashed-node-is-passed-over" "0 marker crash,gate 1 1 0" "$rc $(marker) $(released) $(comments 1) $(comments 2) $(crashes 2)"
 run_wrapper --when-idle brineworks
-check "crashed-node-starts-no-session" "0 2 1" "$rc $(called 'claude -p') $(said 'skip: no unworked almanac nodes in brineworks')"
+check "crashed-node-starts-no-session" "1 2 1" "$rc $(called 'claude -p') $(said '1 crashed almanac nodes in brineworks (brineworks#1)')"
 check "crashed-node-is-awaiting" "1 2" "$(jq -r '[.reports[].number] | join(" ")' "$C/log/.awaiting-brineworks")"
 jq '.nodes[0].comments[0].resolved_at = "2026-12-06T00:00:00Z"' "$C/skift.json" >"$C/resolved" && mv "$C/resolved" "$C/skift.json"
 echo ok >"$C/claude-mode"
 run_wrapper --when-idle brineworks
 check "resolved-crash-is-tried-again" "0 crash,gate,gate 2 1" "$rc $(released) $(comments 1) $(crashes 1)"
+
+# A failure that isn't the report's, such as a lapsed sign-in, crashes every run. It may park three
+# nodes and no more, and no later tick counts as clean, not even one the budget would have skipped.
+resolve_all() { jq '.nodes[].comments[].resolved_at = "2026-12-06T00:00:00Z"' "$C/skift.json" >"$C/resolved" && mv "$C/resolved" "$C/skift.json"; }
+fresh "$(node 1)" "$(node 2)" "$(node 3)" "$(node 4)" "$(node 5)"
+echo error >"$C/claude-mode"
+rcs=""
+for _ in 1 2 3 4 5 6; do
+  run_wrapper --when-idle brineworks
+  rcs="$rcs$rc"
+done
+check "outside-failure-parks-three" "111111 none 3 1 1 1 0 0" \
+  "$rcs $(marker) $(called 'claude -p') $(crashes 1) $(crashes 2) $(crashes 3) $(comments 4) $(comments 5)"
+check "outside-failure-says-what-to-do" "1" \
+  "$(said '3 crashed almanac nodes in brineworks (brineworks#1 brineworks#2 brineworks#3).*resolve their almanac-crash comments')"
+check "outside-failure-is-awaiting" "3" "$(jq .count "$C/log/.awaiting-brineworks")"
+touch "$C/transcripts/live.jsonl"
+run_wrapper --when-idle brineworks
+check "outside-failure-on-a-busy-day" "1 none 3" "$rc $(marker) $(called 'claude -p')"
+rm "$C/transcripts/live.jsonl"
+resolve_all
+echo ok >"$C/claude-mode"
+run_wrapper --when-idle brineworks
+check "outside-failure-cleared" "0 marker 2" "$rc $(marker) $(comments 1)"
+
+# With fewer than three nodes, the tick that finds only crashed ones left fails. A result that waits on
+# a decision doesn't hide them.
+fresh "$(node 1)" "$(worked "$(node 2)")"
+echo error >"$C/claude-mode"
+run_wrapper --when-idle brineworks
+run_wrapper --when-idle brineworks
+check "short-queue-all-crashed" "1 none 1 1" "$rc $(marker) $(called 'claude -p') $(said '1 crashed almanac nodes in brineworks (brineworks#1)')"
 
 # A signal can land after the server took the claim and before the wrapper read the answer. systemd
 # signals the whole unit, so the skift call dies with it, and the lease id has to be asked for again.

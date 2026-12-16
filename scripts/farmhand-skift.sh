@@ -114,6 +114,19 @@ skift_list_reports() {
   reports=$(for ref in $refs; do skift_show "$ref" || exit 1; done | jq -sc "$skift_jq"'map(report)') \
     || fail "could not read the almanac nodes in $1"
   write_awaiting "$1"
+  skift_stop_on_crashes "$1"
+}
+
+# A cause outside the reports, such as a lapsed sign-in, crashes every run and each crash parks a node.
+# So three crashed nodes fail the tick, and so does one when nothing unworked is left. Called before
+# the budget check, whose skip would count as a clean tick.
+skift_stop_on_crashes() {
+  local crashed unworked n
+  crashed=$(jq -c '[.[] | select(any(.comments[]; .body | startswith("# almanac-crash"))) | .url]' <<<"$reports")
+  unworked=$(jq '[.[] | select(.comments | length == 0)] | length' <<<"$reports")
+  n=$(jq length <<<"$crashed")
+  ((n >= 3 || (n > 0 && unworked == 0))) || return 0
+  fail "$n crashed almanac nodes in $1 ($(jq -r 'join(" ")' <<<"$crashed")), so no run starts; fix the cause, then resolve their almanac-crash comments (docs/runbooks/almanac-runner.md, \"When a skift tick fails\")"
 }
 
 # Prints the answer. `claim` takes filters and not a node, so the filter is the one label only that
