@@ -53,7 +53,7 @@ gh pr list -R <owner>/<repo> --state all --limit 100 --json number,title,state,c
 | Why it waits | Who answers | How |
 |---|---|---|
 | The model provider was down and used up the retries | You, once it's back | A model step in that VM must have succeeded since, with a `usage` line in its `logs`. Your own session working proves nothing about the VM. Never complete the gate while the provider is down: the new attempts fail within a minute. With no such step, tell Josh. |
-| The merge gate of a pull request Josh merged | You | Check `gh pr view <number> -R <owner>/<repo> --json mergedBy,mergeCommit`. If it isn't Josh, stop and tell him now. File nodes for whatever the run left undone, because completing the gate closes the node. Then complete it with the pull request and merge commit. |
+| The merge gate of a pull request Josh merged | You | Check `gh pr view <number> -R <owner>/<repo> --json mergedBy,mergeCommit`. If it isn't Josh, stop and tell him now. File nodes for whatever the run left undone, because once the gate is complete, mill's next tick closes the node. Then complete it with the pull request and merge commit. |
 | A merge or a plan to approve | Josh | Link it, and recommend. |
 | Retries spent on real findings | Josh | Say what each round found and what the session said it couldn't do, and recommend. |
 | A decision the session wouldn't make | Josh | Give the requirement in its own words, the options with their costs, and a recommendation. |
@@ -64,11 +64,11 @@ gh pr list -R <owner>/<repo> --state all --limit 100 --json number,title,state,c
 
 **Only when he says so:** `cancel`, `rerun`, `drain` and `workspace_clean`, which this server allows because it runs as mill's own user, and `mill restart`.
 
-**`mill sweep` only on his word, for that sweep.** It ends leftover runs whose node is closed. For a run it marks failed, it also closes the pull request and deletes the branch. Before 0.3.0 that includes a run whose pull request was merged by hand. `doctor` gives the version. A build like `0.1.0+dev…` counts as older.
+**`mill sweep` only on his word, for that sweep.** It ends leftover runs whose node is closed. For a run it marks failed, it also closes the pull request and deletes the branch. The command is new in 0.3.0. Older versions only sweep by themselves, when the worker runs, and they also fail a run whose pull request was merged by hand. `doctor` gives the version. A build like `0.1.0+dev…` counts as older.
 
 ## When usage is high
 
-Check usage before you file ready work and when a run ends. At 60% of the 5-hour limit, hold every ready node mill could take, with `skift hold <ref> --reason "mill-lead: usage, until <reset time>"`. Runs under way finish, and nothing new starts. Tell Josh what you held. After the reset, release those and no others.
+Check usage before you file ready work and when a run ends. At 60% of the 5-hour limit, hold every ready node mill could take, with `skift hold <ref> --reason "mill-lead: usage, until <reset time>"`. Runs under way finish, and nothing new starts. Tell Josh what you held. After the reset, run `skift unhold <ref> --reason "<why>"` on those and no others. `skift release` is for leases.
 
 ## When mill itself broke
 
