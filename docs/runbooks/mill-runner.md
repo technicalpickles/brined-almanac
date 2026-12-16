@@ -1,0 +1,207 @@
+# Runbook: the mill-runner VM
+
+mill works on real repositories in an OrbStack VM on the Mac. The alerts it reads carry text from outside, so assume its model can be tricked. The VM and the Linux user `mill` are the boundary: a tricked model shouldn't reach the Mac, my GitHub login, the GitHub App's private key, or farmhand's credentials. [What this doesn't protect against](#what-this-doesnt-protect-against) is the rest of the story.
+
+Why mill gets a VM and a GitHub App apart from farmhand's is [ADR 0004](../adrs/0004-run-stock-mill-behind-a-tick.md). mill doesn't run here yet. [Before mill can run](#before-mill-can-run) lists what's missing.
+
+## What runs where
+
+| Piece | Who owns it | What it does |
+|---|---|---|
+| `mill-runner` | OrbStack, Ubuntu | Isolated, with no mounts and no SSH agent. |
+| user `mill` | | Runs mill, the model, and the builds and tests of the repository. No sudo, no extra groups, no cron, no user manager, so nothing it starts outlives the unit that started it. |
+| `/etc/nftables.conf` | root | Lets the VM out to the internet and nowhere nearer, and lets nothing in. A port opened in the VM stays in the VM. |
+| `mill-token@<repo>.service` | root | Keeps a GitHub App token for one repository in `/run/mill-token/<repo>/forge-token` while something needs it. `mill` can read the file and not change it. |
+| `mill-tick@<repo>.service` | root | Runs one tick of `scripts/mill-tick` as `mill` on one repository, with that repository's token. Installed, never enabled: root starts each one by hand. |
+| `/etc/mill-tick/skift.env` | root, 0644 | skift's address, which the tick and mill read from. |
+| `/etc/mill-token/op-token` | root, 0600 | The 1Password service account token. It reads the `mill-runner` vault, which holds the App's key. |
+| `/opt/brined-almanac` | root | A clone of `main`. mill reads its scripts and workflow from here and can't change them. |
+| `~mill/.local/state/mill/workspaces/signing` | `mill` | mill's commit signing key, made in the VM. |
+
+`scripts/mill-vm-bootstrap` builds all of it from the Mac, and is safe to run again. It copies the files root runs from your checkout, so run it again after changing one. Four flags check the result:
+
+- `--verify` tries, as `mill`, what a tricked model would try first. Root starts each try with its own tools and a clean environment, so nothing in `mill`'s home changes the answer. From the Mac, it opens a port as `mill` and checks that the Mac doesn't serve it. It also checks that nothing starts a tick by itself: the tick's unit isn't enabled, and no other unit, timer, cron or at job names it. A script that one of those runs, and that starts a tick, gets past it.
+- `--drill` runs the real token unit on a fake key and a stub GitHub, through renewal, a stop, a crash and a failed renewal.
+- `--check-app` signs in to GitHub as the App and says where it's installed. It mints nothing.
+- `--try-app <repo>` mints a real token, prints the repositories it reaches, and checks that it's gone afterwards.
+
+### The firewall
+
+OrbStack's `--isolate-network` is on, and the firewall does the rest. From user `mill` it allows GitHub, npm, 1Password, Anthropic and the rest of the public internet. It refuses the Mac at every address, other VMs, containers, the LAN and the tailnet, and any connection into the VM. OrbStack serves ports opened in a VM on the Mac's own addresses, through its agent in the VM; the firewall refuses the agent's connections, so a port `mill` opens is reachable only inside the VM. `--verify` checks each of these.
+
+## One-time steps
+
+All of them work from a phone. For the ones on the Mac, use an SSH client: connect with `ssh -t`, with the OrbStack app running.
+
+**Done on 2026-12-15:** the App `technicalpickles-mill` exists, and the 1Password vault `mill-runner` has its item `github-app`, with the field `client-id` and the attached `private-key.pem`. [How to make them again](#making-the-app-again) is below. The App isn't installed on anything.
+
+1. **Make a service account that reads one vault.** Sign in at 1password.com in the phone's browser.
+   1. Go to Developer, Directory. Under Infrastructure Secrets Management, select Other, then Create a Service Account.
+   2. Name it `mill-runner`. Don't let it create vaults.
+   3. Select the `mill-runner` vault and no other. Open the vault's settings icon and leave only reading items on. Give it no Environments. None of this can be changed later, so a mistake means a new service account.
+   4. Select Create Account. The token shows once. Save it in 1Password, in your Private vault. Not in `mill-runner`, which the VM can read.
+
+2. **Put its token on the VM.** It goes from the 1Password app to a hidden prompt in the VM. Never put it in a chat or on a command line. On the Mac, open a root shell in the VM:
+
+   ```bash
+   orb -m mill-runner -u root bash
+   ```
+
+   Paste this line as it is and press return:
+
+   ```bash
+   umask 077; read -rs -p 'service account token: ' t && printf '%s\n' "$t" >/etc/mill-token/op-token && unset t && echo saved
+   ```
+
+   At the prompt, paste the token and press return. Nothing shows while you paste, then it says `saved`. Type `exit`. The file is root's, mode 0600, in a directory that `mill` can't open. The token isn't in the shell history, because only the line above is.
+
+3. **Check that the key works, with no token minted.** On the Mac, from the repository checkout:
+
+   ```bash
+   scripts/mill-vm-bootstrap           # only if the checkout changed since the last time
+   scripts/mill-vm-bootstrap --check-app
+   ```
+
+   While the App isn't installed, this is the right answer:
+
+   ```
+   vaults it can read: mill-runner: ok
+   app: technicalpickles-mill
+   permissions: checks=read,contents=write,metadata=read,pull_requests=write,statuses=read
+   installed on: nothing
+   App permissions: ok
+   no token was minted
+   ```
+
+   It signs in to GitHub as the App, which proves the client ID and the key, and only asks what the App is and where it's installed. It never asks for an installation token, so it's safe after the install too.
+
+4. **Claude login.** On the Mac:
+
+   ```bash
+   orb -m mill-runner -u mill /home/mill/.local/bin/claude auth login
+   ```
+
+   It prints a URL. Open it, approve, and paste the code back. Then `scripts/mill-vm-bootstrap --verify` should show no `FAIL`, and no `pending` but `skift address`, which waits for [skift](#the-rest).
+
+**Stop here until skift node `sb#7` is settled.** It reviews what the App's permissions allow on `sb`, the one repository this is for. Don't install the App before that. After it:
+
+5. **Lock `main` and the version tags.** Only you may update `main` on `sb`, so the App's token can't merge its own pull request, and only you may create or move a version tag. `sb#7` has the settings. Required checks alone aren't enough, because the token can merge once they pass.
+6. **Install the App.** On github.com: Settings, Developer settings, GitHub Apps, `technicalpickles-mill`, Install App, technicalpickles, Only select repositories, `sb`.
+7. **Mint a real token once.** On the Mac. It should say `reaches: technicalpickles/sb` and `token removed`.
+
+   ```bash
+   scripts/mill-vm-bootstrap --try-app sb
+   ```
+
+### Making the App again
+
+GitHub's App settings are only on the web, so request the desktop site if the mobile layout hides one.
+
+1. In 1Password, create a vault named `mill-runner`.
+2. On github.com: Settings, Developer settings, GitHub Apps, New GitHub App.
+   - Name: `technicalpickles-mill`. Homepage URL: this repository.
+   - Webhook: uncheck Active.
+   - Repository permissions: Contents read and write, Pull requests read and write, Checks read-only, Commit statuses read-only. Metadata read-only is set for you. Nothing else, and never Workflows.
+   - Where can it be installed: Only on this account.
+3. On the App's page, under Private keys, generate one. The browser downloads a `.pem` file.
+4. In the vault, create an item named `github-app`. Add a text field `client-id` with the Client ID from the App's page. Attach the `.pem` file, named `private-key.pem`. Then delete the download.
+
+### Commit signatures
+
+mill signs its commits with an SSH key and commits as `mill@mill-runner`. GitHub will show them as **Unverified**, and there's nothing to add. GitHub only verifies an SSH signature when the key is on a user account that also owns the commit's email, and an App can't have keys. Don't add this key to my account with my email as mill's `--identity`: the model can read the key, so it could then sign as me. A squash merge on GitHub makes a new commit that GitHub signs, so `main` still shows Verified.
+
+`mill doctor` also wants the key in the repository's `allowed_signers` file, or its `signing` line fails. That's optional, and it doesn't change what GitHub shows. This prints the line to add:
+
+```bash
+orb -m mill-runner -u mill cat /home/mill/.local/state/mill/workspaces/signing/signing_key.pub | awk '{print $3, "namespaces=\"git\"", $1, $2}'
+```
+
+## The token
+
+A unit that runs mill names the token unit in `BindsTo=` and `After=`. systemd then does the rest:
+
+- It starts the token unit first, and doesn't start mill if there's no token.
+- The token is replaced every 40 minutes, in one rename. mill reads the file again at each use (`forgeMinter` in its `internal/cli/run.go`, at 0.3.0), so it picks up the new one.
+- If renewal fails, the unit tries again every 30 seconds. When the token is 55 minutes old, the unit gives up and systemd stops mill.
+- Each mint, 1Password and GitHub together, has two minutes. One that runs out counts as a failed renewal.
+- If the clock goes back, the unit renews at once, and gives up if that fails.
+- If the file can't be written, the unit revokes the token it just made and stops, and systemd stops mill.
+- When nothing needs the token, systemd stops the unit, removes the file, and the unit revokes the token on GitHub. After a crash the file still goes, and the token lapses within the hour.
+- Each repository has its own unit and file, but every one is readable by `mill`, so a model working on one repository can read the token of another that's running. Run ticks for one repository only.
+
+To see what it did: `orb -m mill-runner -u root journalctl -t mill-token -n 50`.
+
+| The log says | Fix |
+|---|---|
+| `op-token: No such file or directory` | One-time step 2. |
+| `op could not read op://mill-runner/...` | The service account token was revoked, the vault item has another name, or the network is down. |
+| `looking up the installation ... HTTP 404` | The App isn't installed. |
+| `HTTP 401` | The VM's clock is off, or the key was deleted on GitHub. |
+| `HTTP 422` | The App lacks a permission it should have, which `--check-app` shows, or a change waits for you to accept it on the installation. |
+
+**Rotate the App's key** as for [the other App](almanac-runner.md#rotating-the-app-key), in the `mill-runner` vault. **To cut mill off now**, from a phone: suspend the App's installation on GitHub, and log the VM out at claude.ai. `orb stop mill-runner` stops everything.
+
+## The tick
+
+`mill-tick@<repo>.service` runs `/opt/brined-almanac/scripts/mill-tick --run --repo <repo>` as `mill`, once. It names the token unit in `BindsTo=` and `After=`, so [the token](#the-token) is there before the tick starts and goes when it ends. The unit passes the tick the token's directory as `$CREDENTIALS_DIRECTORY`, and skift's address from `/etc/mill-tick/skift.env`. Without that file the unit doesn't start. The bootstrap installs the unit and never enables or starts it, and it has no `[Install]` section, so only root starts one:
+
+```bash
+orb -m mill-runner -u root systemctl start --no-block mill-tick@sb
+```
+
+What the tick decides and why is [docs/mill-tick.md](../mill-tick.md). Its log is `/home/mill/.local/state/brined-almanac/mill/ticks.jsonl`, and its output is in `orb -m mill-runner -u root journalctl -u mill-tick@sb`.
+
+`systemctl stop mill-tick@sb` stops a run: the tick stops mill within two minutes, then the token unit stops and revokes the token. Stopping the token unit does the same, in the same order. Only a token unit that dies, or can't renew, goes first: the token is gone, then systemd stops the tick.
+
+## Before mill can run
+
+### The budget rule
+
+The rule skips a tick when a Claude transcript on the Mac was written recently. The VM has no mount, so it can't see those. It would stop at "no transcripts", and later, worse, judge by mill's own.
+
+The smallest answer is for the Mac to start the tick and bring the one number the rule needs. A LaunchAgent finds the newest transcript's time, sets it on an empty file in the VM as root, and starts the unit:
+
+```bash
+newest=$(find ~/.claude/projects -name '*.jsonl' -exec /usr/bin/stat -f %m {} + | sort -n | tail -1)
+orb -m mill-runner -u root sh -c "mkdir -p /var/lib/mill-budget && touch -d @$newest /var/lib/mill-budget/mac.jsonl && systemctl start --no-block mill-tick@sb"
+```
+
+`budget-check` needs no change, only a time crosses, and `mill` can't fake it. If the Mac stops sending, no tick starts, so an old time is never used. This isn't built.
+
+### The rest
+
+- **skift.** mill has to claim from it, and the firewall blocks the tailnet. skift knows a caller by its tailnet node, so give the VM a tailnet node of its own, with a tag whose access rules allow skift's port and nothing else, and a skift principal of its own. Then add one line in `/etc/nftables.d/skift.nft`, like `oifname "tailscale0" ip daddr <skift> tcp dport 80 accept`, and write the address, as root, in `/etc/mill-tick/skift.env`: `SKIFT_ADDRESS=http://<skift>:<port>`. The tick and mill both read skift there, and the bootstrap installs the `skift` command the tick uses.
+- **mill's store.** `mill serve` and its Postgres, with the `dependency-alerts` workflow pushed to it.
+
+## What this doesn't protect against
+
+There's no sandbox inside the VM, by choice. Everything `mill` can do, a tricked model can do.
+
+**With the token, while a run lasts:**
+
+- It can read the token and use it directly, for up to an hour each, for anything the App's permissions allow on that one repository. A tick running on a second repository would put its token in reach too. Pull requests write covers opening, commenting on, closing and merging them. Contents write covers more than pushing a branch: tags and releases too. GitHub has no narrower permission for a push.
+- So before you install the App on any repository, check what a push, a tag, a release and a merge set off there, and what asks a person first. Step 5 covers the merge and version tags and nothing else.
+- It can open a pull request that lies. The branch's code also runs in that repository's CI, with whatever secrets its workflows give a branch. It can't change the workflows themselves.
+- A copy of the token sent elsewhere works until the run ends, or for an hour at most if the unit crashed.
+
+**With what's in `mill`'s home:**
+
+- The Claude login. The model can read it and use it from anywhere until you log it out at claude.ai.
+- The signing key. A signature from it says "made by user `mill` in this VM", not "made by mill".
+- Files that outlive a run. Shell startup files, Claude's settings, caches and mill's own state can be set to change the next run of mill. They can't change the tick's decision: the unit gives the tick `HOME=/`, so neither it nor `budget-check` or `skift` loads anything from `mill`'s home, and a tick that refuses hands nothing to code `mill` planted. The tick's log is `mill`'s, though, so the model can reset the count of a node's bad runs, or hold the lock so that no tick runs. If in doubt, rebuild: `orb delete mill-runner`, run the bootstrap, and redo steps 2 and 4.
+
+**Over the network:**
+
+- Anything on the public internet. It can send out whatever it can read, and fetch whatever it likes.
+- Something at home that's reachable from the internet stays reachable.
+- Once skift is open, every process in the VM is mill's principal there, so the model could answer mill's own merge gate. Step 5 is what still holds then.
+- DNS goes through OrbStack, so the VM can look up the names of other VMs. It can't reach them.
+
+**Below the VM:**
+
+- All OrbStack machines and Docker containers share one Linux kernel. A kernel bug that gives root here reaches them too, farmhand's VM and the prod containers included. This isn't as strong as a separate computer.
+- Root in the VM can read the 1Password token, and with it the App's key. It can also turn off the firewall. A bug in sudo, systemd or the token scripts would do.
+- CPU, memory and disk have no limits, so a runaway build can starve the Mac. `orb config set machine.mill-runner.memory_mib 8192` sets one.
+- The firewall lists OrbStack's addresses as they are in 2.2.5. Run `--verify` after an OrbStack update.
+
+**Supply chain:** the bootstrap trusts Ubuntu, 1Password, mise and Anthropic's installer, and a build of the repository runs its dependencies' install scripts as `mill`.

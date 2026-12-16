@@ -45,6 +45,9 @@ so the slug may differ). Least privilege comes from three layers inside it:
 A second App would only help if its key lived in a different trust boundary. Both keys would sit
 in the same `almanac-runner` vault, read by the same `runner` user, so whoever gets one gets both.
 
+mill is that different boundary (2026-12-15). Its App, `technicalpickles-mill`, has its key in a vault
+of its own, read only by root in [a VM of its own](../../runbooks/mill-runner.md).
+
 There's one case where that flips, and it's for M4 to decide. Upstream's broker
 acts on every repository its App is installed on, and its guide says going live "needs the
 installation narrowed to one". If M4 adopts the broker as-is, the broker's activity boundary is
