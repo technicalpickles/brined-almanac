@@ -121,7 +121,7 @@ orb -m mill-runner -u mill cat /home/mill/.local/state/mill/workspaces/signing/s
 A unit that runs mill names the token unit in `BindsTo=` and `After=`. systemd then does the rest:
 
 - It starts the token unit first, and doesn't start mill if there's no token.
-- The token is replaced every 40 minutes, in one rename. mill reads the file again at each use (`forgeMinter` in its `internal/cli/run.go`, at `6be2b20`), so it picks up the new one.
+- The token is replaced every 40 minutes, in one rename. mill reads the file again at each use (`forgeMinter` in its `internal/cli/run.go`, at 0.3.0), so it picks up the new one.
 - If renewal fails, the unit tries again every 30 seconds. When the token is 55 minutes old, the unit gives up and systemd stops mill.
 - Each mint, 1Password and GitHub together, has two minutes. One that runs out counts as a failed renewal.
 - If the clock goes back, the unit renews at once, and gives up if that fails.
@@ -171,7 +171,6 @@ orb -m mill-runner -u root sh -c "mkdir -p /var/lib/mill-budget && touch -d @$ne
 ### The rest
 
 - **skift.** mill has to claim from it, and the firewall blocks the tailnet. skift knows a caller by its tailnet node, so give the VM a tailnet node of its own, with a tag whose access rules allow skift's port and nothing else, and a skift principal of its own. Then add one line in `/etc/nftables.d/skift.nft`, like `oifname "tailscale0" ip daddr <skift> tcp dport 80 accept`, and write the address, as root, in `/etc/mill-tick/skift.env`: `SKIFT_ADDRESS=http://<skift>:<port>`. The tick and mill both read skift there, and the bootstrap installs the `skift` command the tick uses.
-- **mill's version.** `mill/vm/mise.toml` pins release 0.2.0, which has no `--skift-address`. It came in [steading-ai/mill#106](https://github.com/steading-ai/mill/pull/106), and no release has it yet. The tick's tests run against `6be2b20` on mill's `main`, so move the pin to the first release after that. Until then a run stops at `mill run --dry-run`.
 - **mill's store.** `mill serve` and its Postgres, with the `dependency-alerts` workflow pushed to it.
 
 ## What this doesn't protect against
