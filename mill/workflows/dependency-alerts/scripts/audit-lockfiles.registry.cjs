@@ -1,6 +1,6 @@
 // A registry for audit-lockfiles.ci.test.sh, so the real npm can install and audit with no network.
-// node audit-lockfiles.registry.cjs PORTFILE DOWNFILE writes the port it listens on to PORTFILE. While
-// DOWNFILE exists it drops every download, the way a registry that can't be reached does, and still answers
+// node audit-lockfiles.registry.cjs PORTFILE DOWNFILE LOGFILE writes the port it listens on to PORTFILE, and
+// each request's host, path and authorization to LOGFILE. While DOWNFILE exists it drops every download, the way a registry that can't be reached does, and still answers
 // the audit, so the test reaches npm ci.
 "use strict";
 const crypto = require("node:crypto");
@@ -8,11 +8,13 @@ const fs = require("node:fs");
 const http = require("node:http");
 const zlib = require("node:zlib");
 
-const [portfile, downfile] = process.argv.slice(2);
+const [portfile, downfile, logfile] = process.argv.slice(2);
 
 // name -> version -> the rest of its package.json, and files for other files in the tarball. mkdirp asks for
 // ^1.2.5, so either minimist satisfies it. bundled carries its own minimist 1.2.5, aix-only runs on no machine
-// the tests do, and peer only names minimist as a peer.
+// the tests do, and peer only names minimist as a peer. aix-bundle 1 carries a fixed minimist and 2 a vulnerable
+// one. tagged, built and bom write their package.json in ways npm reads as version 1.0.0. wrapped has its own
+// shrinkwrap, and npm 10 installs what that says.
 const PACKAGES = {
   mkdirp: { "0.5.5": { dependencies: { minimist: "^1.2.5" } } },
   minimist: { "1.2.5": {}, "1.2.6": {} },
@@ -25,8 +27,29 @@ const PACKAGES = {
       files: { "node_modules/minimist/package.json": { name: "minimist", version: "1.2.5" } },
     },
   },
-  "aix-only": { "1.0.0": { os: ["aix"], dependencies: { minimist: "^1.2.5" } } },
+  "aix-only": { "1.0.0": { os: ["aix"], engines: { node: "<1" }, dependencies: { minimist: "^1.2.5" } } },
   "has-optional": { "1.0.0": { optionalDependencies: { "aix-only": "1.0.0" } } },
+  "aix-bundle": Object.fromEntries([["1.0.0", "1.2.6"], ["2.0.0", "1.2.5"]].map(([version, minimist]) => [version, {
+    os: ["aix"], dependencies: { minimist: "^1.2.5" }, bundleDependencies: ["minimist"],
+    files: { "node_modules/minimist/package.json": { name: "minimist", version: minimist } },
+  }])),
+  "aix-leaf": { "1.0.0": { os: ["aix"] } },
+  wrapped: {
+    "1.0.0": {
+      optionalDependencies: { "aix-leaf": "1.0.0" }, _hasShrinkwrap: true,
+      files: {
+        "npm-shrinkwrap.json": {
+          name: "wrapped", version: "1.0.0", lockfileVersion: 3, requires: true, packages: {
+            "": { name: "wrapped", version: "1.0.0", optionalDependencies: { "aix-leaf": "1.0.0" } },
+            "node_modules/aix-leaf": { version: "1.0.0", optional: true, os: ["aix"] },
+          },
+        },
+      },
+    },
+  },
+  tagged: { "1.0.0": { files: { "package.json": { name: "tagged", version: "v1.0.0" } } } },
+  built: { "1.0.0": { files: { "package.json": { name: "built", version: "1.0.0+5" } } } },
+  bom: { "1.0.0": { files: { "package.json": "\uFEFF" + JSON.stringify({ name: "bom", version: "1.0.0" }) } } },
   peer: { "1.0.0": { peerDependencies: { minimist: "^1.2.5" } } },
 };
 // name -> [advisory, vulnerable range]. The last three are the packages audit-lockfiles plants.
@@ -37,13 +60,13 @@ const ADVISORIES = {
   "node-serialize": ["GHSA-cana-ryyy-0003", "*"],
 };
 
-// tgz returns a gzipped tar of files, a map of path inside package/ to JSON.
+// tgz returns a gzipped tar of files, a map of path inside package/ to JSON or text.
 function tgz(files) {
   return zlib.gzipSync(Buffer.concat([...Object.entries(files).flatMap(([name, json]) => entry(name, json)), Buffer.alloc(1024)]));
 }
 
 function entry(name, json) {
-  const body = Buffer.from(JSON.stringify(json));
+  const body = Buffer.from(typeof json === "string" ? json : JSON.stringify(json));
   const header = Buffer.alloc(512);
   const put = (text, at) => header.write(text, at, "latin1");
   put(`package/${name}`, 0);
@@ -107,6 +130,7 @@ const server = http.createServer((req, res) => {
   req.on("data", (chunk) => chunks.push(chunk));
   req.on("end", () => {
     const url = decodeURIComponent(new URL(req.url, "http://x").pathname);
+    fs.appendFileSync(logfile, `${req.headers.host} ${url} ${req.headers.authorization ?? ""}\n`);
     if (req.method === "POST" && url === "/-/npm/v1/security/advisories/bulk") {
       let body = Buffer.concat(chunks);
       if (req.headers["content-encoding"] === "gzip") body = zlib.gunzipSync(body);

@@ -21,8 +21,10 @@ fail() {
 
 # minimist below 1.2.6 has GHSA-xvch-5gv4-984h. 9.9.9 is made up, and has a made-up advisory.
 mkdir "$TMP/bin"
-cat >"$TMP/bin/npm" <<'STUB'
-#!/usr/bin/env node
+touch "$TMP/forgotten"
+{
+  printf '#!/usr/bin/env node\nconst TMP = "%s";\n' "$TMP"
+  cat <<'STUB'
 const fs = require("node:fs");
 if (process.argv[2] === "--version") return console.log("0.0.0-stub");
 // ci installs exactly what the lockfile names. audit-lockfiles.ci.test.sh runs the real one.
@@ -39,7 +41,7 @@ const report = (vulnerabilities) => console.log(JSON.stringify({ auditReportVers
 const rc = fs.existsSync(".npmrc") ? fs.readFileSync(".npmrc", "utf8") : "";
 const offline = /^offline=true/m.test(rc) || process.env.npm_config_offline === "true";
 if ((offline && !process.argv.includes("--offline=false")) || /^registry=.*empty/m.test(rc)) return report({});
-if (fs.existsSync(process.env.STUB_REGISTRY_DOWN ?? "")) {
+if (fs.existsSync(`${TMP}/down`)) {
   console.log(JSON.stringify({ message: "request failed", error: { summary: "", detail: "" } }));
   process.exit(1);
 }
@@ -51,7 +53,7 @@ const bad = (id, wanted) => {
 };
 const hits = [...bad("GHSA-xvch-5gv4-984h", (v) => v.startsWith("0.")), ...bad("GHSA-made-up00-0000", (v) => v === "9.9.9")];
 const vulnerabilities = {};
-const forgotten = (process.env.STUB_FORGOTTEN ?? "").split(" ");
+const forgotten = fs.readFileSync(`${TMP}/forgotten`, "utf8").trim().split(" ");
 for (const name of ["growl", "marsdb", "node-serialize"].filter((known) => !forgotten.includes(known))) {
   const nodes = Object.keys(lock.packages).filter((at) => at.endsWith(`node_modules/${name}`));
   if (nodes.length) vulnerabilities[name] = { name, nodes, via: [{ source: 2, url: "https://github.com/advisories/GHSA-cana-ryyy-0000" }] };
@@ -63,8 +65,8 @@ if (hits.length) {
 report(vulnerabilities);
 process.exit(hits.length ? 1 : 0);
 STUB
+} >"$TMP/bin/npm"
 chmod +x "$TMP/bin/npm"
-export STUB_REGISTRY_DOWN=$TMP/down
 [[ -n ${AUDIT_REAL_NPM:-} ]] || export PATH=$TMP/bin:$PATH
 
 # lock TOP NESTED prints a lockfile where mkdirp 0.5.1 has its own minimist NESTED. TOP is a direct
@@ -123,13 +125,13 @@ has 'GHSA-xvch-5gv4-984h'
 hasnt 'Cleared by this change'
 hasnt 'NOT'
 
-# An .npmrc can make npm report a clean audit it never did. Neither the change's nor the base's may.
+# An .npmrc can make npm report a clean audit it never did. One the change alters is not checked.
 for setting in offline=true registry=http://127.0.0.1:1/empty; do
   checkout "change-${setting%%=*}"
   echo "$setting" >.npmrc
   commit
-  run 0
-  has '1 vulnerable package(s) left'
+  run 3
+  has 'this change alters the `.npmrc` beside it'
   hasnt 'Cleared by this change'
 done
 
@@ -183,13 +185,13 @@ hasnt '`minimist` in `web/package-lock.json`'
 checkout stale-canary
 lock - 1.2.8 >package-lock.json
 commit
-export STUB_FORGOTTEN='growl marsdb'
+echo 'growl marsdb' >"$TMP/forgotten"
 run 0
-export STUB_FORGOTTEN='growl marsdb node-serialize'
+echo 'growl marsdb node-serialize' >"$TMP/forgotten"
 run 3
 [[ $report == 'NOT CHECKED'* ]] || fail "stale-canary: $report"
 hasnt 'Cleared by'
-unset STUB_FORGOTTEN
+: >"$TMP/forgotten"
 
 # A package the repository really uses is never planted over.
 checkout uses-canary
@@ -242,6 +244,18 @@ git commit -q --allow-empty -m change
 run 0
 has '1 vulnerable package(s) left'
 unset npm_config_offline
+
+# All of npm's runs share one time limit, so the report is written before mill stops the step. The clock here
+# says 13 minutes have passed as soon as the check has started.
+checkout slow
+lock - 1.2.8 >package-lock.json
+commit
+echo 'const now = Date.now; let asked = 0; Date.now = () => now() + (asked++ ? 13 * 60 * 1000 : 0);' >"$TMP/clock.cjs"
+export NODE_OPTIONS="--require=$TMP/clock.cjs"
+run 3
+unset NODE_OPTIONS
+[[ $report == 'NOT CHECKED'* ]] || fail "slow: $report"
+has '`ETIMEDOUT`'
 
 # A new copy of a package that was already vulnerable brings no new advisory, and still fails.
 checkout new-copy
