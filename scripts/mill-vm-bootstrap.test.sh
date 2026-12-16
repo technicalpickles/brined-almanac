@@ -40,7 +40,7 @@ run() {
   printf '{"record":{"config":%s}}' "$2" >"$TMP/info"
   shift 2
   rc=0
-  "$here/mill-vm-bootstrap" "$@" >"$TMP/out" 2>&1 || rc=$?
+  "$here/mill-vm-bootstrap" "$@" </dev/null >"$TMP/out" 2>&1 || rc=$?
 }
 entered() { if [ -e "$TMP/entered" ]; then tr '\n' ' ' <"$TMP/entered"; fi; }
 good='{"isolated":true,"isolate_network":true,"forward_ssh_agent":false}'
@@ -79,7 +79,10 @@ check "the tick's unit needs its token" "BindsTo=mill-token@%i.service After=mil
 # Each line the tick's safety rests on, once and as written. Without User= the tick runs as root.
 for want in User=mill "ExecStart=/opt/brined-almanac/scripts/mill-tick --run --repo %i" KillMode=mixed \
   TimeoutStartSec=6h5min TimeoutStopSec=2min EnvironmentFile=/etc/mill-tick/skift.env \
-  Environment=CREDENTIALS_DIRECTORY=/run/mill-token/%i Environment=HOME=/; do
+  Environment=CREDENTIALS_DIRECTORY=/run/mill-token/%i Environment=HOME=/ Type=oneshot \
+  Environment=PATH=/usr/local/bin:/usr/bin:/bin \
+  Environment=MILL_SIDECAR=/usr/local/lib/mill-sidecar/dist/main.js \
+  Environment=ALMANAC_BUDGET_TRANSCRIPTS=/var/lib/mill-budget; do
   check "the tick's unit has $want" "$want" "$(awk -v key="${want%=*}=" 'index($0, key) == 1' "$unit")"
 done
 

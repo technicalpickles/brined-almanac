@@ -296,10 +296,15 @@ else line "no user manager for mill" "FAIL $manager is $(systemctl is-enabled "$
 left=$(ps -u mill -o pid=,cgroup= 2>/dev/null | awk '$2 ~ /user\.slice/ { print $1 }' | tr '\n' ' ')
 if [ -z "$left" ]; then line "no mill process in a user session" ok; else line "no mill process in a user session" "FAIL pids $left"; fi
 # A tick starts only when root starts one: the unit isn't enabled, and no other unit, timer, cron or
-# at job names it. One that root started, running or failed, isn't one of these.
-named=$(grep -rlsF 'mill-tick@' /etc/systemd /usr/lib/systemd /run/systemd/system /run/systemd/transient \
-  /run/systemd/generator /run/systemd/generator.early /run/systemd/generator.late /etc/crontab /etc/cron.* \
-  /var/spool/cron 2>/dev/null | grep -vxF /etc/systemd/system/mill-tick@.service | tr '\n' ' ')
+# at job names it. One that root started, running or failed, isn't one of these. A timer, path or
+# socket called mill-tick@ starts the tick without naming it inside, so file names count too.
+units=(/etc/systemd /usr/lib/systemd /run/systemd/system /run/systemd/transient
+  /run/systemd/generator /run/systemd/generator.early /run/systemd/generator.late)
+named=$({
+  grep -rlsF 'mill-tick@' "${units[@]}" /etc/crontab /etc/cron.* /var/spool/cron
+  find "${units[@]}" -name 'mill-tick@*.timer' -o -name 'mill-tick@*.path' -o -name 'mill-tick@*.socket' \
+    -o -path '*.wants/mill-tick@*' -o -path '*.requires/mill-tick@*' -o -path '*.upholds/mill-tick@*'
+} 2>/dev/null | grep -vxF /etc/systemd/system/mill-tick@.service | sort -u | tr '\n' ' ')
 if [ "$(systemctl is-enabled mill-tick@sb.service 2>&1)" != static ]; then
   line "no tick starts by itself" "FAIL mill-tick@sb.service is $(systemctl is-enabled mill-tick@sb.service 2>&1)"
 elif [ -n "$named" ]; then line "no tick starts by itself" "FAIL $named"

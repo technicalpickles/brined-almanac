@@ -127,7 +127,7 @@ A unit that runs mill names the token unit in `BindsTo=` and `After=`. systemd t
 - If the clock goes back, the unit renews at once, and gives up if that fails.
 - If the file can't be written, the unit revokes the token it just made and stops, and systemd stops mill.
 - When nothing needs the token, systemd stops the unit, removes the file, and the unit revokes the token on GitHub. After a crash the file still goes, and the token lapses within the hour.
-- Each repository has its own unit and file, so two runs on two repositories don't share a token.
+- Each repository has its own unit and file, but every one is readable by `mill`, so a model working on one repository can read the token of another that's running. Run ticks for one repository only.
 
 To see what it did: `orb -m mill-runner -u root journalctl -t mill-token -n 50`.
 
@@ -180,7 +180,7 @@ There's no sandbox inside the VM, by choice. Everything `mill` can do, a tricked
 
 **With the token, while a run lasts:**
 
-- It can read the token and use it directly, for up to an hour each, for anything the App's permissions allow on that one repository. Pull requests write covers opening, commenting on, closing and merging them. Contents write covers more than pushing a branch: tags and releases too. GitHub has no narrower permission for a push.
+- It can read the token and use it directly, for up to an hour each, for anything the App's permissions allow on that one repository. A tick running on a second repository would put its token in reach too. Pull requests write covers opening, commenting on, closing and merging them. Contents write covers more than pushing a branch: tags and releases too. GitHub has no narrower permission for a push.
 - So before you install the App on any repository, check what a push, a tag, a release and a merge set off there, and what asks a person first. Step 5 covers the merge and version tags and nothing else.
 - It can open a pull request that lies. The branch's code also runs in that repository's CI, with whatever secrets its workflows give a branch. It can't change the workflows themselves.
 - A copy of the token sent elsewhere works until the run ends, or for an hour at most if the unit crashed.
