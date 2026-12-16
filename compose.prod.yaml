@@ -103,13 +103,21 @@ services:
       - sh
       - -ec
       - |
+        # Due means no dump for today's date (UTC): the file name is the date, so one file a
+        # day, and a restart the same day finds today's dump and leaves it. It wakes every minute
+        # and asks the wall clock instead of sleeping a day: OrbStack pauses this VM while the Mac
+        # sleeps and the pause doesn't count toward a sleep, so a long sleep drifts later each day.
+        # After a long sleep the dump lands within a minute of waking, inside the healthcheck's
+        # three 5 minute retries. A failed pg_dump exits the shell (-e), so compose restarts it.
         while :; do
           name=almanac-$$(date +%F).sql
-          pg_dump > "/backups/.$$name.tmp"
-          mv "/backups/.$$name.tmp" "/backups/$$name"
-          find /backups -name 'almanac-*.sql' -mtime +14 -delete
-          echo "backup: wrote $$name"
-          sleep 86400
+          if [ ! -e "/backups/$$name" ]; then
+            pg_dump > "/backups/.$$name.tmp"
+            mv "/backups/.$$name.tmp" "/backups/$$name"
+            find /backups -name 'almanac-*.sql' -mtime +14 -delete
+            echo "backup: wrote $$name"
+          fi
+          sleep 60
         done
     healthcheck:
       # Unhealthy when no dump is younger than 25 hours.

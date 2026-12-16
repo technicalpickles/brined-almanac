@@ -189,6 +189,32 @@ launchctl bootout gui/$(id -u)/com.technicalpickles.brined-almanac.mill-start
 rm ~/Library/LaunchAgents/com.technicalpickles.brined-almanac.mill-start.plist
 ```
 
+## Leading mill from a Claude session on the Mac
+
+A session on the Mac can plan work, file it in skift, watch mill and report. The `mill-lead` skill in this repository says how. It reaches mill through `scripts/mill-mcp <vm>`, which runs `mill mcp` in that VM over `orb`. The wrapper starts neither OrbStack nor a stopped VM. If it can't reach mill, it says why on stderr and exits 1.
+
+Set it up on the Mac, from the main checkout:
+
+```bash
+claude mcp add --scope local mill-runner -- "$PWD/scripts/mill-mcp" mill-runner
+ln -s ~/github.com/steading-ai/mill/plugin/mill/skills/mill ~/.claude/skills/mill
+claude mcp list        # mill-runner: ... Connected
+```
+
+Then start a new session in this checkout and ask it what mill is doing.
+
+- **Name the server after its VM.** Then every tool call shows which mill it goes to, like `mcp__mill-runner__status`. For the sandbox, add another server named `mill-trial`.
+- **Don't install mill's plugin.** Its own server runs `mill` from the Mac's `PATH`. There is none, so that server fails in every session. Another server doesn't replace it, because the plugin's has its own name. The link gives a session the plugin's `mill` skill without it, and a `git pull` in the mill checkout updates it.
+- **The server stays on this checkout.** `--scope local` keeps it out of sessions in other repositories.
+- **It can change runs.** mill goes by the user, and the wrapper runs as `mill`, so the session can also cancel and rerun runs, drain the worker and clean workspaces. The skill says to ask first. Nothing enforces that beyond the session's permission prompts.
+- **Its answers come from a VM where a tricked model runs as the same user.** The skill has the session check GitHub and skift before it acts on one.
+
+`Connected` only means that `mill mcp` started. Until `mill-runner` has [a store](#before-mill-can-run), every tool call on it fails.
+
+If the server fails, run `scripts/mill-mcp mill-runner </dev/null` to see why. After a VM restart, reconnect it with `/mcp`.
+
+To undo it, run `claude mcp remove mill-runner --scope local` and `rm ~/.claude/skills/mill`.
+
 ## Before mill can run
 
 - **skift.** mill has to claim from it, and the firewall blocks the tailnet. skift knows a caller by its tailnet node, so give the VM a tailnet node of its own, with a tag whose access rules allow skift's port and nothing else, and a skift principal of its own. Then add one line in `/etc/nftables.d/skift.nft`, like `oifname "tailscale0" ip daddr <skift> tcp dport 80 accept`, and write the address, as root, in `/etc/mill-tick/skift.env`: `SKIFT_ADDRESS=http://<skift>:<port>`. The tick and mill both read skift there, and the bootstrap installs the `skift` command the tick uses.

@@ -8,6 +8,7 @@ credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowe
 | Piece | Where | What it does |
 |---|---|---|
 | `almanac-runner` | OrbStack VM on the Mac, Ubuntu, isolated | Hosts the job. User `runner` lingers, so its timers run with nobody logged in. The VM sees no Mac files except three mounted directories (below). |
+| `/etc/nftables.conf` | VM, root's | [The firewall](#the-firewall): out to the internet and nowhere nearer, and nothing in. The bootstrap copies it from `runner/nftables.conf`. |
 | `farmhand-<repo>.timer` | systemd user units for `runner` | brineworks at minute 17 of even hours, pickleclaw at minute 17 of odd hours. Each starts `scripts/farmhand-run --when-idle <repo>`. |
 | `~runner/brined-almanac` | VM | A public HTTPS clone of `main`. Every tick resets it, deletes every untracked and ignored file but `.scratch/`, and fast-forwards it before anything in it runs, so no tracked or untracked file a run wrote runs later. Two places outlive a run: `.scratch/`, which holds what it wrote for a person to read, and `.git/`, which the reset leaves as it is, so the runner's settings deny edits there. |
 | `~runner/.config/almanac-runner/env` | VM | Written by the bootstrap. Points the wrapper at the Mac's transcripts, state and log directory through the OrbStack mount. |
@@ -27,6 +28,36 @@ reads transcript times), the prod puller's `transcripts` directory under the bri
 directory (for `tool-calls.py`), and the farmhand log directory (run logs and markers). Mounts
 are fixed when the VM is created. To change them, `orb delete almanac-runner` and run the bootstrap
 again, then redo one-time step 5.
+
+### The firewall
+
+The VM can reach the public internet over IPv4, which covers GitHub, Anthropic, 1Password, npm and
+mise. It refuses everything nearer: the Mac at every address, other VMs, containers, the LAN and the
+tailnet. OrbStack's DNS and DHCP are the exceptions. It refuses all IPv6. Nothing can open a
+connection into the VM, and a port opened in the VM isn't served on the Mac. `orb` shells still work.
+
+The rules are `runner/nftables.conf`. They match mill-runner's, and a test fails if the two drift
+apart. Merging a change to the file doesn't change the VM: run `scripts/runner-vm-bootstrap` again.
+Root can add one host and port at a time in `/etc/nftables.d/*.nft`, and `--verify` prints whatever
+is there.
+
+To check it, run this on the Mac while another VM is running, since it tries to reach one:
+
+```bash
+scripts/runner-vm-bootstrap --verify
+```
+
+It checks that the rules are this checkout's, are loaded, and load at boot. Then it tries the Mac, the
+other VMs and GitHub as `runner`, and tries a port in the VM from the Mac. It exits 1 on any `FAIL`.
+
+To undo it:
+
+```bash
+orb -m almanac-runner -u root systemctl disable --now nftables.service
+```
+
+That drops every rule at once and keeps them off after a reboot, until the bootstrap runs again. To
+put them back yourself, run the same command with `enable` in place of `disable`.
 
 ## One-time steps
 
@@ -195,14 +226,14 @@ read, Metadata read): add it on the App's page, then accept the change on the in
 
 ## Moving farmhand to skift
 
-**Not done.** As of 2026-12-15 farmhand reads GitHub issues and the VM can't reach skift. These are the steps for Josh, in order. Nothing here happens by merging code: the source is `FARMHAND_SOURCE` in the VM's env file, and without it farmhand reads GitHub. [workflows.md](../workflows.md#farmhand) says what farmhand does with a node.
+**Not done.** As of 2026-12-15 farmhand reads GitHub issues and the VM can't reach skift: [the firewall](#the-firewall) refuses the tailnet on purpose. Before the switch, the firewall needs a narrow opening for skift and nothing else, which isn't designed yet. These are the other steps for Josh, in order. Nothing here happens by merging code: the source is `FARMHAND_SOURCE` in the VM's env file, and without it farmhand reads GitHub. [workflows.md](../workflows.md#farmhand) says what farmhand does with a node.
 
 ### 1. Give the VM access to skift (brined-almanac#108)
 
 1. Decide the identity. The recommendation is a tailnet node for the VM, bound to a skift principal of its own, so its writes have their own name and can be cut off without touching the Mac. Two limits to know first:
    - `skift admin bootstrap` in 0.5.3 only makes `user` principals, and a `user` may complete, drop and hold any node. farmhand's code never does, but skift wouldn't stop it. An `agent` principal is limited to the node it holds, and farmhand's calls work as one (checked 2026-12-15 on a throwaway skift). Making one needs a change in skift.
    - skift knows the VM by its tailnet node, so every process on the VM has that access, the model's session included ([open question](../open-questions.md#is-comment-only-enough-for-farmhand-on-untrusted-input)).
-2. Install Tailscale in the VM and join it with a tagged, single-use auth key. Allow that tag to reach skift and nothing else on the tailnet.
+2. Install Tailscale in the VM and join it with a tagged, single-use auth key. Allow that tag to reach skift and nothing else on the tailnet. The VM's firewall still refuses skift until it has the opening described above.
 3. On the VM, print its stable id: `tailscale status --json | jq -r .Self.ID`.
 4. On the skift host, bind it. Use a uid no other principal has: reusing one binds the VM to that principal. The command needs skift's database URL, as [skift's deploying guide](https://github.com/steading-ai/skift/blob/main/docs/deploying.md#serve-callers-on-other-machines) shows.
 
