@@ -1063,9 +1063,11 @@ every reused id. The root fix is upstream, in
 [steading-ai/almanac#34](https://github.com/steading-ai/almanac/issues/34),
 and #43 tracks it here.
 
-The `backup` service writes
-`$STATE/backups/almanac-<date>.sql` when it starts and every 24 hours after,
-and deletes dumps older than 14 days. Its healthcheck fails when no dump is
+The `backup` service wakes every minute and writes
+`$STATE/backups/almanac-<date>.sql` (UTC date) when none exists for today, so
+once a day, shortly after UTC midnight, or within a minute of waking when the
+Mac slept through it. A restart finds today's dump and leaves it. It deletes
+dumps older than 14 days. Its healthcheck fails when no dump is
 younger than 25 hours. The dumps hold event payloads, which carry transcript
 text, so they stay in the state directory, outside the repo, like the
 transcripts themselves.
@@ -1154,7 +1156,7 @@ It refuses before it stops or drops anything when:
   hour skipped for DST), or the dump was written at or after it.
 
 Then it stops `almanac` and `backup`, because `backup` dumps as soon as it
-starts. It copies the dump to `pinned-<name>`, which the 14-day prune does
+finds no dump for today. It copies the dump to `pinned-<name>`, which the 14-day prune does
 not match, and restores that copy with `ON_ERROR_STOP` in one transaction. A
 psql error leaves a partial or empty store and exits 1, with psql's error on stderr.
 
