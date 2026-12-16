@@ -375,9 +375,9 @@ Parked handoffs are work like any other. When parked-handoffs sorts one as resum
 - **Why:** on 2026-11-07 only dotfiles and dotfiles-devcontainer had Renovate, and most deployed-tier repositories had no update bot at all. The gap is that update pull requests never open.
 - **Steps:**
   1. Turn on Renovate for deployed-tier repositories, including Docker base images and digests. On the WordPress droplet's repository, that would have flagged the end-of-life base images before the eMudhra advisory did.
-  2. Repair the Renovate pull requests that break. Upstream's `almanacs/renovate` does this by starting agents in a sandbox from inside almanac, which is the shape [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md) moves away from. The alternative is a workflow that files one node per broken Renovate pull request, pointing at it, for a worker to repair. For now it runs upstream's, unchanged: the agent reads hostile CI logs, and no worker meets the untrusted-input clause yet ([open-questions.md](open-questions.md) has the reasoning and when to revisit).
+  2. Repair the Renovate pull requests that break. A workflow files one node per broken pull request, pointing at it, and mill repairs it. Decided 2026-12-16 from the [Steading wiki](https://github.com/steading-ai/wiki/blob/main/pages/almanac.md), which says almanac doesn't run agents and gives this repair as an example, and it matches [ADR 0003](adrs/0003-almanac-files-work-workers-claim-it.md). That waits until a worker meets the [untrusted-input clause](#the-worker-contract), because a repair agent reads CI logs after package code ran. Until then upstream's `almanacs/renovate` can do it as it is, from its own sandbox with no network. Build nothing more on that: the wiki calls it part of a first iteration that duplicates the rest of the suite.
   3. Either way, repairs are model work, so they run only under the budget rule. Upstream caps each session by tokens, turns, and dollars, but not by the five-hour window.
-- **Model:** none in almanac if a worker repairs; upstream's if `almanacs/renovate` runs unchanged.
+- **Model:** none in almanac once a worker repairs; upstream's while `almanacs/renovate` does it.
 
 ### eval-queue
 

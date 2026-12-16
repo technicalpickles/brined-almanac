@@ -2,7 +2,11 @@
 
 ## Status
 
-Accepted as exploration, 2026-12-08. Rust stays in service, and there is no cutover date.
+Accepted as exploration, 2026-12-08. Rust stays in service, and there is no cutover date. **Paused 2026-12-16.**
+
+The port follows upstream's `go-rewrite` branch, and upstream's plan has moved on from it. The [Steading wiki](https://github.com/steading-ai/wiki/blob/main/pages/almanac.md#direction) says almanac will be rewritten in Go against the other components, with each workflow its own binary talking to a small core over Connect-RPC, and that no work has started on it. `go-rewrite` is a different design, a Go DSL that one engine interprets, and its last feature work was on 2026-11-07. More porting now would likely be redone.
+
+While it's paused, no new Go work starts. What exists stays, with its tests and the check against a Rust build in CI, so it doesn't rot. A change to Rust that the check covers still gets its Go match, and any other is recorded as a gap. Resume when upstream starts the new core, and plan the port against that one.
 
 The cutover question came due when skift became the backlog ([ADR 0003](0003-almanac-files-work-workers-claim-it.md)), because the skift tracker would otherwise be wired twice. Rust wins for now on the record, not on taste. The skift tracker exists only in upstream's Rust `main` ([steading-ai/almanac#42](https://github.com/steading-ai/almanac/pull/42), [#43](https://github.com/steading-ai/almanac/pull/43)). Upstream's `go-rewrite` has `Resolve` (`engine/resolve.go`) but no skift tracker, has no pull request, and on 2026-12-08 was 116 commits ahead of `main` and 10 behind. Cutting over now means porting the skift tracker to Go upstream first, and it moves the one service everything else waits on onto an engine whose surface is still moving.
 
