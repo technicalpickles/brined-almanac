@@ -28,6 +28,9 @@ Environment=ALMANAC_BUDGET_TRANSCRIPTS=/var/lib/mill-budget
 # A time from an earlier start says nothing about now. The change time is when it was sent, whatever
 # time it carries, and the token may take three minutes to come.
 ExecStartPre=/bin/sh -c 'test -n "$$(find /var/lib/mill-budget/mac.jsonl -cmin -5)" || { echo "no transcript time sent in the last 5 minutes; start this with scripts/mill-start on the Mac" >&2; exit 1; }'
+# As root. It ends anything an earlier run left in the store's process, and makes root's copy of each
+# workflow the newest again. It would also cut off a run for another repository: run one at a time.
+ExecStartPre=+/usr/bin/systemctl restart mill-store.service
 ExecStart=/opt/brined-almanac/scripts/mill-tick --run --repo %i
 # A oneshot gets 90 seconds to start by default, and a run lasts up to six hours: the tick's own
 # limit, then its two minutes to stop.

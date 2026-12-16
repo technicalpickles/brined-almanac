@@ -1,0 +1,26 @@
+# mill's store, in the mill-runner VM: `mill serve` over the VM's own Postgres. It holds the record of
+# mill's runs and the workflows they take their steps from. scripts/mill-vm-bootstrap installs and
+# starts it, it starts at boot, and mill-tick@.service restarts it before each run.
+[Unit]
+Description=mill's store
+Requires=postgresql@16-main.service
+After=postgresql@16-main.service
+
+[Service]
+Type=notify
+# mill 0.3.0 only lets the store's own account write the record of a run, and `mill run` runs as mill.
+User=mill
+# Postgres knows mill by its account, so there's no password to keep from the model.
+Environment=DATABASE_URL=postgres:///mill?host=/var/run/postgresql&user=mill
+# /run/mill is where mill looks for the socket when nothing names another place.
+RuntimeDirectory=mill
+RuntimeDirectoryMode=0750
+# Each start stores root's copy of every workflow as the newest, and refuses to start on a broken one.
+ExecStart=/usr/local/bin/mill serve --socket /run/mill/mill.sock --workflows-root /opt/brined-almanac/mill/workflows
+Restart=on-failure
+RestartSec=5
+# mill gives open requests 30 seconds.
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

@@ -86,23 +86,80 @@ for want in User=mill "ExecStart=/opt/brined-almanac/scripts/mill-tick --run --r
   check "the tick's unit has $want" "$want" "$(awk -v key="${want%=*}=" 'index($0, key) == 1' "$unit")"
 done
 
+# mill's store: installed, and started without stopping a run that uses it.
+for file in "mill-store.service /etc/systemd/system/mill-store.service" "postgres.conf /etc/postgresql/16/main/conf.d/mill.conf"; do
+  check "installs ${file#* }" "yes" \
+    "$(grep -qxF "${file#* } 644 $(base64 <"$here/../mill/vm/${file% *}" | tr -d '\n')" "$TMP/last-args" && echo yes || echo no)"
+done
+check "starts the store, now and at boot" "systemctl enable --quiet --now mill-store.service" \
+  "$(grep -E '^[^#]*systemctl (enable|start|restart|stop).*mill-store' "$TMP/scripts")"
+check "Postgres opens no port" "listen_addresses = ''" "$(grep -v '^#' "$here/../mill/vm/postgres.conf")"
+store=$here/../mill/vm/mill-store.service
+for want in User=mill Type=notify Requires=postgresql@16-main.service After=postgresql@16-main.service \
+  RuntimeDirectory=mill RuntimeDirectoryMode=0750 WantedBy=multi-user.target \
+  "ExecStart=/usr/local/bin/mill serve --socket /run/mill/mill.sock --workflows-root /opt/brined-almanac/mill/workflows"; do
+  check "the store's unit has $want" "$want" "$(awk -v key="${want%%=*}=" 'index($0, key) == 1' "$store")"
+done
+# Last before the tick, so a stale transcript time doesn't restart it. The + is for root, as the tick is mill's.
+check "a tick restarts the store just before it runs" "ExecStartPre=+/usr/bin/systemctl restart mill-store.service" \
+  "$(grep -E '^Exec' "$unit" | grep -B1 '^ExecStart=' | head -n1)"
+
 # --verify's root checks, run here against a stub systemctl: a tick that root started, and that
 # failed or still runs, starts nothing by itself. An enabled unit does.
 mkdir "$TMP/vm"
 cat >"$TMP/vm/systemctl" <<STUB
 #!/usr/bin/env bash
 case "\$1" in
-  is-enabled) cat "$TMP/enabled" ;;
+  is-enabled) if [ "\$2" = mill-store.service ]; then cat "$TMP/store-enabled"; else cat "$TMP/enabled"; fi ;;
+  is-active) cat "$TMP/store-active" ;;
   list-units) echo "mill-tick@sb.service loaded failed failed mill tick on sb" ;;
 esac
 STUB
 chmod +x "$TMP/vm/systemctl"
 touch "$TMP/run-root"
+echo enabled >"$TMP/store-enabled"
+echo active >"$TMP/store-active"
 for enabled in static enabled; do
   echo "$enabled" >"$TMP/enabled"
   run "mill-runner running" "$good" --verify
   case $enabled in static) want="no tick starts by itself: ok" ;; *) want="no tick starts by itself: FAIL mill-tick@sb.service is enabled" ;; esac
   check "--verify with a failed tick loaded and the unit $enabled" "$want" "$(grep '^no tick starts by itself' "$TMP/out")"
 done
+
+# A store that's off now, or after the next reboot, fails.
+for state in "enabled active" "disabled active" "enabled failed"; do
+  echo "${state% *}" >"$TMP/store-enabled"
+  echo "${state#* }" >"$TMP/store-active"
+  run "mill-runner running" "$good" --verify
+  case $state in "enabled active") want="mill's store: ok" ;; *) want="mill's store: FAIL $state, want enabled active" ;; esac
+  check "--verify with a store that's $state" "$want" "$(grep "^mill's store" "$TMP/out")"
+done
+
+# --verify's checks as mill of what the store holds, on stubs. A workflow saved for one project as well
+# would be the one a run takes.
+cat >"$TMP/vm/mill" <<STUB
+#!/usr/bin/env bash
+[ "\$*" = "workflow list --socket /run/mill/mill.sock" ] && cat "$TMP/stored"
+STUB
+cat >"$TMP/vm/psql" <<STUB
+#!/usr/bin/env bash
+cat "$TMP/admin"
+STUB
+chmod +x "$TMP/vm/mill" "$TMP/vm/psql"
+mkdir -p "$TMP/workflows"/{dependency-alerts,gated-quick-fix}
+# shellcheck disable=SC2016 # the pattern is the script's own text
+sed -n '/^stored=\$(mill/,/^if \[ "\$admin"/p' "$here/mill-vm-bootstrap" | sed "s|/opt/brined-almanac/mill/workflows|$TMP/workflows|" >"$TMP/store-checks"
+store_checks() {
+  printf '%s\n' "$1" >"$TMP/stored"
+  echo "$2" >"$TMP/admin"
+  PATH="$TMP/vm:$PATH" bash -c 'line() { printf "%s: %s\n" "$1" "$2"; }; . "$1"' _ "$TMP/store-checks" | sed -E 's/: (ok|FAIL).*/ \1/' | tr '\n' '|'
+}
+both=$'NAME SCOPE\ngated-quick-fix org\ndependency-alerts org'
+check "--verify: the repository's workflows, and no rights" "workflows in mill's store ok|no admin rights in Postgres ok|" "$(store_checks "$both" f)"
+check "--verify: one is missing" "workflows in mill's store FAIL|no admin rights in Postgres ok|" "$(store_checks "${both%$'\n'*}" f)"
+check "--verify: one is there for a project too" "workflows in mill's store FAIL|no admin rights in Postgres ok|" \
+  "$(store_checks "$both"$'\ngated-quick-fix project:sb' f)"
+check "--verify: the store doesn't answer" "workflows in mill's store FAIL|no admin rights in Postgres ok|" "$(store_checks "" f)"
+check "--verify: mill may make roles" "workflows in mill's store ok|no admin rights in Postgres FAIL|" "$(store_checks "$both" t)"
 
 [ "$fails" -eq 0 ] || exit 1
