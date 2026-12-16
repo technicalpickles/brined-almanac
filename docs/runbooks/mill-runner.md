@@ -36,7 +36,7 @@ OrbStack's `--isolate-network` is on, and the firewall does the rest. From user 
 
 `mill-store.service` runs `mill serve` over Ubuntu's Postgres 16 in the VM. The bootstrap sets up both, and nothing about them needs an account or a secret. Postgres listens on its unix socket only and knows `mill` by its Linux account, so there's no password. `mill` owns the database `mill` and has no other right in Postgres.
 
-The service runs as `mill` because mill 0.3.0 lets only the store's own account write a run, and `mill run` is that account here. So the model can change the store too, as [below](#what-this-doesnt-protect-against).
+The service runs as `mill` because by default mill 0.3.0 lets only the store's own account write a run, and `mill run` is that account here. So the model can change the store too, as [below](#what-this-doesnt-protect-against).
 
 Each start of the service stores every workflow in `/opt/brined-almanac/mill/workflows` as the newest version, so there's nothing to push by hand. A workflow mill can't load stops the start. Each tick restarts the service first, and doesn't run if that fails.
 

@@ -8,7 +8,8 @@ After=postgresql@16-main.service
 
 [Service]
 Type=notify
-# mill 0.3.0 only lets the store's own account write the record of a run, and `mill run` runs as mill.
+# By default mill 0.3.0 only lets the store's own account write the record of a run, and `mill run`
+# runs as mill.
 User=mill
 # Postgres knows mill by its account, so there's no password to keep from the model.
 Environment=DATABASE_URL=postgres:///mill?host=/var/run/postgresql&user=mill
