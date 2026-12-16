@@ -32,6 +32,8 @@ state=$(awk -v vm="$vm" '$1 == vm { print $2 }' <<<"$vms")
 cd /
 # shellcheck disable=SC2016 # for the VM's shell
 exec orb -m "$vm" -u mill sh -c '
+# orb sets XDG_RUNTIME_DIR, so mill would look there and miss a store that systemd runs.
+[ ! -e /run/mill/mill.sock ] || export MILL_SOCKET=/run/mill/mill.sock
 for mill in /usr/local/bin/mill /home/mill/bin/mill; do
   [ ! -x "$mill" ] || exec "$mill" mcp
 done

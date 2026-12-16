@@ -1,6 +1,7 @@
 # mill's store, in the mill-runner VM: `mill serve` over the VM's own Postgres. It holds the record of
 # mill's runs and the workflows they take their steps from. scripts/mill-vm-bootstrap installs and
-# starts it, it starts at boot, and mill-tick@.service restarts it before each run.
+# starts it, it starts at boot, and the tick's unit restarts it before each run. That unit isn't named
+# here, because --verify takes any other unit that names it for one that starts ticks.
 [Unit]
 Description=mill's store
 Requires=postgresql@16-main.service

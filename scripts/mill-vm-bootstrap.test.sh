@@ -100,6 +100,7 @@ for want in User=mill Type=notify Requires=postgresql@16-main.service After=post
   "ExecStart=/usr/local/bin/mill serve --socket /run/mill/mill.sock --workflows-root /opt/brined-almanac/mill/workflows"; do
   check "the store's unit has $want" "$want" "$(awk -v key="${want%%=*}=" 'index($0, key) == 1' "$store")"
 done
+check "the store's unit doesn't name the tick's, which --verify would refuse" 0 "$(grep -cF 'mill-tick@' "$store")"
 # Last before the tick, so a stale transcript time doesn't restart it. The + is for root, as the tick is mill's.
 check "a tick restarts the store just before it runs" "ExecStartPre=+/usr/bin/systemctl restart mill-store.service" \
   "$(grep -E '^Exec' "$unit" | grep -B1 '^ExecStart=' | head -n1)"
