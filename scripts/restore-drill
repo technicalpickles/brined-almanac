@@ -124,11 +124,13 @@ store_facts() {
 }
 running() { compose ps --status running --services | sort | paste -sd ' ' -; }
 
-# backup dumps when it starts. Prints nothing; the dump is $dump.
+# backup dumps when it starts and finds no dump for today, so today's goes first. Prints nothing; the
+# dump is $dump.
 dump=$state/backups/almanac-$(date -u +%F).sql
 take_backup() {
   touch "$work/mark"
   sleep 1
+  rm -f "$dump"
   compose restart backup
   wait_for "backup's dump" test "$dump" -nt "$work/mark"
 }
