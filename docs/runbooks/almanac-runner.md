@@ -274,7 +274,7 @@ Remove `FARMHAND_SOURCE` from the env file. The next tick reads GitHub. Reports 
 | `could not comment on` | skift refused the result or didn't answer, three times. `lease is not live` above it means the run outlived its one-hour lease, or someone released it | Read the file the line names. If `could not note the crash` follows, the next tick takes the node again |
 | `passing over brineworks#N: another ready node shares its almanac-key`, and the tick fails with `nothing left to claim` once only such nodes are left | A claim names a node by that label, so it can't choose between two ready nodes that share one. The rest of the queue is still worked | Find the pair and retire one (below) |
 | `the run wrote no ...comment.md`, or `refused ...` | The run ended without a comment that passes the checks. The node has a crash comment and later ticks pass over it | Read the file in `~/brined-almanac/.scratch/`, then give the node another try (below) |
-| `N crashed almanac nodes in brineworks (...), so no run starts` | Three nodes have an unresolved crash comment, or at least one has and nothing unworked is left. No session starts and no tick counts as clean until you act, so `farmhand-age` warns and then goes CRITICAL | If several crashed for one reason, the cause is probably not the reports: a lapsed Claude token, a usage limit. Fix it, then give the nodes another try (below). If one report crashes every run, work it yourself and label its node `mine`, which takes it out of the count |
+| `N crashed almanac nodes in brineworks (...), so no run starts` | Three nodes have an unresolved crash comment, or at least one has and nothing unworked is left. No session starts and no tick counts as clean until you act, so `farmhand-age` warns and then goes CRITICAL | If several crashed for one reason, the cause is probably not the reports: a lapsed Claude token, a usage limit. Fix it, then give the nodes another try (below). If one report crashes every run, work it yourself and add the label `mine` to its node (below), which takes it out of the count |
 | `skip: another worker holds` | Another `almanac` node in that project is claimed | Nothing, or release that claim (below) |
 
 A run that crashed leaves a comment that starts with `# almanac-crash` on its node, and farmhand passes over the node until that comment is resolved. Fix the cause first. A cause that isn't the report's, such as a lapsed Claude token or a stopped VM, marks one node each tick, up to three. Then every tick fails before it starts a run. This gives every crashed node in a project another try. With none it answers `a patch needs at least one operation`.
@@ -284,6 +284,13 @@ skift node list -p brineworks -l almanac --status open --page-size 1000 | jq -r 
   | while read -r ref; do skift node show "$ref" </dev/null; done \
   | jq -s '{ops: [.[].comments[]? | select(.resolved_at == null and (.body | startswith("# almanac-crash"))) | {resolve_comment: {comment_id: .id}}]}' \
   | skift patch apply - -p brineworks
+```
+
+To add `mine` to a node. `--label` replaces the whole set, and the node needs the `almanac` labels it has, so pass those too:
+
+```bash
+skift node show brineworks#N | jq -r '.node.labels[]'
+skift update brineworks#N --label mine --label <each label it already has>
 ```
 
 To find nodes that share an `almanac-key`, and retire the spare one, `brineworks#M`. Clear its labels first: dropping a node that still has the `almanac` label mutes its Bugsink issue.
