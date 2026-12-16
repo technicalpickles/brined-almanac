@@ -118,6 +118,24 @@ root=$(fixture linked-dir "$clean")
 ln -s "$auto/wf" "$root/other"
 expect_fail linked-dir "$root" "other: a symlink"
 
+# A workflow without its gate, with a step after it, or with one mill merges on, is refused. So is
+# each real workflow with its last step cut off.
+no_gate="is not a gate with evidence: gate"
+expect_fail no-gate "$(fixture no-gate 'name: x
+steps:
+  - {name: pr, kind: skill, evidence: url}')" "$no_gate"
+expect_fail step-after-the-gate "$(fixture step-after-the-gate "$clean
+  - {name: merge, kind: check, evidence: exit}")" 'the last step, "merge", '"$no_gate"
+expect_fail gate-mill-merges-on "$(fixture gate-mill-merges-on "${clean/evidence: gate/evidence: status}")" "$no_gate"
+expect_fail no-steps "$(fixture no-steps 'name: x')" "no steps, so no gate"
+expect_fail gate-in-a-second-document "$(fixture gate-in-a-second-document "name: x
+---
+$clean")" "no steps, so no gate"
+for real in dependency-alerts gated-quick-fix; do
+  cut=$(sed '/^  - name: merge-decision$/,$d' "$here/../mill/workflows/$real/workflow.yaml")
+  expect_fail "$real-without-its-gate" "$(fixture "$real-cut" "$cut")" "$no_gate"
+done
+
 # A file that does not parse is not a pass.
 root=$(fixture broken "$clean
    bad: [")

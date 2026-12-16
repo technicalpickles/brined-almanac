@@ -12,7 +12,7 @@ Ten more private repositories are declared in the gitignored `local/tiers.toml`,
 
 Two optional keys on an entry say which workers may claim that repository's nodes. Neither follows from a tier.
 
-- `fair_game = ["mill"]` lets mill claim them.
+- `fair_game = ["mill"]` lets mill claim them: the ordinary ones a person labelled `mill-ready` ([mill-tick.md](mill-tick.md#ordinary-nodes)), and with the next key security findings.
 - `untrusted_input = ["mill"]` also lets it take nodes that quote text an attacker could have written. It needs `fair_game`. mill doesn't keep the untrusted-input clause of [the worker contract](workflows.md#the-worker-contract), so declaring this accepts that gap for the repository. [mill-tick.md](mill-tick.md#what-it-doesnt-protect-against) says what the gap is.
 
 Declare these on one repository only for now: [the VM mill runs in](runbooks/mill-runner.md#what-this-doesnt-protect-against) doesn't keep one repository's token from a model working on another.

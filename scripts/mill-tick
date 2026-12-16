@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One tick of mill on the security-alerts backlog: decide whether mill may take a node, and which.
+"""One tick of mill on the backlog: decide whether mill may take a node, and which.
 
   scripts/mill-tick [--repo NAME]   dry run: print the decision, start nothing
   scripts/mill-tick --run --repo NAME
@@ -17,7 +17,9 @@ read the log. In order, stopping at the first that says no:
     one that counts. refusal() and busy() hold every reason to refuse a repository, and with
     --repo every other repository is refused. Of the repositories left, the one with the newest
     finding is taken. One node per tick.
- 4. --run only: check what mill needs, then run stock `mill run` from PATH. The token is root's to
+ 4. Only when no finding is eligible: the open nodes a person labelled `mill-ready`. passed_over()
+    holds every reason to leave one. Of the rest, the highest priority is taken, then the oldest.
+ 5. --run only: check what mill needs, then run stock `mill run` from PATH. The token is root's to
     mint and renew (mill-token@<repo>.service): the tick only checks that $CREDENTIALS_DIRECTORY
     holds one, passes that path on to mill, and stops mill if the token goes away. It never reads
     the token into argv, the environment or a log.
@@ -64,8 +66,14 @@ ROOT = Path(__file__).resolve().parent.parent
 ACCOUNT_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
 # mill's GitHub App is installed on this account only.
 OWNER = "technicalpickles"
-WORKFLOW = "dependency-alerts"
-WORKFLOW_DIR = ROOT / "mill" / "workflows" / WORKFLOW
+WORKFLOWS = ROOT / "mill" / "workflows"
+FINDING_WORKFLOW = "dependency-alerts"
+# The label a person puts on an ordinary node to hand it to mill, and the workflow it gets, which ends
+# at a gate a person closes (docs/mill-tick.md).
+READY_LABEL = "mill-ready"
+READY_WORKFLOW = "gated-quick-fix"
+# The label mill puts on every gate it files (steading-ai/mill, GateLabel).
+GATE_LABEL = "mill-gate"
 
 # A run may last RUN_SECONDS: one pass of the workflow's steps at their own timeouts, and room for
 # retries. A gate doesn't count, because with --no-ask mill files it and exits. The next claim on a
@@ -88,6 +96,7 @@ WORKERS = {"mill"}
 REPO_KEYS = {"name", "tiers", "signal", "note", "fair_game", "untrusted_input"}
 # The title almanac gives an overdue finding (src/workflows/security_alerts.rs), and nothing else.
 TITLE = re.compile(r"security-alerts: [0-9]+ overdue on ([A-Za-z0-9._-]+/[A-Za-z0-9._-]+) \([a-z0-9 ,]+\)")
+PRIORITY = re.compile(r"p[0-4]")
 OWNER_NAME = re.compile(r"[A-Za-z0-9._-]+")
 # A repository name that is also a project name, as both daemons require (src/routing.rs).
 PROJECT = re.compile(r"(?=.{1,195}\Z)[a-z0-9_-]+(\.[a-z0-9_-]+)*")
@@ -333,14 +342,96 @@ def judge(nodes, tiers, projects, bad_runs, only):
     return verdicts
 
 
-def busy(repo, projects):
-    """One worker per repository: the claimed nodes in every skift project that delivers to it. Any
-    address that ends in the repository's name counts, however it is spelled."""
+def open_nodes(repo, projects):
+    """The open nodes in every skift project that delivers to a repository. Any address that ends in
+    the repository's name counts, however it is spelled."""
     address = re.compile(rf".*[/:]{re.escape(repo)}(\.git)?[/\s]*", re.I | re.S)
     slugs = sorted(slug for slug, url in projects.items() if address.fullmatch(url))
-    nodes = skift_list("nodes", "node", "list", *(a for slug in slugs for a in ("-p", slug)), "--status", "open",
-                       "--view", "summary")
-    return sorted(str(n.get("reference")) for n in nodes if n.get("claimed"))
+    return skift_list("nodes", "node", "list", *(a for slug in slugs for a in ("-p", slug)), "--status", "open",
+                      "--view", "summary")
+
+
+def refs(nodes):
+    return ", ".join(sorted(str(n.get("reference")) for n in nodes))
+
+
+def busy(repo, projects):
+    """One worker per repository: the nodes a worker has there."""
+    return refs(n for n in open_nodes(repo, projects) if n.get("claimed"))
+
+
+def marked(nodes):
+    """The open nodes a person marked for mill, the one to take first at the top."""
+    for n in nodes:
+        if not (isinstance(n.get("labels"), list) and READY_LABEL in n["labels"] and n.get("status") == "open"
+                and isinstance(n.get("id"), str) and ULID.fullmatch(n["id"])
+                and isinstance(n.get("reference"), str) and REF.fullmatch(n["reference"])
+                and isinstance(n.get("priority"), str) and PRIORITY.fullmatch(n["priority"])
+                and isinstance(n.get("title"), str)):
+            raise Stop(f"skift returned a malformed {READY_LABEL} node")
+    return sorted(nodes, key=lambda n: (n["priority"], n["id"]))
+
+
+def passed_over(node, repo, tiers, bad_runs, only):
+    """Why mill may not take a marked node, going by the node and its repository alone, or None."""
+    labels = node["labels"]
+    if not repo:
+        return "its skift project does not deliver to a GitHub repository"
+    if only and repo != only:
+        return f"this tick is for {only} only, the one repository its token reaches"
+    if repo.split("/")[0] != OWNER:
+        return f"the GitHub App is installed for {OWNER} only"
+    if not tiers.get(repo, {}).get("fair"):
+        return "not declared fair game for mill in tiers.toml"
+    if node["title"].startswith("security-alerts:"):
+        return "it is a security finding, which mill takes by its own rules only"
+    if "untrusted-input" in labels:
+        return f"it is labelled untrusted-input, and {READY_LABEL} does not vouch for text from outside"
+    if "mine" in labels:
+        return "it is labelled mine"
+    if node.get("assignee_kind") == "user":
+        return "only a person can complete it"
+    if node.get("held"):
+        return "it is held"
+    if node.get("claimed"):
+        return "a worker has it"
+    if node.get("blocked"):
+        return "it is blocked, by other work or by a gate a person has to answer"
+    if node.get("ready") is not True:
+        return "it is not ready"
+    if (bad := bad_runs.get(node["reference"], 0)) >= MAX_BAD_RUNS:
+        return f"{bad} of its runs did not end well, so a person looks first (docs/mill-tick.md)"
+    return None
+
+
+def occupied(node, others, started):
+    """Why a repository has no room for a marked node, or None: one open pull request at a time.
+    `started` are the nodes the log has a run for. Such a node still being open means its run is not
+    over, so a run goes on before another begins."""
+    if claimed := refs(n for n in others if n.get("claimed")):
+        return f"a worker has {claimed}, in the same repository"
+    if gates := refs(n for n in others if GATE_LABEL in (n.get("labels") or [])):
+        return f"mill's gate {gates} waits for a person, in the same repository"
+    if unfinished := refs(n for n in others if n.get("reference") in started and n.get("reference") != node["reference"]):
+        return f"the run of {unfinished} is not finished, in the same repository"
+    return None
+
+
+def judge_marked(nodes, tiers, projects, bad_runs, started, only):
+    """One verdict per marked node, in the order mill would take them."""
+    verdicts, others = [], {}
+    for n in marked(nodes):
+        slug = REF.fullmatch(n["reference"]).group(1)
+        url = GITHUB_URL.fullmatch(projects.get(slug, ""))
+        repo = url.group(1) if url else None
+        why = passed_over(n, repo, tiers, bad_runs, only)
+        if not why:
+            if repo not in others:
+                others[repo] = open_nodes(repo, projects)
+            why = occupied(n, others[repo], started)
+        verdicts.append({"repo": repo, "node": n["reference"], "id": n["id"], "ok": why is None,
+                         "reason": why or f"eligible, {n['priority']}"})
+    return verdicts
 
 
 # --- the log --------------------------------------------------------------------------------------
@@ -362,8 +453,8 @@ class Journal:
         except OSError as e:
             raise Stop(f"could not write {self.path}: {e}") from None
 
-    def bad_runs(self):
-        """Node -> how many of its runs did not end well."""
+    def runs(self):
+        """The nodes that had a run, each with how many of its runs did not end well."""
         started, good, number = [], set(), 0
         try:
             with open(self.path, opener=regular_file) as f:
@@ -380,7 +471,7 @@ class Journal:
             raise Stop(f"{self.path} line {number} can't be read, so earlier runs can't be counted: {e!r} "
                        "(docs/mill-tick.md)") from None
         bad = [node for tick, node in started if tick not in good]
-        return {node: bad.count(node) for node in bad}
+        return {node: bad.count(node) for _, node in started}
 
 
 def regular_file(path, flags):
@@ -494,23 +585,25 @@ class Family:
 # --- the run --------------------------------------------------------------------------------------
 
 
-def workflow_problem():
+def workflow_problem(workflow):
     """Why the checkout's copy of the workflow can't serve a run, or None. mill takes the steps from
     its store and the scripts of its check steps from --workflow-dir, and finds out that a script is
     missing only when it gets there."""
+    home = WORKFLOWS / workflow
     try:
-        text = (WORKFLOW_DIR / "workflow.yaml").read_text()
+        text = (home / "workflow.yaml").read_text()
     except (OSError, UnicodeDecodeError):
-        return f"{WORKFLOW_DIR} has no workflow.yaml"
+        return f"{home} has no workflow.yaml"
     for script in STEP_SCRIPT.findall(text):
-        if not os.access(WORKFLOW_DIR / script, os.X_OK):
-            return f"{WORKFLOW_DIR / script} is missing or not executable"
+        if not os.access(home / script, os.X_OK):
+            return f"{home / script} is missing or not executable"
     return None
 
 
 def mill_command(pick, address):
-    return ["mill", "run", pick["node"], "--project", pick["repo"].split("/")[1], "--workflow", WORKFLOW,
-            "--workflow-dir", str(WORKFLOW_DIR), "--origin", f"https://github.com/{pick['repo']}.git",
+    project = REF.fullmatch(pick["node"]).group(1)
+    return ["mill", "run", pick["node"], "--project", project, "--workflow", pick["workflow"],
+            "--workflow-dir", str(WORKFLOWS / pick["workflow"]), "--origin", f"https://github.com/{pick['repo']}.git",
             "--skift-address", address, "--env-mode", "strict", "--no-ask"]
 
 
@@ -537,7 +630,7 @@ def prepare(pick, address):
     """Check what a run needs before it counts against the node. Returns mill's command and
     environment."""
     creds, sidecar = os.environ.get("CREDENTIALS_DIRECTORY", ""), os.environ.get("MILL_SIDECAR", "")
-    if problem := token_problem(creds) or workflow_problem():
+    if problem := token_problem(creds) or workflow_problem(pick["workflow"]):
         raise Stop(problem)
     if not (os.path.isabs(sidecar) and os.path.isfile(sidecar)):
         raise Stop("MILL_SIDECAR is not the absolute path of mill's built sidecar, so no session could start")
@@ -549,6 +642,12 @@ def prepare(pick, address):
     seen = show_node(pick["node"])
     if seen.get("id") != pick["id"] or seen.get("ready") is not True:
         raise Stop(f"{pick['node']} is no longer the ready node this tick judged")
+    if pick["workflow"] == READY_WORKFLOW:
+        labels = seen.get("labels") or []
+        if READY_LABEL not in labels:
+            raise Stop(f"{pick['node']} is no longer labelled {READY_LABEL}")
+        if refused := [label for label in ("untrusted-input", "mine") if label in labels]:
+            raise Stop(f"{pick['node']} is now labelled {refused[0]}")
     env = {**{k: os.environ[k] for k in MILL_ENV if k in os.environ}, "HOME": str(ACCOUNT_HOME)}
     rc, _, err = tool("mill run --dry-run", [*command, "--dry-run"], 60, env)
     if rc != 0:
@@ -653,25 +752,40 @@ def decide(args, journal, record):
         print("decision: skip, the budget rule says wait")
         return None
 
-    tiers, bad_runs = load_tiers(), journal.bad_runs()
+    tiers, runs = load_tiers(), journal.runs()
     projects = {p.get("slug"): str(p.get("vcs_url")) for p in skift_list("projects", "project", "list")}
     nodes = skift_list("nodes", "node", "list", "-l", "almanac", "--view", "summary")
-    verdicts = judge(nodes, tiers, projects, bad_runs, args.repo and f"{OWNER}/{args.repo}")
+    only = args.repo and f"{OWNER}/{args.repo}"
+    verdicts = judge(nodes, tiers, projects, runs, only)
     for v in verdicts:
         if v["ok"] and (claimed := busy(v["repo"], projects)):
-            v.update(ok=False, reason=f"a worker has {', '.join(claimed)}, in the same repository")
+            v.update(ok=False, reason=f"a worker has {claimed}, in the same repository")
         note = f" ({v['superseded']} older finding(s) superseded)" if v["superseded"] else ""
         print(f"{'eligible' if v['ok'] else 'refused '} {v['repo']} {v['node']}: {v['reason']}{note}")
     record["repositories"] = [{k: v[k] for k in ("repo", "node", "ok", "reason")} for v in verdicts]
     eligible = sorted((v for v in verdicts if v["ok"]), key=lambda v: v["id"], reverse=True)
-    if not eligible:
-        record.update(decision="none", reason="no eligible node")
-        print(f"decision: nothing to take ({len(verdicts)} repositories with findings, none eligible)")
-        return None
-    pick = eligible[0]
-    record.update(decision="take", reason="eligible", node=pick["node"], repo=pick["repo"])
-    print(f"decision: take {pick['node']} in {pick['repo']}"
-          + (f" ({len(eligible) - 1} other eligible, next tick)" if len(eligible) > 1 else ""))
+    if eligible:
+        pick = {**eligible[0], "workflow": FINDING_WORKFLOW}
+        print(f"nodes labelled {READY_LABEL}: not looked at, because a finding goes first")
+        more = f" ({len(eligible) - 1} other eligible, next tick)" if len(eligible) > 1 else ""
+    else:
+        nodes = skift_list("nodes", "node", "list", "-l", READY_LABEL, "--status", "open", "--view", "summary")
+        waiting = judge_marked(nodes, tiers, projects, runs, set(runs), only)
+        record["marked"] = [{k: v[k] for k in ("repo", "node", "ok", "reason")} for v in waiting]
+        eligible = [v for v in waiting if v["ok"]]
+        for v in waiting:
+            reason = v["reason"] + (f", behind {eligible[0]['node']}" if v["ok"] and v is not eligible[0] else "")
+            print(f"{'eligible' if v['ok'] else 'passed over'} {v['node']} ({v['repo'] or 'no repository'}): {reason}")
+        if not eligible:
+            record.update(decision="none", reason="no eligible node")
+            print(f"decision: nothing to take ({len(verdicts)} repositories with findings, none eligible)"
+                  f" ({len(waiting)} nodes labelled {READY_LABEL}, none eligible)")
+            return None
+        pick = {**eligible[0], "workflow": READY_WORKFLOW}
+        more = f": labelled {READY_LABEL}, no finding is eligible, and the highest priority goes first, then the oldest"
+    record.update(decision="take", reason=pick["reason"], node=pick["node"], repo=pick["repo"],
+                  workflow=pick["workflow"])
+    print(f"decision: take {pick['node']} in {pick['repo']}{more}")
     return pick
 
 
@@ -699,14 +813,14 @@ def tick(args):
         return 0
     if args.run:
         return work(pick, address, journal)
-    if problem := workflow_problem():
+    if problem := workflow_problem(pick["workflow"]):
         print(f"a run would stop here: {problem}")
     print(f"would run: {' '.join(mill_command(pick, address))}")
     return 0
 
 
 def main():
-    p = argparse.ArgumentParser(description="One tick of mill on the security-alerts backlog.")
+    p = argparse.ArgumentParser(description="One tick of mill on the backlog.")
     p.add_argument("--run", action="store_true", help="hand the node to mill, with the token root delivered "
                    "in $CREDENTIALS_DIRECTORY (default: dry run)")
     p.add_argument("--repo", help=f"the one repository to take a node from, without its owner ({OWNER}); "
