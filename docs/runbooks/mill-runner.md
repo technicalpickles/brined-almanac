@@ -13,6 +13,8 @@ Why mill gets a VM and a GitHub App apart from farmhand's is [ADR 0004](../adrs/
 | `/etc/nftables.conf` | root | Lets the VM out to the internet and nowhere nearer, and lets nothing in. A port opened in the VM stays in the VM. |
 | `mill-token@<repo>.service` | root | Keeps a GitHub App token for one repository in `/run/mill-token/<repo>/forge-token` while something needs it. `mill` can read the file and not change it. |
 | `mill-tick@<repo>.service` | root | Runs one tick of `scripts/mill-tick` as `mill` on one repository, with that repository's token. Installed, never enabled: [the Mac starts each one](#starting-a-tick-from-the-mac). |
+| `mill-store.service` | `mill` | [mill's store](#mills-store): the record of its runs, and the workflows they follow. Starts at boot. |
+| Postgres 16 | `postgres` | Holds the store's database, `mill`. No password and no port. |
 | `/var/lib/mill-budget/mac.jsonl` | root | An empty file. Its time is when Claude was last used on the Mac, which the tick's budget rule reads. `scripts/mill-start` on the Mac sets it before each tick. |
 | `/etc/mill-tick/skift.env` | root, 0644 | skift's address, which the tick and mill read from. |
 | `/etc/mill-token/op-token` | root, 0600 | The 1Password service account token. It reads the `mill-runner` vault, which holds the App's key. |
@@ -29,6 +31,18 @@ Why mill gets a VM and a GitHub App apart from farmhand's is [ADR 0004](../adrs/
 ### The firewall
 
 OrbStack's `--isolate-network` is on, and the firewall does the rest. From user `mill` it allows GitHub, npm, 1Password, Anthropic and the rest of the public internet. It refuses the Mac at every address, other VMs, containers, the LAN and the tailnet, and any connection into the VM. OrbStack serves ports opened in a VM on the Mac's own addresses, through its agent in the VM; the firewall refuses the agent's connections, so a port `mill` opens is reachable only inside the VM. `--verify` checks each of these.
+
+### mill's store
+
+`mill-store.service` runs `mill serve` over Ubuntu's Postgres 16 in the VM. The bootstrap sets up both, and nothing about them needs an account or a secret. Postgres listens on its unix socket only and knows `mill` by its Linux account, so there's no password. `mill` owns the database `mill` and has no other right in Postgres.
+
+The service runs as `mill` because by default mill 0.3.0 lets only the store's own account write a run, and `mill run` is that account here. So the model can change the store too, as [below](#what-this-doesnt-protect-against).
+
+Each start of the service stores every workflow in `/opt/brined-almanac/mill/workflows` as the newest version, so there's nothing to push by hand. A workflow mill can't load stops the start. Each tick restarts the service first, and doesn't run if that fails.
+
+A reboot keeps the store. `orb delete mill-runner` loses it, with the history and any run that waits at a gate.
+
+If it fails: `orb -m mill-runner -u root journalctl -u mill-store -n 50`.
 
 ## One-time steps
 
@@ -82,7 +96,7 @@ All of them work from a phone. For the ones on the Mac, use an SSH client: conne
    orb -m mill-runner -u mill /home/mill/.local/bin/claude auth login
    ```
 
-   It prints a URL. Open it, approve, and paste the code back. Then `scripts/mill-vm-bootstrap --verify` should show no `FAIL`, and no `pending` but `skift address`, which waits for [skift](#before-mill-can-run).
+   It prints a URL. Open it, approve, and paste the code back. Then `scripts/mill-vm-bootstrap --verify` should show no `FAIL`, and no `pending` but `skift address`, which waits for [skift](#skift).
 
 **Stop here until skift node `sb#7` is settled.** It reviews what the App's permissions allow on `sb`, the one repository this is for. Don't install the App before that. After it:
 
@@ -163,7 +177,7 @@ Only the time crosses, and `mill` can't change it. `budget-check` then judges it
 
 A time is good for 5 minutes after the Mac sends it. After that the unit refuses to start on it, so a plain `systemctl start mill-tick@sb` in the VM fails unless `mill-start` just ran. With no transcripts, a time in the future, a transcripts directory it can't read, or a VM that's stopped or doesn't answer, `mill-start` starts no tick, says `FAILED` and why, and exits 1.
 
-A LaunchAgent runs it every 30 minutes. If a tick is still running then, systemd leaves it alone and starts no second one. Install it last, once everything in [Before mill can run](#before-mill-can-run) is there, because until then every tick fails. On the Mac, from the main checkout:
+A LaunchAgent runs it every 30 minutes. If a tick is still running then, systemd leaves it alone and starts no second one. Install it last, as step 7 of [Before mill can run](#before-mill-can-run), because until then every tick fails. On the Mac, from the main checkout:
 
 ```bash
 scripts/mill-vm-bootstrap                  # the VM needs the unit from this checkout
@@ -209,7 +223,7 @@ Then start a new session in this checkout and ask it what mill is doing.
 - **It can change runs.** mill goes by the user, and the wrapper runs as `mill`, so the session can also cancel and rerun runs, drain the worker and clean workspaces. The skill says to ask first. Nothing enforces that beyond the session's permission prompts.
 - **Its answers come from a VM where a tricked model runs as the same user.** The skill has the session check GitHub and skift before it acts on one.
 
-`Connected` only means that `mill mcp` started. Until `mill-runner` has [a store](#before-mill-can-run), every tool call on it fails.
+`Connected` only means that `mill mcp` started. Tool calls also need [the store](#mills-store) running.
 
 If the server fails, run `scripts/mill-mcp mill-runner </dev/null` to see why. After a VM restart, reconnect it with `/mcp`.
 
@@ -217,8 +231,48 @@ To undo it, run `claude mcp remove mill-runner --scope local` and `rm ~/.claude/
 
 ## Before mill can run
 
-- **skift.** mill has to claim from it, and the firewall blocks the tailnet. skift knows a caller by its tailnet node, so give the VM a tailnet node of its own, with a tag whose access rules allow skift's port and nothing else, and a skift principal of its own. Then add one line in `/etc/nftables.d/skift.nft`, like `oifname "tailscale0" ip daddr <skift> tcp dport 80 accept`, and write the address, as root, in `/etc/mill-tick/skift.env`: `SKIFT_ADDRESS=http://<skift>:<port>`. The tick and mill both read skift there, and the bootstrap installs the `skift` command the tick uses.
-- **mill's store.** `mill serve` and its Postgres, with the `dependency-alerts` workflow pushed to it.
+In this order. The ones marked **Josh** need his accounts. An agent can do the rest.
+
+1. **Build the VM again**, for the store. On the Mac, from an up-to-date checkout of `main`:
+
+   ```bash
+   scripts/mill-vm-bootstrap
+   scripts/mill-vm-bootstrap --verify
+   ```
+
+   Check: `mill's store: ok`, `workflows in mill's store: ok` and `no admin rights in Postgres: ok`, and no `FAIL`. Then run `orb restart mill-runner` and `--verify` again, which should say the same.
+2. **Josh:** [one-time steps](#one-time-steps) 1 to 4, the 1Password token and the Claude login. Check: `--check-app` says `App permissions: ok`, and `--verify` has no `pending` but `skift address`.
+3. **[skift](#skift).** Not possible yet, and steps 5 to 7 wait for it.
+4. **Josh:** settle `sb#7`, then [one-time steps](#one-time-steps) 5 to 7, which lock `main` and install the App. Check: `--try-app sb` says `reaches: technicalpickles/sb` and `token removed`.
+5. **Josh decides, an agent can open the pull request:** opt `sb` in, with `fair_game = ["mill"]` in `tiers.toml`, and `untrusted_input = ["mill"]` too if mill may take security findings. [What that accepts](../mill-tick.md#what-it-doesnt-protect-against) comes first. Once it's merged, run `scripts/mill-vm-bootstrap`, because the tick reads the VM's checkout. Check: this prints `sb`'s entry with `fair_game`.
+
+   ```bash
+   orb -m mill-runner -u root grep -A 5 '"technicalpickles/sb"' /opt/brined-almanac/tiers.toml
+   ```
+
+6. **Run one tick by hand.** `sb` needs a node mill may take, such as one [labelled `mill-ready`](../mill-tick.md#ordinary-nodes). On the Mac, once Claude has been idle there, or the budget rule skips it:
+
+   ```bash
+   scripts/mill-start sb
+   orb -m mill-runner -u root journalctl -u mill-tick@sb -f
+   ```
+
+   Check: the journal says `decision: take`, and then `mill run: waiting`, with a pull request open on `sb` and a gate in skift that asks about it.
+7. **Install the Mac's starter,** as in [Starting a tick from the Mac](#starting-a-tick-from-the-mac). Check: after 30 minutes, its log has a line that says it asked systemd to start the tick.
+
+### skift
+
+mill has to claim from skift, the tick has to read it, and the firewall refuses the tailnet. skift asks for no password: it knows a caller by its tailnet node, and every process in the VM would be that caller. No firewall rule can tell mill from its model, because they run as one account. So what the model could do there is decided by the principal the VM's node is bound to.
+
+**That has to be a principal of kind `agent`.** skift doesn't let an agent answer a gate, or place or lift a hold. A `user` principal may do all of that, even one made only for mill, so don't bind the VM's node to one, and never to a person's.
+
+**Not possible yet.** skift 0.5.3 has no command that makes an `agent` principal, and mill 0.3.0 can't work as one: skift refuses its first write on a node, before it has the claim. Both need a change upstream. Don't open the firewall before that.
+
+What the opening will be:
+
+- A tailnet node of the VM's own, with a tag of its own. The tailnet's access rules let that tag reach skift's port and nothing else, and let nothing reach it.
+- One line in `/etc/nftables.d/skift.nft`, root's, for one account, address and port: `oifname "tailscale0" meta skuid mill ip daddr <skift's tailnet address> tcp dport 80 accept`. The address is on skift's machine page in the Tailscale admin console. `--verify` prints the line under `firewall exceptions`.
+- The same address in `/etc/mill-tick/skift.env`, root's, 0644: `SKIFT_ADDRESS=http://<skift's tailnet address>`. Use the address, not the name, because the firewall also refuses Tailscale's DNS. The tick and mill both read skift there.
 
 ## What this doesn't protect against
 
@@ -235,13 +289,14 @@ There's no sandbox inside the VM, by choice. Everything `mill` can do, a tricked
 
 - The Claude login. The model can read it and use it from anywhere until you log it out at claude.ai.
 - The signing key. A signature from it says "made by user `mill` in this VM", not "made by mill".
+- mill's store. The model can change the history of runs, and the workflow that a later run follows. `--verify` fails when the store's workflows aren't the repository's, by name. It doesn't compare their steps.
 - Files that outlive a run. Shell startup files, Claude's settings, caches and mill's own state can be set to change the next run of mill. They can't change the tick's decision: the unit gives the tick `HOME=/`, so neither it nor `budget-check` or `skift` loads anything from `mill`'s home, and a tick that refuses hands nothing to code `mill` planted. The tick's log is `mill`'s, though, so the model can reset the count of a node's bad runs, or hold the lock so that no tick runs. If in doubt, rebuild: `orb delete mill-runner`, run the bootstrap, and redo steps 2 and 4.
 
 **Over the network:**
 
 - Anything on the public internet. It can send out whatever it can read, and fetch whatever it likes.
 - Something at home that's reachable from the internet stays reachable.
-- Once skift is open, every process in the VM is mill's principal there, so the model could answer mill's own merge gate. Step 5 is what still holds then.
+- Once [skift](#skift) is open, every process in the VM is mill's principal there. The model can read the whole backlog, and do what an `agent` principal may, such as claim other nodes.
 - DNS goes through OrbStack, so the VM can look up the names of other VMs. It can't reach them.
 
 **Below the VM:**

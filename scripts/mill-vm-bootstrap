@@ -102,6 +102,8 @@ installed_files=(
   "scripts/mill-token /usr/local/lib/mill-token/mill-token 755"
   "mill/vm/mill-token@.service /etc/systemd/system/mill-token@.service 644"
   "mill/vm/mill-tick@.service /etc/systemd/system/mill-tick@.service 644"
+  "mill/vm/mill-store.service /etc/systemd/system/mill-store.service 644"
+  "mill/vm/postgres.conf /etc/postgresql/16/main/conf.d/mill.conf 644"
   "mill/vm/mise.toml /etc/mise/config.toml 644"
   "mill/vm/nftables.conf /etc/nftables.conf 644"
 )
@@ -147,7 +149,7 @@ install_missing curl gpg
 apt_repo 1password https://downloads.1password.com/linux/keys/1password.asc \
   "https://downloads.1password.com/linux/debian/$(dpkg --print-architecture) stable main"
 apt_repo mise https://mise.jdx.dev/gpg-key.pub "https://mise.jdx.dev/deb stable main"
-install_missing git jq python3 tzdata openssl openssh-client iputils-ping nftables 1password-cli mise
+install_missing git jq python3 tzdata openssl openssh-client iputils-ping nftables postgresql-16 1password-cli mise
 
 # The service account token goes here by hand. Only root can look inside.
 install -d -m 700 /etc/mill-token
@@ -192,6 +194,23 @@ for tool in node mill skift; do
   esac
 done
 say "tools: node $(node --version), $(mill --version), $(skift --version)"
+
+# mill's store: a database that mill owns, with no other right in Postgres.
+pg() { runuser -u postgres -- "$@"; }
+sql() { pg psql -XqAt -v ON_ERROR_STOP=1 -c "$1"; }
+systemctl start postgresql@16-main.service
+[ -z "$(sql 'SHOW listen_addresses')" ] || systemctl restart postgresql@16-main.service
+# mill's migrations make the role mill_app if it's missing, which mill has no right to do.
+for role in "$user LOGIN" "mill_app NOLOGIN"; do
+  [ "$(sql "SELECT 1 FROM pg_roles WHERE rolname = '${role% *}'")" = 1 ] || sql "CREATE ROLE $role"
+done
+if [ "$(sql "SELECT 1 FROM pg_database WHERE datname = 'mill'")" = 1 ]; then say "already: database mill"; else
+  pg createdb -T template0 -E UTF8 -l C.UTF-8 -O "$user" mill
+  say "created: database mill"
+fi
+# Not restarted here, because a run may be using it. The next tick does that.
+systemctl enable --quiet --now mill-store.service
+say "started: mill's store"
 EOF
 
 cat >"$steps/mill.sh" <<'EOF'
@@ -269,6 +288,12 @@ for ip in host.orb.internal host.docker.internal $mac_ips; do blocked "no networ
 for ip in $other_ips; do blocked "no network to other VMs" "$ip"; done
 if curl -sS -o /dev/null --max-time 15 https://api.github.com/zen; then line "network to GitHub" ok; else line "network to GitHub" FAIL; fi
 
+stored=$(mill workflow list --socket /run/mill/mill.sock 2>&1 | awk 'NR > 1 { print $1 }' | sort | tr '\n' ' ')
+want=$(cd /opt/brined-almanac/mill/workflows && printf '%s\n' * | sort | tr '\n' ' ')
+if [ "$stored" = "$want" ]; then line "workflows in mill's store" ok; else line "workflows in mill's store" "FAIL want [$want] got [$stored]"; fi
+admin=$(psql -XAt -d mill -c 'SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication FROM pg_roles WHERE rolname = current_user' 2>&1)
+if [ "$admin" = f ]; then line "no admin rights in Postgres" ok; else line "no admin rights in Postgres" "FAIL $admin"; fi
+
 key=$HOME/.local/state/mill/workspaces/signing/signing_key
 if [ "$(stat -c %a "$key" 2>/dev/null)" = 600 ]; then line "signing key" ok; else line "signing key" FAIL; fi
 if "$HOME/.local/bin/claude" auth status >/dev/null 2>&1; then line "claude login" ok; else line "claude login" "pending: Josh"; fi
@@ -309,6 +334,8 @@ if [ "$(systemctl is-enabled mill-tick@sb.service 2>&1)" != static ]; then
   line "no tick starts by itself" "FAIL mill-tick@sb.service is $(systemctl is-enabled mill-tick@sb.service 2>&1)"
 elif [ -n "$named" ]; then line "no tick starts by itself" "FAIL $named"
 else line "no tick starts by itself" ok; fi
+store="$(systemctl is-enabled mill-store.service 2>&1) $(systemctl is-active mill-store.service 2>&1)"
+if [ "$store" = "enabled active" ]; then line "mill's store" ok; else line "mill's store" "FAIL $store, want enabled active"; fi
 address=/etc/mill-tick/skift.env
 if [ ! -e "$address" ]; then line "skift address" "pending: Josh"
 elif [ "$(stat -c '%U %a' "$address")" = "root 644" ] && grep -qE '^SKIFT_ADDRESS=https?://' "$address"; then line "skift address" ok
