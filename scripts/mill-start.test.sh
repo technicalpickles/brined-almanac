@@ -170,6 +170,7 @@ pre() {
   if eval "$line" >/dev/null 2>&1; then echo ok; else echo refused; fi
 }
 new
+check "the unit takes a time for 5 minutes" 1 "$(grep -c '^ExecStartPre=.* -cmin -5)' "$unit")"
 check "the unit refuses to start with no time sent" refused "$(pre 5)"
 run sb
 check "the unit takes a time just sent, however old the time" ok "$(pre 5)"

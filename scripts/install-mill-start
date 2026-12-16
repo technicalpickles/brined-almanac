@@ -18,7 +18,7 @@ for arg in "$@"; do
       ;;
     *)
       # mill-start has the last word on the name. This keeps the plist well formed.
-      [[ -z $repo && $arg =~ ^[a-z0-9_][a-z0-9._-]*$ ]] || {
+      [[ -z $repo && $arg =~ ^[a-z0-9_][a-z0-9_-]*(\.[a-z0-9_-]+)*$ ]] || {
         echo "install-mill-start: unexpected argument $arg" >&2
         exit 2
       }

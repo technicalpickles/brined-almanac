@@ -9,6 +9,8 @@ repo=$(cd "$here/.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
+# Found before HOME changes, because a version manager's python3 looks there for its settings.
+python=$(python3 -c 'import sys; print(sys.executable)')
 export HOME=$TMP/home
 export MILL_START_CHECKOUT=$repo
 export BRINED_ALMANAC_STATE=$TMP/state
@@ -39,7 +41,7 @@ installed=$HOME/Library/LaunchAgents/$label.plist
 "$here/install-mill-start" --print sb >"$TMP/out.plist"
 check "--print writes and loads nothing" no \
   "$([ -e "$TMP/state" ] || [ -e "$HOME/Library" ] || [ -e "$TMP/launchctl" ] && echo yes || echo no)"
-pl() { python3 -c 'import plistlib, sys; print(eval("p" + sys.argv[2], {"p": plistlib.load(open(sys.argv[1], "rb"))}))' "$TMP/out.plist" "$1"; }
+pl() { "$python" -c 'import plistlib, sys; print(eval("p" + sys.argv[2], {"p": plistlib.load(open(sys.argv[1], "rb"))}))' "$TMP/out.plist" "$1"; }
 check label "$label" "$(pl '["Label"]')"
 check "runs mill-start on the repository" "['$repo/scripts/mill-start', 'sb']" "$(pl '["ProgramArguments"]')"
 check "every 30 minutes" 1800 "$(pl '["StartInterval"]')"
@@ -63,7 +65,7 @@ rc=0
 "$here/install-mill-start" sb >/dev/null 2>"$TMP/err" || rc=$?
 check "a failed load fails, and says so" "1 yes" "$rc $(grep -q 'NOT loaded' "$TMP/err" && echo yes || echo no)"
 
-for args in "" "--bogus" "--print" "sb other" "a/b" "<x>" "x;id"; do
+for args in "" "--bogus" "--print" "sb other" "a/b" "a..b" "a." "<x>" "x;id"; do
   rc=0
   # shellcheck disable=SC2086 # the words are the arguments
   "$here/install-mill-start" $args >/dev/null 2>&1 || rc=$?
