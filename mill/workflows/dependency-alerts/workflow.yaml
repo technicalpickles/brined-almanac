@@ -184,7 +184,7 @@ steps:
   # because some alerts can't be fixed yet. Exit 3 is "could not check all of
   # it": the run goes on, the ledger keeps the 3, and the report opens with it.
   # It has write because a machine's checkout is read-only without it, and the
-  # report goes in .git.
+  # report goes in .git. The script stops npm after 12 minutes, so keep the timeout above that.
   - name: audit
     kind: check
     check:

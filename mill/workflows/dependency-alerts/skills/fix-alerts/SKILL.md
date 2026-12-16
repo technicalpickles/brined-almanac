@@ -83,7 +83,7 @@ reason. Never edit a test to make it pass.
   another vulnerable copy. It also runs `npm ci` in a clean copy, and fails if
   npm refuses the lockfile or doesn't install exactly the packages it names,
   on every platform. Make every move with npm itself, never by editing the
-  lockfile.
+  lockfile, and leave `.npmrc` alone, or the lockfile isn't checked.
   A copy below the target that the audit doesn't flag may be on a version line
   the advisory doesn't cover. Leave it, and say that.
 - Install from the lockfile (`npm ci` or its equivalent), then run the same
