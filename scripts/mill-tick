@@ -410,7 +410,7 @@ def occupied(node, others, started):
     over, so a run goes on before another begins."""
     if claimed := refs(n for n in others if n.get("claimed")):
         return f"a worker has {claimed}, in the same repository"
-    if gates := refs(n for n in others if GATE_LABEL in n.get("labels", [])):
+    if gates := refs(n for n in others if GATE_LABEL in (n.get("labels") or [])):
         return f"mill's gate {gates} waits for a person, in the same repository"
     if unfinished := refs(n for n in others if n.get("reference") in started and n.get("reference") != node["reference"]):
         return f"the run of {unfinished} is not finished, in the same repository"
@@ -642,8 +642,12 @@ def prepare(pick, address):
     seen = show_node(pick["node"])
     if seen.get("id") != pick["id"] or seen.get("ready") is not True:
         raise Stop(f"{pick['node']} is no longer the ready node this tick judged")
-    if pick["workflow"] == READY_WORKFLOW and READY_LABEL not in seen.get("labels", []):
-        raise Stop(f"{pick['node']} is no longer labelled {READY_LABEL}")
+    if pick["workflow"] == READY_WORKFLOW:
+        labels = seen.get("labels") or []
+        if READY_LABEL not in labels:
+            raise Stop(f"{pick['node']} is no longer labelled {READY_LABEL}")
+        if refused := [label for label in ("untrusted-input", "mine") if label in labels]:
+            raise Stop(f"{pick['node']} is now labelled {refused[0]}")
     env = {**{k: os.environ[k] for k in MILL_ENV if k in os.environ}, "HOME": str(ACCOUNT_HOME)}
     rc, _, err = tool("mill run --dry-run", [*command, "--dry-run"], 60, env)
     if rc != 0:

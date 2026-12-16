@@ -1,10 +1,10 @@
 # mill-tick
 
-`scripts/mill-tick` decides whether [mill](https://github.com/steading-ai/mill) may take one node off the backlog, a security finding or an ordinary node marked for it, and with `--run --repo <name>` it hands that one node to stock `mill run`. It's off: no repository in `tiers.toml` declares `fair_game`, and nothing runs it on a schedule. No real run has happened yet.
+`scripts/mill-tick` decides whether [mill](https://github.com/steading-ai/mill) may take one node off the backlog, a security finding or an ordinary node marked for it, and with `--run --repo <name>` it hands that one node to stock `mill run`. It's off: no repository in `tiers.toml` declares `fair_game`, and the LaunchAgent that would run it on a schedule isn't installed. No real run has happened yet.
 
 Without `--run` it prints its decision and reads skift, nothing more. It reads skift at `$SKIFT_ADDRESS` only, so a dry run on the Mac needs that too: `SKIFT_ADDRESS=http://<skift>:<port> scripts/mill-tick`. The refusal reasons are in the script (`refusal` and `busy` for findings, `passed_over` and `occupied` for ordinary nodes).
 
-In the mill-runner VM, root starts it as `mill-tick@<repo>.service`, and only by hand ([the runbook](runbooks/mill-runner.md#the-tick)). The unit runs it as user `mill` with `--run --repo <repo>`, and with the token that `mill-token@<repo>.service` keeps for that repository. The tick mints nothing. With `--repo` it refuses a finding for any other repository, because the token reaches that one only.
+In the mill-runner VM, root starts it as `mill-tick@<repo>.service`, and `scripts/mill-start` on the Mac is what asks root to ([the runbook](runbooks/mill-runner.md#starting-a-tick-from-the-mac)). The unit runs it as user `mill` with `--run --repo <repo>`, and with the token that `mill-token@<repo>.service` keeps for that repository. The tick mints nothing. With `--repo` it refuses a finding for any other repository, because the token reaches that one only.
 
 ## Ordinary nodes
 
@@ -12,7 +12,7 @@ A security finding goes first. When none is eligible, the tick looks at the open
 
 **To mark a node,** read its title and body first. They tell mill what to build, and they can end up in the pull request. Then set the label with `skift update <node> -l mill-ready`. That replaces the node's labels, so repeat `-l` for each one it already has. Only I set it, or a session I tell to. skift doesn't enforce that, and the tick can't see who set it or whether the text changed afterwards. Leave the label on until the node is done, because the tick needs it to finish the run after you answer the gate.
 
-**Marking turns nothing on.** No repository declares `fair_game`, so every marked node is passed over, and nothing runs the tick on a schedule.
+**Marking turns nothing on.** No repository declares `fair_game`, so every marked node is passed over.
 
 **What it leaves:**
 
@@ -41,7 +41,7 @@ There is no sandbox, by choice ([ADR 0004](adrs/0004-run-stock-mill-behind-a-tic
 4. `$SKIFT_ADDRESS` is skift's address, `http(s)://host[:port]` and nothing else, and the account can reach it. Every skift read goes there, the tick's and mill's (`--skift-address`). The tick ignores `$SKIFT_SOCKET` and `$SKIFT_PROJECT`, and gives the `skift` command the checkout's empty configuration file, `mill/skift.json`, so nothing in the account's home sends a read elsewhere. mill needs a version with `--skift-address`, which came after 0.2.0 ([steading-ai/mill#106](https://github.com/steading-ai/mill/pull/106)).
 5. For a finding, the repository's skift project has the repository's name. For any node, its project's `vcs_url` is the plain address of the repository on GitHub, like `https://github.com/technicalpickles/name`. mill opens the pull request there. The tick refuses a `vcs_url` with a trailing slash or in another case.
 6. A token is in `$CREDENTIALS_DIRECTORY/forge-token`, for the repository named by `--repo`, and it can push and open a pull request. `mill-token@<repo>.service` in the mill-runner VM keeps one there, from mill's own GitHub App, with contents and pull requests write ([the runbook](runbooks/mill-runner.md#the-token)). With no token, or an empty one, `--run` stops before mill starts. If the token goes away during a run, the tick stops mill.
-7. The transcripts directory (`ALMANAC_BUDGET_TRANSCRIPTS`) holds transcripts. With none, the tick refuses to guess that nobody is working.
+7. The transcripts directory (`ALMANAC_BUDGET_TRANSCRIPTS`) holds transcripts. With none, the tick refuses to guess that nobody is working. In the VM it holds one empty file with the time of the Mac's newest transcript, which `scripts/mill-start` sets.
 8. The repository declares `fair_game`, and for findings `untrusted_input` too, with the gap above accepted.
 
 ## Time limits

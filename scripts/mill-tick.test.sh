@@ -845,11 +845,25 @@ work 3 alpha p2 | marked
 for t in a b c; do ran $t alpha#3 failed; done
 over "ordinary-with-three-bad-runs" "3 of its runs did not end well"
 
+# skift may send no labels at all as null.
+fair
+work 3 alpha p2 | marked
+work 4 alpha p2 | as '.labels = null' | others
+try
+has "a-neighbour-with-null-labels" "$TMP/out" "decision: take alpha#3"
+
 # The label can go between the decision and the run.
 fair
 work 3 alpha p2 | marked
 work 3 alpha p2 | as '.labels = []' >"$TMP/seen.json"
 stopped "ordinary-unmarked-by-now" "alpha#3 is no longer labelled mill-ready"
+# So can a label that rules it out arrive.
+for l in untrusted-input mine; do
+  fair
+  work 3 alpha p2 | marked
+  work 3 alpha p2 | as ".labels += [\"$l\"]" >"$TMP/seen.json"
+  stopped "ordinary-$l-by-now" "alpha#3 is now labelled $l"
+done
 fair
 work 3 alpha p2 | marked
 rm -r "$R/mill/workflows/gated-quick-fix"

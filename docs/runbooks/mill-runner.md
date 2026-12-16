@@ -12,7 +12,8 @@ Why mill gets a VM and a GitHub App apart from farmhand's is [ADR 0004](../adrs/
 | user `mill` | | Runs mill, the model, and the builds and tests of the repository. No sudo, no extra groups, no cron, no user manager, so nothing it starts outlives the unit that started it. |
 | `/etc/nftables.conf` | root | Lets the VM out to the internet and nowhere nearer, and lets nothing in. A port opened in the VM stays in the VM. |
 | `mill-token@<repo>.service` | root | Keeps a GitHub App token for one repository in `/run/mill-token/<repo>/forge-token` while something needs it. `mill` can read the file and not change it. |
-| `mill-tick@<repo>.service` | root | Runs one tick of `scripts/mill-tick` as `mill` on one repository, with that repository's token. Installed, never enabled: root starts each one by hand. |
+| `mill-tick@<repo>.service` | root | Runs one tick of `scripts/mill-tick` as `mill` on one repository, with that repository's token. Installed, never enabled: [the Mac starts each one](#starting-a-tick-from-the-mac). |
+| `/var/lib/mill-budget/mac.jsonl` | root | An empty file. Its time is when Claude was last used on the Mac, which the tick's budget rule reads. `scripts/mill-start` on the Mac sets it before each tick. |
 | `/etc/mill-tick/skift.env` | root, 0644 | skift's address, which the tick and mill read from. |
 | `/etc/mill-token/op-token` | root, 0600 | The 1Password service account token. It reads the `mill-runner` vault, which holds the App's key. |
 | `/opt/brined-almanac` | root | A clone of `main`. mill reads its scripts and workflow from here and can't change them. |
@@ -81,7 +82,7 @@ All of them work from a phone. For the ones on the Mac, use an SSH client: conne
    orb -m mill-runner -u mill /home/mill/.local/bin/claude auth login
    ```
 
-   It prints a URL. Open it, approve, and paste the code back. Then `scripts/mill-vm-bootstrap --verify` should show no `FAIL`, and no `pending` but `skift address`, which waits for [skift](#the-rest).
+   It prints a URL. Open it, approve, and paste the code back. Then `scripts/mill-vm-bootstrap --verify` should show no `FAIL`, and no `pending` but `skift address`, which waits for [skift](#before-mill-can-run).
 
 **Stop here until skift node `sb#7` is settled.** It reviews what the App's permissions allow on `sb`, the one repository this is for. Don't install the App before that. After it:
 
@@ -143,32 +144,52 @@ To see what it did: `orb -m mill-runner -u root journalctl -t mill-token -n 50`.
 
 ## The tick
 
-`mill-tick@<repo>.service` runs `/opt/brined-almanac/scripts/mill-tick --run --repo <repo>` as `mill`, once. It names the token unit in `BindsTo=` and `After=`, so [the token](#the-token) is there before the tick starts and goes when it ends. The unit passes the tick the token's directory as `$CREDENTIALS_DIRECTORY`, and skift's address from `/etc/mill-tick/skift.env`. Without that file the unit doesn't start. The bootstrap installs the unit and never enables or starts it, and it has no `[Install]` section, so only root starts one:
-
-```bash
-orb -m mill-runner -u root systemctl start --no-block mill-tick@sb
-```
+`mill-tick@<repo>.service` runs `/opt/brined-almanac/scripts/mill-tick --run --repo <repo>` as `mill`, once. It names the token unit in `BindsTo=` and `After=`, so [the token](#the-token) is there before the tick starts and goes when it ends. The unit passes the tick the token's directory as `$CREDENTIALS_DIRECTORY`, and skift's address from `/etc/mill-tick/skift.env`. Without that file the unit doesn't start. The bootstrap installs the unit and never enables or starts it, and it has no `[Install]` section. `scripts/mill-start <repo>` on the Mac is what starts one.
 
 What the tick decides and why is [docs/mill-tick.md](../mill-tick.md). Its log is `/home/mill/.local/state/brined-almanac/mill/ticks.jsonl`, and its output is in `orb -m mill-runner -u root journalctl -u mill-tick@sb`.
 
-`systemctl stop mill-tick@sb` stops a run: the tick stops mill within two minutes, then the token unit stops and revokes the token. Stopping the token unit does the same, in the same order. Only a token unit that dies, or can't renew, goes first: the token is gone, then systemd stops the tick.
+`orb -m mill-runner -u root systemctl stop mill-tick@sb` stops a run: the tick stops mill within two minutes, then the token unit stops and revokes the token. Stopping the token unit does the same, in the same order. Only a token unit that dies, or can't renew, goes first: the token is gone, then systemd stops the tick.
 
-## Before mill can run
+### Starting a tick from the Mac
 
-### The budget rule
+The budget rule skips a tick when a Claude transcript on the Mac was written recently. The VM has no mount, so it can't see those, and judging by mill's own would be wrong. So the Mac starts the tick and brings the one number the rule needs. `scripts/mill-start <repo>`:
 
-The rule skips a tick when a Claude transcript on the Mac was written recently. The VM has no mount, so it can't see those. It would stop at "no transcripts", and later, worse, judge by mill's own.
+1. finds when the newest `*.jsonl` under `~/.claude/projects` was written,
+2. checks that the VM is running, because `orb -m` would start a stopped one,
+3. as root in the VM, sets that time on the empty file `/var/lib/mill-budget/mac.jsonl`,
+4. starts `mill-tick@<repo>.service`, without waiting for it.
 
-The smallest answer is for the Mac to start the tick and bring the one number the rule needs. A LaunchAgent finds the newest transcript's time, sets it on an empty file in the VM as root, and starts the unit:
+Only the time crosses, and `mill` can't change it. `budget-check` then judges it like any transcript, by the windows in `budget.toml`.
+
+A time is good for 5 minutes after the Mac sends it. After that the unit refuses to start on it, so a plain `systemctl start mill-tick@sb` in the VM fails unless `mill-start` just ran. With no transcripts, a time in the future, a transcripts directory it can't read, or a VM that's stopped or doesn't answer, `mill-start` starts no tick, says `FAILED` and why, and exits 1.
+
+A LaunchAgent runs it every 30 minutes. If a tick is still running then, systemd leaves it alone and starts no second one. Install it last, once everything in [Before mill can run](#before-mill-can-run) is there, because until then every tick fails. On the Mac, from the main checkout:
 
 ```bash
-newest=$(find ~/.claude/projects -name '*.jsonl' -exec /usr/bin/stat -f %m {} + | sort -n | tail -1)
-orb -m mill-runner -u root sh -c "mkdir -p /var/lib/mill-budget && touch -d @$newest /var/lib/mill-budget/mac.jsonl && systemctl start --no-block mill-tick@sb"
+scripts/mill-vm-bootstrap                  # the VM needs the unit from this checkout
+scripts/mill-start --dry-run sb            # the time it would send; doesn't touch the VM
+scripts/install-mill-start --print sb      # the LaunchAgent; changes nothing
+scripts/install-mill-start sb
 ```
 
-`budget-check` needs no change, only a time crosses, and `mill` can't fake it. If the Mac stops sending, no tick starts, so an old time is never used. This isn't built.
+It runs the main checkout's `scripts/mill-start`, first 30 minutes after the install. To start a tick now, run `scripts/mill-start sb`. There is one agent, so installing it for another repository replaces it.
 
-### The rest
+Two places say what happened. The Mac's log has whether a tick was started, and launchd keeps the last exit status. The VM's journal has what the tick did, or why systemd didn't run it:
+
+```bash
+tail ~/.local/share/brined-almanac/mill-start.log
+launchctl print gui/$(id -u)/com.technicalpickles.brined-almanac.mill-start | grep 'last exit code'
+orb -m mill-runner -u root journalctl -u mill-tick@sb -n 50
+```
+
+To turn it off:
+
+```bash
+launchctl bootout gui/$(id -u)/com.technicalpickles.brined-almanac.mill-start
+rm ~/Library/LaunchAgents/com.technicalpickles.brined-almanac.mill-start.plist
+```
+
+## Before mill can run
 
 - **skift.** mill has to claim from it, and the firewall blocks the tailnet. skift knows a caller by its tailnet node, so give the VM a tailnet node of its own, with a tag whose access rules allow skift's port and nothing else, and a skift principal of its own. Then add one line in `/etc/nftables.d/skift.nft`, like `oifname "tailscale0" ip daddr <skift> tcp dport 80 accept`, and write the address, as root, in `/etc/mill-tick/skift.env`: `SKIFT_ADDRESS=http://<skift>:<port>`. The tick and mill both read skift there, and the bootstrap installs the `skift` command the tick uses.
 - **mill's store.** `mill serve` and its Postgres, with the `dependency-alerts` workflow pushed to it.
