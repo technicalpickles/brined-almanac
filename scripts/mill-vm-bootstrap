@@ -6,7 +6,7 @@
 #   scripts/mill-vm-bootstrap --drill          run the token unit on a fake key and a stub GitHub
 #   scripts/mill-vm-bootstrap --check-app      sign in as the App, mint nothing, show where it's installed
 #   scripts/mill-vm-bootstrap --try-app <repo> mint a real token and show what it reaches
-# It places no credentials and schedules nothing.
+# It places no credentials, schedules nothing, and never starts mill-tick@<repo>.service.
 set -euo pipefail
 
 vm=mill-runner
@@ -101,6 +101,7 @@ installed_files=(
   "scripts/github-app-token /usr/local/lib/mill-token/github-app-token 755"
   "scripts/mill-token /usr/local/lib/mill-token/mill-token 755"
   "mill/vm/mill-token@.service /etc/systemd/system/mill-token@.service 644"
+  "mill/vm/mill-tick@.service /etc/systemd/system/mill-tick@.service 644"
   "mill/vm/mise.toml /etc/mise/config.toml 644"
   "mill/vm/nftables.conf /etc/nftables.conf 644"
 )
@@ -150,6 +151,8 @@ install_missing git jq python3 tzdata openssl openssh-client iputils-ping nftabl
 
 # The service account token goes here by hand. Only root can look inside.
 install -d -m 700 /etc/mill-token
+# skift's address goes here by hand, as skift.env, once the VM can reach skift.
+install -d -m 755 /etc/mill-tick
 
 while IFS=' ' read -r path mode body; do
   mkdir -p "$(dirname "$path")"
@@ -179,13 +182,16 @@ fi
 
 cd /
 MISE_YES=1 mise install --system --quiet
-for tool in node mill; do
+for tool in node mill skift; do
   dir=$(mise where "$(mise ls --current --json | jq -r --arg t "$tool" 'keys[] | select(. == $t or endswith("/" + $t))')")
   for bin in "$dir/bin" "$dir"; do [ -x "$bin/$tool" ] && break; done
-  if [ "$tool" = node ]; then for b in node npm npx; do ln -sfn "$bin/$b" "/usr/local/bin/$b"; done
-  else ln -sfn "$bin/mill" /usr/local/bin/mill; ln -sfn "$dir/sidecar" /usr/local/lib/mill-sidecar; fi
+  case $tool in
+    node) for b in node npm npx; do ln -sfn "$bin/$b" "/usr/local/bin/$b"; done ;;
+    mill) ln -sfn "$bin/mill" /usr/local/bin/mill; ln -sfn "$dir/sidecar" /usr/local/lib/mill-sidecar ;;
+    *) ln -sfn "$bin/$tool" "/usr/local/bin/$tool" ;;
+  esac
 done
-say "tools: node $(node --version), $(mill --version)"
+say "tools: node $(node --version), $(mill --version), $(skift --version)"
 EOF
 
 cat >"$steps/mill.sh" <<'EOF'
@@ -220,7 +226,7 @@ line() { printf '%s: %s\n' "$1" "$2"; }
 # refused <name> <command...>: ok when the command fails
 refused() { local name=$1; shift; if timeout 5 "$@" >/dev/null 2>&1; then line "$name" "FAIL it worked"; else line "$name" ok; fi; }
 
-for b in git jq ssh-keygen python3 node npm mill; do
+for b in git jq ssh-keygen python3 node npm mill skift; do
   if command -v "$b" >/dev/null 2>&1; then line "bin $b" ok; else line "bin $b" "FAIL not on PATH"; fi
 done
 if [ -x "$HOME/.local/bin/claude" ]; then line "bin claude" ok; else line "bin claude" "FAIL not in ~/.local/bin"; fi
@@ -239,6 +245,7 @@ for home in /home/*; do
 done
 refused "no read of the token's credentials" ls /etc/mill-token
 refused "no start of the token unit" systemctl --no-ask-password start mill-token@sb.service
+refused "no start of a tick" systemctl --no-ask-password start mill-tick@sb.service
 writable=$(find /usr/local /etc/mise /etc/systemd /opt/brined-almanac -writable ! -type l 2>/dev/null | head -n3 | tr '\n' ' ')
 if [ -z "$writable" ]; then line "no write to what root runs" ok; else line "no write to what root runs" "FAIL $writable"; fi
 left=$(find /run/mill-token -type f 2>/dev/null | wc -l | tr -d ' ')
@@ -288,6 +295,24 @@ if [ "$(systemctl is-enabled "$manager" 2>/dev/null) $(systemctl is-active "$man
 else line "no user manager for mill" "FAIL $manager is $(systemctl is-enabled "$manager" 2>/dev/null) and $(systemctl is-active "$manager" 2>/dev/null)"; fi
 left=$(ps -u mill -o pid=,cgroup= 2>/dev/null | awk '$2 ~ /user\.slice/ { print $1 }' | tr '\n' ' ')
 if [ -z "$left" ]; then line "no mill process in a user session" ok; else line "no mill process in a user session" "FAIL pids $left"; fi
+# A tick starts only when root starts one: the unit isn't enabled, and no other unit, timer, cron or
+# at job names it. One that root started, running or failed, isn't one of these. A timer, path or
+# socket called mill-tick@ starts the tick without naming it inside, so file names count too.
+units=(/etc/systemd /usr/lib/systemd /run/systemd/system /run/systemd/transient
+  /run/systemd/generator /run/systemd/generator.early /run/systemd/generator.late)
+named=$({
+  grep -rlsF 'mill-tick@' "${units[@]}" /etc/crontab /etc/cron.* /var/spool/cron
+  find "${units[@]}" -name 'mill-tick@*.timer' -o -name 'mill-tick@*.path' -o -name 'mill-tick@*.socket' \
+    -o -path '*.wants/mill-tick@*' -o -path '*.requires/mill-tick@*' -o -path '*.upholds/mill-tick@*'
+} 2>/dev/null | grep -vxF /etc/systemd/system/mill-tick@.service | sort -u | tr '\n' ' ')
+if [ "$(systemctl is-enabled mill-tick@sb.service 2>&1)" != static ]; then
+  line "no tick starts by itself" "FAIL mill-tick@sb.service is $(systemctl is-enabled mill-tick@sb.service 2>&1)"
+elif [ -n "$named" ]; then line "no tick starts by itself" "FAIL $named"
+else line "no tick starts by itself" ok; fi
+address=/etc/mill-tick/skift.env
+if [ ! -e "$address" ]; then line "skift address" "pending: Josh"
+elif [ "$(stat -c '%U %a' "$address")" = "root 644" ] && grep -qE '^SKIFT_ADDRESS=https?://' "$address"; then line "skift address" ok
+else line "skift address" "FAIL want root 644 with a line SKIFT_ADDRESS=http(s)://..."; fi
 token=/etc/mill-token/op-token
 if [ ! -e "$token" ]; then line op-token "pending: Josh"
 elif [ "$(stat -c '%U %a' "$token")" = "root 600" ]; then line op-token ok

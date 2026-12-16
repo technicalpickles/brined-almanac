@@ -15,6 +15,8 @@ Two optional keys on an entry say which workers may claim that repository's node
 - `fair_game = ["mill"]` lets mill claim them.
 - `untrusted_input = ["mill"]` also lets it take nodes that quote text an attacker could have written. It needs `fair_game`. mill doesn't keep the untrusted-input clause of [the worker contract](workflows.md#the-worker-contract), so declaring this accepts that gap for the repository. [mill-tick.md](mill-tick.md#what-it-doesnt-protect-against) says what the gap is.
 
+Declare these on one repository only for now: [the VM mill runs in](runbooks/mill-runner.md#what-this-doesnt-protect-against) doesn't keep one repository's token from a model working on another.
+
 Every security finding counts as untrusted input, so mill needs both keys before it takes one. No repository declares either today.
 
 Only [`scripts/mill-tick`](../scripts/mill-tick) acts on them. Almanac's own loaders just check that they're valid. farmhand doesn't use these keys: its two repositories, brineworks and pickleclaw, are written into its own scripts.

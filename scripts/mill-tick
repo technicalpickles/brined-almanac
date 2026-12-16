@@ -1,28 +1,38 @@
 #!/usr/bin/env python3
 """One tick of mill on the security-alerts backlog: decide whether mill may take a node, and which.
 
-  scripts/mill-tick           dry run: print the decision, mint and start nothing
-  scripts/mill-tick --run     do it: mint a token for the one repository, hand the node to mill
+  scripts/mill-tick [--repo NAME]   dry run: print the decision, start nothing
+  scripts/mill-tick --run --repo NAME
+                                    do it: hand that repository's node to mill, with the token root
+                                    delivered for it
 
 docs/mill-tick.md has what a first real run needs, what a killed tick leaves behind, and how to
 read the log. In order, stopping at the first that says no:
 
- 1. --run only: take the lock, and remove token directories a killed tick left.
+ 1. --run only: take the lock.
  2. scripts/budget-check. "skip" ends the tick cleanly. An error, or no transcripts to judge by,
     means no run.
  3. skift, read-only. A finding is a node labelled `almanac` whose title is exactly an almanac
     security-alerts overdue finding. The newest finding for a repository, open or closed, is the
-    one that counts. refusal() and busy() hold every reason to refuse a repository. Of the
-    repositories left, the one with the newest finding is taken. One node per tick.
- 4. --run only: check what mill needs, mint a token narrowed to the one repository, and run stock
-    `mill run` from PATH. The token is in a 0600 file in a 0700 directory, which mill finds through
-    $CREDENTIALS_DIRECTORY. It is replaced before it expires, and it is never in argv, the
-    environment or a log.
+    one that counts. refusal() and busy() hold every reason to refuse a repository, and with
+    --repo every other repository is refused. Of the repositories left, the one with the newest
+    finding is taken. One node per tick.
+ 4. --run only: check what mill needs, then run stock `mill run` from PATH. The token is root's to
+    mint and renew (mill-token@<repo>.service): the tick only checks that $CREDENTIALS_DIRECTORY
+    holds one, passes that path on to mill, and stops mill if the token goes away. It never reads
+    the token into argv, the environment or a log.
 
 There is no sandbox. mill's agent runs as the account that runs the tick, with its network and
 whatever it can read. That includes the token file.
 
-  ALMANAC_MILL_LOG_DIR       log and run directory (default ~/.local/state/brined-almanac/mill)
+  SKIFT_ADDRESS              skift's http(s) address, required. Every skift read, the tick's and
+                             mill's, goes there, and to no socket or configuration file.
+  HOME                       under mill-tick@<repo>.service, a directory root owns, so neither the
+                             tick nor a command it runs loads anything the account can change. mill
+                             gets the account's own home.
+  CREDENTIALS_DIRECTORY      --run only: the directory holding forge-token, the repository's token
+  ALMANAC_MILL_LOG_DIR       log directory (default ~/.local/state/brined-almanac/mill, in the
+                             account's home)
   ALMANAC_BUDGET_TRANSCRIPTS transcripts directory, as for farmhand-run (default ~/.claude/projects)
 
 Exit status: 0 for a clean tick, including a skip, a refusal, nothing to do, and a run that waits at
@@ -36,6 +46,7 @@ import ctypes
 import fcntl
 import json
 import os
+import pwd
 import re
 import secrets
 import shutil
@@ -43,27 +54,24 @@ import signal
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# scripts/github-app-token mints for this account's installation only.
+# Not $HOME, which is root's under the unit.
+ACCOUNT_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+# mill's GitHub App is installed on this account only.
 OWNER = "technicalpickles"
 WORKFLOW = "dependency-alerts"
 WORKFLOW_DIR = ROOT / "mill" / "workflows" / WORKFLOW
 
 # A run may last RUN_SECONDS: one pass of the workflow's steps at their own timeouts, and room for
-# retries. A gate doesn't count, because with --no-ask mill files it and exits. A GitHub token lasts
-# an hour and mill rereads the file at each use, so the tick replaces it every RENEW_SECONDS, and
-# stops the run at TOKEN_SECONDS if it can't. The next claim on a node resumes a stopped run, so a
-# node gets MAX_BAD_RUNS that don't end well, whatever the cause, and is then left for a person.
+# retries. A gate doesn't count, because with --no-ask mill files it and exits. The next claim on a
+# node resumes a stopped run, so a node gets MAX_BAD_RUNS that don't end well, whatever the cause,
+# and is then left for a person.
 RUN_SECONDS = 6 * 60 * 60
-RENEW_SECONDS = 40 * 60
-RENEW_RETRY_SECONDS = 60
-TOKEN_SECONDS = 55 * 60
 MAX_BAD_RUNS = 3
 # After SIGTERM, how long mill has to stop by itself, then how long what it left has. A stopping
 # `mill run` gives its step 30 seconds, kills it after that, then has a minute to give the lease
@@ -85,7 +93,8 @@ OWNER_NAME = re.compile(r"[A-Za-z0-9._-]+")
 PROJECT = re.compile(r"(?=.{1,195}\Z)[a-z0-9_-]+(\.[a-z0-9_-]+)*")
 REF = re.compile(r"([a-z0-9][a-z0-9._-]*)#[0-9]+")
 ULID = re.compile(r"[0-9A-HJKMNP-TV-Z]{26}")
-TOKEN = re.compile(r"[\x21-\x7e]{1,4096}")
+# What mill takes as skift's address: http(s), a host, maybe a port, and nothing else.
+SKIFT_ADDRESS = re.compile(r"https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?")
 GITHUB_URL = re.compile(r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([^/]+/[^/]+?)(?:\.git)?")
 STEP_SCRIPT = re.compile(r"^\s+-\s+(scripts/\S+)", re.M)
 
@@ -214,11 +223,22 @@ def check_budget(now, transcripts):
 # --- skift ----------------------------------------------------------------------------------------
 
 
-def skift(*args, env=None):
+def reach_skift():
+    """Point every skift read of this tick at $SKIFT_ADDRESS, and return the address, which mill gets
+    too. The checkout's empty configuration file, and no socket or project, so neither a file in the
+    account's home nor the environment sends a read elsewhere or narrows a list to one project."""
+    address = os.environ.get("SKIFT_ADDRESS", "")
+    if not SKIFT_ADDRESS.fullmatch(address):
+        raise Stop("SKIFT_ADDRESS must be skift's address, http(s)://host[:port] and nothing else")
+    os.environ.pop("SKIFT_SOCKET", None)
+    os.environ.pop("SKIFT_PROJECT", None)
+    os.environ["SKIFT_CONFIG"] = str(ROOT / "mill" / "skift.json")
+    return address
+
+
+def skift(*args):
     """One read of skift, as a JSON object."""
-    # SKIFT_PROJECT would quietly narrow a list to one project.
-    env = {k: v for k, v in {**os.environ, **(env or {})}.items() if v is not None and k != "SKIFT_PROJECT"}
-    rc, out, err = tool("skift", ["skift", *args, "-o", "json"], 120, env)
+    rc, out, err = tool("skift", ["skift", *args, "-o", "json"], 120)
     if rc != 0:
         raise Stop(f"skift failed (rc={rc}): {err.strip()[-300:]}")
     try:
@@ -265,10 +285,12 @@ def findings(nodes):
     return by_repo
 
 
-def refusal(repo, group, tiers, projects, bad_runs):
+def refusal(repo, group, tiers, projects, bad_runs, only):
     """Why mill may not take the newest finding of a repository, or None."""
     newest, still_open = group[0], [n for n in group if n["status"] == "open"]
     owner, name = repo.split("/")
+    if only and repo != only:
+        return f"this tick is for {only} only, the one repository its token reaches"
     if owner != OWNER:
         return f"the GitHub App is installed for {OWNER} only"
     if not tiers.get(repo, {}).get("fair"):
@@ -299,13 +321,13 @@ def refusal(repo, group, tiers, projects, bad_runs):
     return None
 
 
-def judge(nodes, tiers, projects, bad_runs):
+def judge(nodes, tiers, projects, bad_runs, only):
     """One verdict per repository with an open security-alerts finding."""
     verdicts = []
     for repo, group in sorted(findings(nodes).items()):
         older = sum(n["status"] == "open" for n in group[1:])
         if older or group[0]["status"] == "open":
-            why = refusal(repo, group, tiers, projects, bad_runs)
+            why = refusal(repo, group, tiers, projects, bad_runs, only)
             verdicts.append({"repo": repo, "node": group[0]["reference"], "id": group[0]["id"],
                              "superseded": older, "ok": why is None, "reason": why or "eligible"})
     return verdicts
@@ -335,7 +357,7 @@ class Journal:
     def write(self, event, **record):
         line = json.dumps({"at": now_iso(), "tick": self.tick, "event": event, "mode": self.mode, **record}) + "\n"
         try:
-            with open(self.path, "a") as f:
+            with open(self.path, "a", opener=regular_file) as f:
                 f.write(line)
         except OSError as e:
             raise Stop(f"could not write {self.path}: {e}") from None
@@ -344,7 +366,9 @@ class Journal:
         """Node -> how many of its runs did not end well."""
         started, good, number = [], set(), 0
         try:
-            for number, line in enumerate(self.path.read_text().splitlines(), 1):
+            with open(self.path, opener=regular_file) as f:
+                text = f.read()
+            for number, line in enumerate(text.splitlines(), 1):
                 r = json.loads(line)
                 if r["event"] == "start":
                     started.append((r["tick"], r["node"]))
@@ -357,6 +381,16 @@ class Journal:
                        "(docs/mill-tick.md)") from None
         bad = [node for tick, node in started if tick not in good]
         return {node: bad.count(node) for node in bad}
+
+
+def regular_file(path, flags):
+    """An opener for the files in the log directory, which the account can change: anything but a
+    regular file is refused without waiting on it, as a FIFO would hold the tick."""
+    fd = os.open(path, flags | os.O_NONBLOCK | os.O_NOFOLLOW, 0o666)
+    if stat.S_ISREG(os.fstat(fd).st_mode):
+        return fd
+    os.close(fd)
+    raise OSError(f"{path} is not a regular file")
 
 
 def private_dir(path):
@@ -474,102 +508,80 @@ def workflow_problem():
     return None
 
 
-def skift_socket():
-    return os.environ.get("SKIFT_SOCKET") or "/run/skift/skift.sock"
-
-
-def mill_command(pick):
+def mill_command(pick, address):
     return ["mill", "run", pick["node"], "--project", pick["repo"].split("/")[1], "--workflow", WORKFLOW,
             "--workflow-dir", str(WORKFLOW_DIR), "--origin", f"https://github.com/{pick['repo']}.git",
-            "--skift-socket", skift_socket(), "--env-mode", "strict", "--no-ask"]
+            "--skift-address", address, "--env-mode", "strict", "--no-ask"]
 
 
-def node_mill_sees(ref, tick_dir):
-    """The node as it is behind the socket mill uses. The tick's other reads go by the skift CLI's
-    own settings, which may name another server."""
-    config = tick_dir / "skift.json"
-    config.write_text("{}")
-    node = skift("node", "show", ref, "--view", "summary",
-                 env={"SKIFT_ADDRESS": None, "SKIFT_CONFIG": str(config), "SKIFT_SOCKET": skift_socket()}).get("node")
+def show_node(ref):
+    node = skift("node", "show", ref, "--view", "summary").get("node")
     if not isinstance(node, dict):
         raise Stop("skift printed something that is not a node")
     return node
 
 
-def prepare(pick, tick_dir):
-    """Check what a run needs before a token exists or a run counts against the node. Returns
-    mill's command and environment."""
-    minter, sidecar = ROOT / "scripts" / "github-app-token", os.environ.get("MILL_SIDECAR", "")
-    if not (minter.is_file() and os.access(minter, os.X_OK)):
-        raise Stop("scripts/github-app-token is missing or not executable")
-    if problem := workflow_problem():
+def token_problem(creds):
+    """Why the directory root delivers the token in holds no token mill could use, or None. mill
+    reads forge-token there at each use, and drops the whitespace around it."""
+    if not os.path.isabs(creds):
+        return "no token was delivered: $CREDENTIALS_DIRECTORY is not set (docs/runbooks/mill-runner.md)"
+    try:
+        empty = not (Path(creds) / "forge-token").read_text().strip()
+    except (OSError, UnicodeDecodeError) as e:
+        return f"no token in {creds}: {e.strerror if isinstance(e, OSError) else 'not text'}"
+    return f"the token in {creds} is empty" if empty else None
+
+
+def prepare(pick, address):
+    """Check what a run needs before it counts against the node. Returns mill's command and
+    environment."""
+    creds, sidecar = os.environ.get("CREDENTIALS_DIRECTORY", ""), os.environ.get("MILL_SIDECAR", "")
+    if problem := token_problem(creds) or workflow_problem():
         raise Stop(problem)
     if not (os.path.isabs(sidecar) and os.path.isfile(sidecar)):
         raise Stop("MILL_SIDECAR is not the absolute path of mill's built sidecar, so no session could start")
-    command = mill_command(pick)
+    command = mill_command(pick, address)
     command[0] = shutil.which("mill")
     if not command[0]:
         raise Stop("mill is not on PATH")
     processes()
-    seen = node_mill_sees(pick["node"], tick_dir)
+    seen = show_node(pick["node"])
     if seen.get("id") != pick["id"] or seen.get("ready") is not True:
-        raise Stop(f"{pick['node']} behind {skift_socket()} is not the ready node this tick judged")
-    env = {k: os.environ[k] for k in MILL_ENV if k in os.environ}
+        raise Stop(f"{pick['node']} is no longer the ready node this tick judged")
+    env = {**{k: os.environ[k] for k in MILL_ENV if k in os.environ}, "HOME": str(ACCOUNT_HOME)}
     rc, _, err = tool("mill run --dry-run", [*command, "--dry-run"], 60, env)
     if rc != 0:
         raise Stop(f"mill would not run it: {err.strip()[-300:]}")
-    return command, {**env, "CREDENTIALS_DIRECTORY": str(tick_dir)}
+    return command, {**env, "CREDENTIALS_DIRECTORY": creds}
 
 
-def mint(repo, tick_dir):
-    """Put a fresh token narrowed to the repository where mill reads it, in one step. It never
-    reaches argv, the environment or output."""
-    name = repo.split("/")[1]
-    rc, out, err = tool("github-app-token", [str(ROOT / "scripts" / "github-app-token"), name], 120)
-    token = out.removesuffix("\n")
-    if rc != 0 or not TOKEN.fullmatch(token):
-        raise Stop(f"could not mint a token for {name}: {err.strip()[-200:] if rc != 0 else 'it printed no usable token'}")
-    fresh = tick_dir / "fresh"
-    fd = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as f:
-        f.write(token)
-    os.rename(fresh, tick_dir / "forge-token")  # the name mill reads under $CREDENTIALS_DIRECTORY
-
-
-def watch(proc, family, repo, tick_dir, minted):
-    """Wait for mill and keep its token fresh. Returns why the run has to stop, or None when mill
-    exited by itself. Goes by the wall clock, as a token does: a sleeping Mac stops the other one."""
-    started, looked, renew_at = time.time(), 0, minted + RENEW_SECONDS
+def watch(proc, family, creds):
+    """Wait for mill. Returns why the run has to stop, or None when mill exited by itself. Goes by
+    the wall clock, as the token does: a sleeping Mac stops the other one."""
+    started, looked = time.time(), 0
     while proc.poll() is None:
         if caught:
             return signal_text()
         now = time.time()
         if now - started >= RUN_SECONDS:
             return f"stopped at the limit of {RUN_SECONDS // 60} minutes"
-        if now >= renew_at:
-            try:
-                mint(repo, tick_dir)
-                minted, renew_at = now, now + RENEW_SECONDS
-            except Signalled:
-                continue
-            except (Stop, OSError) as e:
-                print(f"mill-tick: will retry: {e}", file=sys.stderr)
-                renew_at = time.time() + RENEW_RETRY_SECONDS
-        if time.time() - minted >= TOKEN_SECONDS:
-            return "stopped because its token could not be renewed"
         if now - looked >= WATCH_SECONDS:
+            # Under systemd the token unit's end stops the tick first. This is for every other way.
+            if problem := token_problem(creds):
+                return f"stopped because the token went away: {problem}"
             family.look()
             looked = now
         time.sleep(0.2)
     return None
 
 
-def result_of(command, rc, ref, tick_dir, env):
+def result_of(command, rc, ref, env):
     """What an exit status means. mill exits 0 when it finishes a node, when it waits at the workflow's
     gate and when it parks a run, so the node and then mill's ledger say which."""
     if rc != 0:
         return "failed", f"mill exited {rc}"
-    node = node_mill_sees(ref, tick_dir)
+    node = show_node(ref)
     if node.get("status") in ("done", "dropped"):
         return "done", f"the node is {node['status']}"
     if not node.get("blocked"):
@@ -579,35 +591,30 @@ def result_of(command, rc, ref, tick_dir, env):
                              f"not at a gate: {err.strip()[-300:]}")
 
 
-def work(pick, run_dir, journal):
-    """Mint, run mill, clean up, and log how it ended. Returns the tick's exit status."""
+def work(pick, address, journal):
+    """Run mill, clean up, and log how it ended. Returns the tick's exit status."""
     repo, ref = pick["repo"], pick["node"]
     outcome, detail, more, family, left = "not started", "unexpected error", {}, None, []
     began = time.time()
-    tick_dir = Path(tempfile.mkdtemp(prefix="tick-", dir=run_dir))
     try:
-        command, env = prepare(pick, tick_dir)
-        minted = time.time()
-        mint(repo, tick_dir)
-        print(f"minted a token for {repo}, in a 0600 file removed when the tick ends")
+        command, env = prepare(pick, address)
         adopt_orphans()
         check_signal()
         journal.write("start", node=ref, repo=repo)
         outcome = "failed"
         proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
         family = Family(proc)
-        if why := watch(proc, family, repo, tick_dir, minted):
+        if why := watch(proc, family, env["CREDENTIALS_DIRECTORY"]):
             outcome, detail = "killed", why
         else:
             more["mill_rc"] = proc.returncode
-            outcome, detail = result_of(command, proc.returncode, ref, tick_dir, env)
+            outcome, detail = result_of(command, proc.returncode, ref, env)
     except (Stop, Signalled, OSError) as e:
         detail = str(e)
     finally:
         try:
             left = family.stop() if family else []
         finally:
-            shutil.rmtree(tick_dir, ignore_errors=True)
             if left:
                 more["left_running"] = left
                 print(f"mill-tick: can't say that processes {left} stopped", file=sys.stderr)
@@ -621,13 +628,11 @@ def work(pick, run_dir, journal):
 # --- the tick -------------------------------------------------------------------------------------
 
 
-def take_lock(run_dir):
+def take_lock(log_dir):
     """The lock, or None when another tick holds it. Nothing a tick starts inherits it, so holding it
-    means no other tick is alive, and a token directory still here was left by one killed outright.
-    mill may have outlived that tick, and it loses the token here."""
-    private_dir(run_dir)
+    means no other tick is alive."""
     try:
-        lock = open(run_dir / "lock", "w")
+        lock = open(log_dir / "lock", "w", opener=regular_file)
     except OSError as e:
         raise Stop(f"could not open the lock: {e}") from None
     try:
@@ -635,16 +640,12 @@ def take_lock(run_dir):
     except OSError:
         lock.close()
         return None
-    for old in run_dir.glob("tick-*"):
-        shutil.rmtree(old, ignore_errors=True)
-        if old.exists():
-            raise Stop(f"could not remove {old}, where a killed tick may have left a token")
     return lock
 
 
 def decide(args, journal, record):
     """The node to take, or None. `record` becomes the tick's log line."""
-    transcripts = os.environ.get("ALMANAC_BUDGET_TRANSCRIPTS") or str(Path.home() / ".claude/projects")
+    transcripts = os.environ.get("ALMANAC_BUDGET_TRANSCRIPTS") or str(ACCOUNT_HOME / ".claude/projects")
     budget = record["budget"] = check_budget(args.now, transcripts)
     print(f"budget: {budget['decision']}: {budget['reason']}")
     if budget["decision"] != "run":
@@ -655,7 +656,7 @@ def decide(args, journal, record):
     tiers, bad_runs = load_tiers(), journal.bad_runs()
     projects = {p.get("slug"): str(p.get("vcs_url")) for p in skift_list("projects", "project", "list")}
     nodes = skift_list("nodes", "node", "list", "-l", "almanac", "--view", "summary")
-    verdicts = judge(nodes, tiers, projects, bad_runs)
+    verdicts = judge(nodes, tiers, projects, bad_runs, args.repo and f"{OWNER}/{args.repo}")
     for v in verdicts:
         if v["ok"] and (claimed := busy(v["repo"], projects)):
             v.update(ok=False, reason=f"a worker has {', '.join(claimed)}, in the same repository")
@@ -675,14 +676,15 @@ def decide(args, journal, record):
 
 
 def tick(args):
-    log_dir = Path(os.environ.get("ALMANAC_MILL_LOG_DIR") or Path.home() / ".local/state/brined-almanac/mill")
+    log_dir = Path(os.environ.get("ALMANAC_MILL_LOG_DIR") or ACCOUNT_HOME / ".local/state/brined-almanac/mill")
     private_dir(log_dir)
     journal = Journal(log_dir, "run" if args.run else "dry-run")
-    print(f"mill-tick: {journal.mode}" + ("" if args.run else " (nothing minted or started; pass --run to act)"))
-    record, lock, pick = {"decision": "error", "reason": "unexpected error"}, None, None
+    print(f"mill-tick: {journal.mode}" + ("" if args.run else " (nothing started; pass --run to act)"))
+    record, lock, pick, address = {"decision": "error", "reason": "unexpected error"}, None, None, None
     try:
+        address = reach_skift()
         if args.run:
-            lock = take_lock(log_dir / "run")
+            lock = take_lock(log_dir)
         if args.run and not lock:
             record.update(decision="locked", reason="another tick holds the lock")
             print(f"{record['reason']}; nothing done")
@@ -696,20 +698,27 @@ def tick(args):
     if not pick:
         return 0
     if args.run:
-        return work(pick, log_dir / "run", journal)
+        return work(pick, address, journal)
     if problem := workflow_problem():
         print(f"a run would stop here: {problem}")
-    print(f"would mint a token for {pick['repo'].split('/')[1]} and run: {' '.join(mill_command(pick))}")
+    print(f"would run: {' '.join(mill_command(pick, address))}")
     return 0
 
 
 def main():
     p = argparse.ArgumentParser(description="One tick of mill on the security-alerts backlog.")
-    p.add_argument("--run", action="store_true", help="mint a token and hand the node to mill (default: dry run)")
+    p.add_argument("--run", action="store_true", help="hand the node to mill, with the token root delivered "
+                   "in $CREDENTIALS_DIRECTORY (default: dry run)")
+    p.add_argument("--repo", help=f"the one repository to take a node from, without its owner ({OWNER}); "
+                   "required with --run, as the token reaches that one only")
     p.add_argument("--now", help="ISO 8601 time for the budget rule (dry run only)")
     args = p.parse_args()
     if args.run and args.now is not None:
         p.error("--now is for dry runs: with --run it would answer the budget rule for another time")
+    if args.run and args.repo is None:
+        p.error("--run needs --repo, the one repository the token reaches")
+    if args.repo is not None and not PROJECT.fullmatch(args.repo):
+        p.error("--repo takes a repository name without its owner, like sb")
     sys.stdout.reconfigure(line_buffering=True)  # so these lines and mill's stay in order
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda n, _f: caught.append(n))
