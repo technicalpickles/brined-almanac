@@ -1,5 +1,7 @@
 # Porting plan: Rust to Go
 
+**Paused 2026-12-16.** [ADR 0001](adrs/0001-port-to-go-alongside-rust.md) says why, and when it resumes.
+
 The port follows Rust `main` and nothing else. Behaviour that is not on `main` yet, such as the tracker `Resolve` effect ([steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33), merged upstream) as brined's PR [#38](https://github.com/technicalpickles/brined-almanac/pull/38) uses it, comes over only after it lands in Rust.
 
 The order below comes from `use crate::` edges in `src/`, leaves first. Each step ends in a check against the Rust: the same table cases as the Rust test file, run on the Go side, with the Rust test run beside it. Status lives in the table, not in prose.

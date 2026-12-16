@@ -1,5 +1,7 @@
 # Go port, showing parity: plan
 
+**Paused 2026-12-16.** [ADR 0001](adrs/0001-port-to-go-alongside-rust.md) says why, and when it resumes.
+
 Goal: be able to say "the Go port does what Rust does" with evidence, or know exactly where it does not. Rust `main` is the spec and stays in service ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md)). Nothing here is a cutover.
 
 Start point: `go-port` at `c85ba45`, where `compare` showed 18 of 22 cases disagreeing (14 on the workflow name alone, 4 parse gaps) and compared no bodies.
