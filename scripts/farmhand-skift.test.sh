@@ -5,8 +5,8 @@ set -euo pipefail
 # op, git and mise. The default source is scripts/farmhand-run.test.sh's job. The fake keeps its
 # nodes in skift.json and answers the way skift 0.5.3 did on 2026-12-15: a claim takes only
 # filters and answers {} when nothing matches, a dead lease is failed_precondition, a repeated
-# request id writes nothing new, a comment has no time of its own, and a commented node is ready
-# again as soon as its lease is released.
+# request id writes nothing new, a comment has no time of its own, a commented node is ready again as
+# soon as its lease is released, and a released lease shows nowhere on the node.
 #
 # Each case gets a fresh directory, $C, so nothing is cleared between cases.
 
@@ -117,19 +117,14 @@ elif cmd == "claim":
         open(f"{case}/claim-landed", "w").close()
         time.sleep(5)
     print(json.dumps({"node": view(n), "lease": {"id": n["lease"]}, "comments": {}}))
-elif cmd == "heartbeat":
-    if blip("heartbeat-blips"):
+elif cmd == "comment":
+    if blip("comment-blips"):
         die("unavailable", "connection refused")
+    body = sys.stdin.read() if argv[2] == "-" else argv[2]
     if on("lease-dies"):
         for n in nodes:
             n.pop("lease", None)
         save()
-    lease_of(argv[1])
-    print("{}")
-elif cmd == "comment":
-    if blip("comment-blips"):
-        die("unavailable", "connection refused")
-    body = sys.stdin.read()
     n = lease_of(flag("--lease"))
     if n["reference"] != argv[1]:
         die("failed_precondition", "lease is not the node's current lease")
@@ -137,7 +132,7 @@ elif cmd == "comment":
         state["requests"].append(flag("--request-id"))
         n["comments"].append({"id": "c", "body": body})
     save()
-    print("{}")
+    print(json.dumps({"event_count": 1, "request_id": flag("--request-id")}))
 elif cmd == "release":
     if on("release-fails"):
         die("unavailable", "connection refused")
@@ -145,7 +140,7 @@ elif cmd == "release":
     del n["lease"]
     state["released"].append(flag("--reason"))
     save()
-    print("{}")
+    print(json.dumps({"lease": {"id": argv[1], "release_reason": flag("--reason")}}))
 else:
     die("invalid_argument", f"the fake has no {cmd}")
 STUB
@@ -172,7 +167,6 @@ if [ -n "$dir" ]; then
   esac
 fi
 case $mode in
-  slow) sleep 2 ;;
   hang | stubborn)
     trap 'echo stopped >"$FAKE_CASE/claude-stopped"; exit 143' TERM
     [ "$mode" = hang ] || trap '' TERM
@@ -184,6 +178,7 @@ esac
 echo '{"type":"system","subtype":"init","model":"stub"}'
 is_error=false
 [ "$mode" != error ] || is_error=true
+[[ $mode != error-on-1 || $2 != *'brineworks#1 '* ]] || is_error=true
 printf '{"type":"result","subtype":"success","is_error":%s,"num_turns":1,"total_cost_usd":0,"usage":{},"permission_denials":[],"result":"done"}\n' "$is_error"
 STUB
 
@@ -253,7 +248,7 @@ fresh() {
   jq -n --arg d "$repo" '{projects: {($d): {hasTrustDialogAccepted: true}}}' >"$C/home/.claude.json"
   export FAKE_CASE="$C" HOME="$C/home" SKIFT_BIN="$TMP/skift" ALMANAC_RUNNER_ENV="$C/env"
   export ALMANAC_WORK_LOG_DIR="$C/log" ALMANAC_BUDGET_TRANSCRIPTS="$C/transcripts" FARMHAND_SOURCE=skift
-  unset FARMHAND_HEARTBEAT_SECS FARMHAND_LEASE_SECS FARMHAND_SKIFT_TIMEOUT_SECS
+  unset FARMHAND_SKIFT_TIMEOUT_SECS
 }
 run_wrapper() {
   rc=0
@@ -265,6 +260,8 @@ marker() { if [ -e "$C/log/.last-ok-brineworks" ]; then echo marker; else echo n
 released() { jq -r '.released | join(",")' "$C/skift.json"; }
 leases() { jq '[.nodes[] | select(.lease)] | length' "$C/skift.json"; }
 comments() { jq --arg r "brineworks#$1" '[.nodes[] | select(.reference == $r) | .comments[]] | length' "$C/skift.json"; }
+# crashes <number>: the crash comments on a node.
+crashes() { jq --arg r "brineworks#$1" '[.nodes[] | select(.reference == $r) | .comments[] | select(.body | startswith("# almanac-crash\n"))] | length' "$C/skift.json"; }
 # start_wrapper <args>...: in the background, in a process group of its own, as systemd and a terminal
 # run it. A background job ignores INT from the start unless job control is on.
 start_wrapper() {
@@ -301,7 +298,7 @@ run_wrapper --when-idle brineworks
 check "works-a-node" "0 marker 1 gate 0 0" "$rc $(marker) $(comments 1) $(released) $(leases) $(called 'gh issue')"
 check "only-claim-comment-release" "claim,comment,release" \
   "$(grep '^skift' "$C/calls" | awk '$2 != "node" {print $2}' | paste -sd, -)"
-check "claim-names-the-node-by-key" "1" "$(called 'skift claim -p brineworks -l almanac -l almanac-key:k1 ')"
+check "claim-names-the-node-by-key" "1" "$(called 'skift claim -p brineworks -l almanac -l almanac-key:k1 --ttl 1h ')"
 check "prompt-names-the-node" "1" "$(called 'claude -p /farmhand brineworks#1 .*\.claude/skills/farmhand/skift-node\.md')"
 check "run-sees-the-node" "brineworks#1 service: gog" "$(jq -r '"\(.node.reference) \(.node.body | split("\n")[0])"' "$C/node-seen.json" 2>/dev/null || true)"
 check "run-never-sees-the-lease" "0 0" "$(grep -c LEASE "$C/claude-env" || true) $(grep '^claude -p' "$C/calls" | grep -c LEASE || true)"
@@ -438,7 +435,7 @@ STUB
 chmod +x "$C/skift-odd-after-claim"
 export SKIFT_BIN="$C/skift-odd-after-claim"
 run_wrapper --when-idle brineworks
-check "odd-node-after-the-claim" "1 none 0 crash 0" "$rc $(marker) $(called 'claude -p') $(released) $(leases)"
+check "odd-node-after-the-claim" "1 none 0 crash 0 0" "$rc $(marker) $(called 'claude -p') $(released) $(leases) $(comments 1)"
 
 for answer in null '{"code":"internal","message":"boom"}' '{"lease":{}}' ''; do
   fresh "$(node 1)"
@@ -447,12 +444,12 @@ for answer in null '{"code":"internal","message":"boom"}' '{"lease":{}}' ''; do
   check "odd-claim [$answer]" "1 none 0 1" "$rc $(marker) $(called 'claude -p') $(said 'did not answer the claim of brineworks#1 with a lease')"
 done
 
-# Every way out lets go of the node.
+# Every way out lets go of the node, and a run that ended without a result leaves a crash comment.
 for mode in error no-comment image no-block; do
   fresh "$(node 1)"
   echo "$mode" >"$C/claude-mode"
   run_wrapper --when-idle brineworks
-  check "lets-go [$mode]" "1 none 0 crash 0" "$rc $(marker) $(comments 1) $(released) $(leases)"
+  check "lets-go [$mode]" "1 none 1 1 crash 0" "$rc $(marker) $(comments 1) $(crashes 1) $(released) $(leases)"
 done
 check "refused-comment-is-kept" "1" "$({ find "$repo/.scratch" -name comment.md 2>/dev/null || true; } | wc -l | tr -d ' ')"
 
@@ -463,9 +460,25 @@ for sig in TERM INT HUP; do
   wait_for claude-started
   kill "-$sig" "$pid" 2>/dev/null || true
   reap_wrapper
-  check "lets-go-on-$sig" "yes none 0 crash 0 stopped" \
-    "$([ "$rc" -gt 128 ] && echo yes || echo "$rc") $(marker) $(comments 1) $(released) $(leases) $(claude_state)"
+  check "lets-go-on-$sig" "yes none 1 1 crash 0 stopped" \
+    "$([ "$rc" -gt 128 ] && echo yes || echo "$rc") $(marker) $(comments 1) $(crashes 1) $(released) $(leases) $(claude_state)"
 done
+
+# A report that crashes every run is worked once, and the rest of the queue still gets its turn.
+# Resolving the crash comment is how it gets another try.
+fresh "$(node 1)" "$(node 2)"
+echo error-on-1 >"$C/claude-mode"
+run_wrapper --when-idle brineworks
+check "crash-fails-its-tick" "1 none crash 1 0" "$rc $(marker) $(released) $(crashes 1) $(comments 2)"
+run_wrapper --when-idle brineworks
+check "crashed-node-is-passed-over" "0 marker crash,gate 1 1 0" "$rc $(marker) $(released) $(comments 1) $(comments 2) $(crashes 2)"
+run_wrapper --when-idle brineworks
+check "crashed-node-starts-no-session" "0 2 1" "$rc $(called 'claude -p') $(said 'skip: no unworked almanac nodes in brineworks')"
+check "crashed-node-is-awaiting" "1 2" "$(jq -r '[.reports[].number] | join(" ")' "$C/log/.awaiting-brineworks")"
+jq '.nodes[0].comments[0].resolved_at = "2026-12-06T00:00:00Z"' "$C/skift.json" >"$C/resolved" && mv "$C/resolved" "$C/skift.json"
+echo ok >"$C/claude-mode"
+run_wrapper --when-idle brineworks
+check "resolved-crash-is-tried-again" "0 crash,gate,gate 2 1" "$rc $(released) $(comments 1) $(crashes 1)"
 
 # A signal can land after the server took the claim and before the wrapper read the answer. systemd
 # signals the whole unit, so the skift call dies with it, and the lease id has to be asked for again.
@@ -522,78 +535,22 @@ export FARMHAND_SKIFT_TIMEOUT_SECS=2
 run_wrapper --when-idle brineworks
 check "release-hangs" "0 marker 1 3 1" "$rc $(marker) $(comments 1) $(called 'skift release') $(said 'could not release brineworks#1')"
 
-# The lease.
+# Nothing renews the lease. If it runs out under a run anyway, skift refuses the result, and the file
+# is kept.
 fresh "$(node 1)"
-echo slow >"$C/claude-mode"
-export FARMHAND_HEARTBEAT_SECS=0.3
-run_wrapper brineworks
-check "renews-while-it-runs" "0 gate yes" "$rc $(released) $([ "$(called 'skift heartbeat LEASE-brineworks#1')" -ge 3 ] && echo yes || echo no)"
-
-fresh "$(node 1)"
-echo slow >"$C/claude-mode"
-echo 2 >"$C/heartbeat-blips"
-export FARMHAND_HEARTBEAT_SECS=0.3
-run_wrapper brineworks
-check "rides-out-a-blip" "0 gate 1" "$rc $(released) $(comments 1)"
-
-fresh "$(node 1)"
-echo hang >"$C/claude-mode"
 touch "$C/lease-dies"
-export FARMHAND_HEARTBEAT_SECS=0.3
 run_wrapper --when-idle brineworks
-check "stops-when-the-lease-is-gone" "1 none 0 stopped 0 1" \
-  "$rc $(marker) $(comments 1) $(claude_state) $(called 'skift release') $(said 'lost the lease on brineworks#1')"
+check "outlives-its-lease" "1 none 0 0 1 1" \
+  "$rc $(marker) $(comments 1) $(leases) $(said 'could not comment on brineworks#1; the comment is in') $(find "$repo/.scratch" -name comment.md | wc -l | tr -d ' ')"
 
-# No contact for as long as the lease lasts means it has run out, whether skift refuses the renewal
-# or never answers it. `up` is how long the wrapper took: the session itself would last 30 seconds.
-for how in refused unanswered; do
+# An answer that isn't a write is not one, even with a clean exit.
+for answer in '{"code":"internal","message":"boom"}' null '{}' ''; do
   fresh "$(node 1)"
-  echo hang >"$C/claude-mode"
-  if [ "$how" = refused ]; then echo 1000 >"$C/heartbeat-blips"; else touch "$C/hang-heartbeat"; fi
-  export FARMHAND_HEARTBEAT_SECS=1 FARMHAND_LEASE_SECS=5 FARMHAND_SKIFT_TIMEOUT_SECS=2
-  up=$SECONDS
+  printf '%s' "$answer" >"$C/answer-comment"
   run_wrapper --when-idle brineworks
-  up=$((SECONDS - up))
-  check "gives-up-when-the-lease-has-run-out [$how]" "1 none 0 stopped 0 1 in-time" \
-    "$rc $(marker) $(comments 1) $(claude_state) $(called 'skift release') $(said 'lost the lease on brineworks#1') $( ((up < 15)) && echo in-time || echo "$up")"
+  check "odd-comment-answer [$answer]" "1 none crash 0 0 1" \
+    "$rc $(marker) $(released) $(leases) $(said ': commented on') $(said 'could not note the crash on brineworks#1')"
 done
-
-# A full disk: nothing in the log directory can be written once the run has started, and neither can
-# the wrapper's own output. The run still has to stop.
-fresh "$(node 1)"
-echo hang >"$C/claude-mode"
-echo 2 >"$C/heartbeat-blips"
-export FARMHAND_HEARTBEAT_SECS=0.5
-mkfifo "$C/pipe"
-cat "$C/pipe" >/dev/null &
-reader=$!
-# With PIPE ignored, writing to a pipe nobody reads fails as a write to a full disk does.
-(trap '' PIPE && exec "$repo/scripts/farmhand-run" --when-idle brineworks >"$C/pipe" 2>&1) &
-pid=$!
-wait_for claude-started
-kill "$reader"
-wait "$reader" 2>/dev/null || true
-chmod a-w "$C/log"
-touch "$C/lease-dies"
-rc=0
-wait "$pid" || rc=$?
-chmod u+w "$C/log"
-out=""
-check "stops-when-nothing-can-be-written" "yes none 0 stopped" \
-  "$([ "$rc" -ne 0 ] && echo yes || echo 0) $(marker) $(comments 1) $(claude_state)"
-
-# After a kill -9 nobody is left to let go, so the renewals have to end for the lease to run out.
-fresh "$(node 1)"
-echo hang >"$C/claude-mode"
-export FARMHAND_HEARTBEAT_SECS=0.5
-start_wrapper brineworks
-wait_for claude-started
-kill -KILL "$pid"
-reap_wrapper 2>/dev/null
-sleep 2
-beats=$(called 'skift heartbeat')
-sleep 2
-check "renewals-end-with-the-wrapper" "137 0 stopped" "$rc $(($(called 'skift heartbeat') - beats)) $(claude_state)"
 
 fresh "$(node 1)"
 echo 2 >"$C/comment-blips"

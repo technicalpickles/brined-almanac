@@ -269,12 +269,21 @@ Remove `FARMHAND_SOURCE` from the env file. The next tick reads GitHub. Reports 
 | `could not list almanac nodes` | skift is down, or the VM isn't bound to a principal. The line above it has skift's own error | In the VM as `runner`, from `~`: `mise exec -- skift doctor --address <the SKIFT_ADDRESS in the env file>` |
 | `skift ... did not answer in 60s` | skift took the call and sent nothing back | Look at the service on the skift host. The next tick tries again |
 | `did not answer ... with ...` | skift, or something in front of it, sent an answer farmhand can't read. The line quotes the start of it | Run the same read by hand. If skift changed its answer, `scripts/farmhand-skift.sh` has to follow |
-| `could not tell whether ... was claimed` | The claim and the question after it both got no answer | Nothing. If there is a lease, it runs out within 15 minutes |
+| `could not tell whether ... was claimed` | The claim and the question after it both got no answer | Nothing. If there is a lease, it runs out within an hour |
 | `mise has no skift` | `runner/mise.toml` doesn't pin it | Part 1, step 5 |
-| `lost the lease` | Renewals failed for 15 minutes, or someone released it. The run was stopped and nothing was posted. The line above it has the last error | Nothing, unless it repeats |
+| `could not comment on` | skift refused the result or didn't answer, three times. `lease is not live` above it means the run outlived its one-hour lease, or someone released it | Read the file the line names. If `could not note the crash` follows, the next tick takes the node again |
 | `passing over brineworks#N: another ready node shares its almanac-key`, and the tick fails with `nothing left to claim` once only such nodes are left | A claim names a node by that label, so it can't choose between two ready nodes that share one. The rest of the queue is still worked | Find the pair and retire one (below) |
-| `the run wrote no ...comment.md`, or `refused ...` | The run ended without a comment that passes the checks. The node went back and the next tick takes it again | Read the file in `~/brined-almanac/.scratch/` |
+| `the run wrote no ...comment.md`, or `refused ...` | The run ended without a comment that passes the checks. The node has a crash comment and later ticks pass over it | Read the file in `~/brined-almanac/.scratch/`, then give the node another try (below) |
 | `skip: another worker holds` | Another `almanac` node in that project is claimed | Nothing, or release that claim (below) |
+
+A run that crashed leaves a comment that starts with `# almanac-crash` on its node, and farmhand passes over the node until that comment is resolved. Fix the cause first. A cause that isn't the report's, such as a lapsed Claude token or a stopped VM, marks one node each tick. This gives every crashed node in a project another try. With none it answers `a patch needs at least one operation`.
+
+```bash
+skift node list -p brineworks -l almanac --status open --page-size 1000 | jq -r '.nodes[]?.reference' \
+  | while read -r ref; do skift node show "$ref" </dev/null; done \
+  | jq -s '{ops: [.[].comments[]? | select(.resolved_at == null and (.body | startswith("# almanac-crash"))) | {resolve_comment: {comment_id: .id}}]}' \
+  | skift patch apply - -p brineworks
+```
 
 To find nodes that share an `almanac-key`, and retire the spare one, `brineworks#M`. Clear its labels first: dropping a node that still has the `almanac` label mutes its Bugsink issue.
 

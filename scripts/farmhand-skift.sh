@@ -1,22 +1,22 @@
 # shellcheck shell=bash
 # The skift half of scripts/farmhand-run, sourced only when FARMHAND_SOURCE=skift and the target is
-# a repository. It takes one node under a lease, keeps the lease while the run works, posts what the
-# run wrote, and lets the node go. The run itself never calls skift: it reads node.json and writes
-# comment.md in the case directory, and everything that reaches the graph goes through here.
+# a repository. It takes one node under a lease, posts what the run wrote, and lets the node go. The
+# run itself never calls skift: it reads node.json and writes comment.md in the case directory, and
+# everything that reaches the graph goes through here.
 #
-# The only writes are claim, heartbeat, comment and release. Completing or dropping a node resolves
-# or mutes a Bugsink issue, so that stays Josh's.
+# The only writes are claim, comment and release. Completing or dropping a node resolves or mutes a
+# Bugsink issue, so that stays Josh's.
 #
 # Uses say, fail, skip, write_awaiting, repo_root, runner, log and reports from farmhand-run.
 # shellcheck disable=SC2154
 
-# Lost contact longer than this means somebody else may hold the node. The server's ceiling is 1h.
-skift_ttl_secs=${FARMHAND_LEASE_SECS:-900}
-skift_beat_secs=${FARMHAND_HEARTBEAT_SECS:-300}
+# The longest lease the server gives. It is never renewed: the systemd unit stops a run at 55 minutes,
+# and a run that outlives it some other way has its comment refused.
+skift_ttl=1h
 # The client waits forever on a server that takes the call and never answers.
 skift_call_secs=${FARMHAND_SKIFT_TIMEOUT_SECS:-60}
 skift_ref="" skift_dir="" skift_key="" skift_lease="" skift_claiming=0 skift_holder="" skift_dry_run=0
-skift_shared="[]" skift_run_pid="" skift_beat_pid="" skift_renewed_at=0 skift_lost=0
+skift_shared="[]" skift_run_pid="" skift_ran=0
 # What the lease is released with. Every way out that isn't a posted result is a crash.
 skift_reason=crash skift_detail="the run did not finish"
 
@@ -25,7 +25,8 @@ skift_reason=crash skift_detail="the run did not finish"
 # taskwarrior import put it on plain follow-up tasks. Almanac gives each node it files its own
 # almanac-key:<hash> label.
 # report: a node in the shape of a GitHub report, so write_awaiting reads both. Its comments start at
-# the first unresolved almanac-case block: that is a farmhand result, and no block means unworked.
+# the first unresolved almanac-case block (a farmhand result) or almanac-crash line (skift_note_crash),
+# and neither means unworked.
 # skift gives a comment no time of its own, so each carries the node's latest.
 # shellcheck disable=SC2016 # jq's variables, not the shell's.
 skift_jq='
@@ -37,7 +38,7 @@ skift_jq='
   def report:
     ((.comments_hint.latest_at // .node.created_at) | sub("\\.[0-9]+Z$"; "Z")) as $at
     | [.comments[]? | select(.resolved_at == null)] as $c
-    | ($c | map(.body | test("(?m)^#[ \\t]*almanac-case")) | index(true)) as $first
+    | ($c | map(.body | test("(?m)^#[ \\t]*almanac-(case|crash)")) | index(true)) as $first
     | {number: (.node.number | tonumber), url: .node.reference,
        key: first(.node.labels[] | select(startswith("almanac-key:"))),
        comments: (if $first == null then [] else $c[$first:] | map({createdAt: $at, body}) end)};
@@ -63,11 +64,15 @@ skift_show() {
 }
 
 # skift_retry <args>...: three tries, for a write that names its request id, so a lost answer can't
-# write twice. Standard input is the file in $skift_stdin.
+# write twice. Standard input is the file in $skift_stdin. comment answers with its request id and
+# release with the lease. Anything else is not a write, whatever the exit code.
 skift_retry() {
-  local try
+  local try answer
   for try in 1 2 3; do
-    skift_cli "$@" <"${skift_stdin:-/dev/null}" >/dev/null && return 0
+    if answer=$(skift_cli "$@" <"${skift_stdin:-/dev/null}"); then
+      jq -e '.request_id // .lease.id' <<<"$answer" >/dev/null 2>&1 && return 0
+      say "skift did not answer $1 with a write: ${answer:0:200}" >&2
+    fi
     [[ $try == 3 ]] || sleep "${FARMHAND_SKIFT_RETRY_SECS:-5}"
   done
   return 1
@@ -115,7 +120,7 @@ skift_list_reports() {
 # node has (skift_take passes over the ones that share it). The request id is fixed for the tick, so
 # asking again returns the same lease.
 skift_claim() {
-  skift_cli claim -p "${skift_ref%%#*}" -l almanac -l "$skift_key" --ttl "${skift_ttl_secs}s" \
+  skift_cli claim -p "${skift_ref%%#*}" -l almanac -l "$skift_key" --ttl "$skift_ttl" \
     --harness farmhand --session-ref "${log##*/}" --request-id "farmhand-claim-${log##*/}-$$"
 }
 
@@ -140,7 +145,6 @@ skift_take() {
   trap 'exit 143' TERM
   if ! ((skift_dry_run)); then
     skift_claiming=1
-    skift_renewed_at=$SECONDS
     claimed=$(skift_claim) || fail "could not claim $skift_ref"
     # {} is how skift says nothing matched.
     skift_lease=$(jq -er 'if . == {} then "" else .lease.id | strings end' <<<"$claimed" 2>/dev/null) \
@@ -175,62 +179,14 @@ skift_prompt() {
     "$skift_ref${*:+ $*}" "$log" "$skift_dir" "$skift_dir"
 }
 
-# skift_run <command>...: the run, with the lease renewed beside it. It runs in the background so a
-# signal is handled at once and not when the run ends.
+# skift_run <command>...: the run, in the background so a signal is handled at once and not when the
+# run ends.
 skift_run() {
-  # How skift_keep_lease says the lease is gone. A file would not do: the disk can be full.
-  trap 'skift_lost=1' USR1
+  skift_ran=1
   "$@" >"$log.jsonl" 2>"$log.err" &
   skift_run_pid=$!
-  if [[ -n $skift_lease ]]; then
-    skift_keep_lease &
-    skift_beat_pid=$!
-  fi
-  while kill -0 "$skift_run_pid" 2>/dev/null; do wait "$skift_run_pid" || true; done
+  wait "$skift_run_pid" || true
   skift_run_pid=""
-  skift_stop_beat
-  if ((skift_lost)); then
-    skift_lease=""
-    fail "lost the lease on $skift_ref, so the run was stopped and nothing was posted"
-  fi
-}
-
-# Renews until the lease is gone or has had no answer for as long as it lasts, and then stops the
-# run. The last try is timed to end before the lease does. Ends with the wrapper, so that after a
-# kill -9 the lease runs out.
-skift_keep_lease() {
-  # A line that can't be written, on a full disk say, must not end this.
-  set +e
-  local err="" nap="" left secs at
-  trap '[[ -z $nap ]] || kill "$nap" 2>/dev/null; exit 0' TERM
-  while :; do
-    left=$((skift_renewed_at + skift_ttl_secs - SECONDS))
-    secs=$((left > skift_call_secs ? left - skift_call_secs : left))
-    ((${skift_beat_secs%.*} >= secs)) || secs=$skift_beat_secs
-    # With no time left this sleeps for nothing, and the check below ends it.
-    sleep "$secs" >/dev/null 2>&1 &
-    nap=$!
-    wait "$nap"
-    kill -0 "$$" 2>/dev/null || break
-    at=$SECONDS
-    left=$((skift_renewed_at + skift_ttl_secs - at))
-    ((left > 0)) || break
-    if err=$(skift_call_secs=$((left < skift_call_secs ? left : skift_call_secs)) \
-      skift_cli heartbeat "$skift_lease" --ttl "${skift_ttl_secs}s" 2>&1 >/dev/null); then
-      skift_renewed_at=$at
-    else
-      say "could not renew the lease on $skift_ref: $err" >&2
-      [[ $err != *failed_precondition* ]] || break
-    fi
-  done
-  kill -USR1 "$$" 2>/dev/null
-  skift_stop_run "$skift_run_pid"
-}
-
-# Not waited for: a heartbeat that gets no answer would hold up the release for a minute.
-skift_stop_beat() {
-  [[ -z $skift_beat_pid ]] || kill "$skift_beat_pid" 2>/dev/null || true
-  skift_beat_pid=""
 }
 
 # Ten seconds to stop on its own.
@@ -261,6 +217,16 @@ skift_post_result() {
   skift_reason=gate skift_detail="result in the latest comment; waiting on a decision"
 }
 
+# A released node is ready again and skift shows nothing of the lease it had, so the crash goes on the
+# node as a comment. It counts as worked until somebody resolves it, as a result does.
+skift_note_crash() {
+  skift_retry comment "$skift_ref" "# almanac-crash
+
+farmhand's run ended without a result: $skift_detail (log ${log##*/}). farmhand passes over this node until this comment is resolved." \
+    --lease "$skift_lease" --request-id "farmhand-crash-$skift_lease" \
+    || say "could not note the crash on $skift_ref, so the next tick may take it again" >&2
+}
+
 # The EXIT trap: every way out of the wrapper stops the run and lets the node go. An exit from inside
 # the claim may have left a lease nobody read, so the claim is asked again for its id: skift answers
 # a request id it has seen with the same lease. A kill -9 can't be caught, and the lease then runs
@@ -269,16 +235,16 @@ skift_let_go() {
   local rc=$?
   trap - EXIT
   trap '' HUP INT TERM
-  skift_stop_beat
   [[ -z $skift_run_pid ]] || skift_stop_run "$skift_run_pid"
   if ((skift_claiming)) && [[ -z $skift_lease ]]; then
     skift_lease=$(skift_claim | jq -r '.lease.id // empty') \
-      || say "could not tell whether $skift_ref was claimed; if it was, its lease runs out within $((skift_ttl_secs / 60)) minutes" >&2
+      || say "could not tell whether $skift_ref was claimed; if it was, its lease runs out within $skift_ttl" >&2
   fi
   if [[ -n $skift_lease ]]; then
+    if ((skift_ran)) && [[ $skift_reason == crash ]]; then skift_note_crash; fi
     skift_retry release "$skift_lease" --reason "$skift_reason" --detail "$skift_detail (log ${log##*/})" \
       --request-id "farmhand-release-$skift_lease" \
-      || say "could not release $skift_ref; its lease runs out within $((skift_ttl_secs / 60)) minutes" >&2
+      || say "could not release $skift_ref; its lease runs out within $skift_ttl" >&2
   fi
   exit "$rc"
 }
