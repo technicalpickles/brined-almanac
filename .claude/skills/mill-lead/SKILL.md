@@ -46,6 +46,8 @@ gh pr list -R <owner>/<repo> --state all --limit 100 --json number,title,state,c
 | Closed, not merged | Ask Josh whether he rejected it. |
 | None | Call `explain`, then `inspect` and `logs` for the step it names. Report the cause, not the status. |
 
+**A provider outage looks like a long step.** When the model provider refuses a step (529, 500, a usage cap), the run stays `running` while mill retries. mill parks it after 30 minutes of refusals, or waits longer if the provider named a reset time. While it retries, leave the run alone, tell Josh it's waiting on the provider, and don't file or label new work for mill until a step gets through. That needs no `skift hold`.
+
 ## Gates
 
 `explain` names the gate. Read the gate's own text first, because it says what completing it does. Answer with `skift complete <gate> --result "<what was decided and why>"`, and only when the ids match Josh's skift.
@@ -60,6 +62,8 @@ gh pr list -R <owner>/<repo> --state all --limit 100 --json number,title,state,c
 | A merge conflict | Josh | Recommend a fix. Pushing to the branch leaves the VM's checkout behind, and nobody has tried repairing one here. |
 | Anything else | Josh | |
 
+**After a gate that resumes a run is answered,** the run continues at the step it stopped on, with that step's attempts reset. Finished steps, commits and the branch are kept. So attempt 1 after an answer isn't lost work, and a review that still finds problems can send it back to `implement` for another round.
+
 **These always go to Josh:** deploys, credentials, publishing, and merging.
 
 **Only when he says so:** `cancel`, `rerun`, `drain` and `workspace_clean`, which this server allows because it runs as mill's own user, and `mill restart`.
@@ -72,7 +76,13 @@ Check usage before you file ready work and when a run ends. At 60% of the 5-hour
 
 ## When mill itself broke
 
-If the cause is a tool and not the work, file a bug in the project that owns the tool: what happened with UTC times and run ids, why, and how to tell it's fixed. If a node for it exists, comment there. A GitHub issue in a public repository needs Josh to read a draft first.
+If the cause is a tool and not the work, file a bug in the project that owns the tool. If a node for it exists, comment there with the new occurrence instead. A GitHub issue in a public repository needs Josh to read a draft first. The body has:
+
+- **What happened:** UTC times, the run and step run ids, the log lines copied exactly, and what else was running.
+- **Why:** `file:line` in the version `doctor` prints. If you only have a guess, say so.
+- **Done when:** what must be true, and one case that fails today.
+
+Leave out hostnames, addresses and secrets. Use `p0` if it can damage `main`, `p1` if it loses a run or spreads to others, and `p2` for the rest.
 
 ## Report
 
