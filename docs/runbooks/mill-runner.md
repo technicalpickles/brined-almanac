@@ -219,7 +219,7 @@ Then start a new session in this checkout and ask it what mill is doing.
 
 - **Name the server after its VM.** Then every tool call shows which mill it goes to, like `mcp__mill-runner__status`. For the sandbox, add another server named `mill-trial`.
 - **Don't install mill's plugin.** Its own server runs `mill` from the Mac's `PATH`. There is none, so that server fails in every session. Another server doesn't replace it, because the plugin's has its own name. The link gives a session the plugin's `mill` skill without it, and a `git pull` in the mill checkout updates it.
-- **The server stays on this checkout.** `--scope local` keeps it out of sessions in other repositories.
+- **The sandbox is set up everywhere on the home Mac.** dotfiles' `claudeconfig.sh` registers `mill-trial` for every session on the home role and links the `mill`, `mill-lead` and `almanac-lead` skills, so skip the two commands above for it. `mill-runner` is set up by hand, and `--scope local` keeps it out of sessions in other repositories.
 - **It can change runs.** mill goes by the user, and the wrapper runs as `mill`, so the session can also cancel and rerun runs, drain the worker and clean workspaces. The skill says to ask first. Nothing enforces that beyond the session's permission prompts.
 - **Its answers come from a VM where a tricked model runs as the same user.** The skill has the session check GitHub and skift before it acts on one.
 
