@@ -1,6 +1,6 @@
-# brined-almanac
+# brinestead
 
-Almanac workflows, built on [steading-ai/almanac](https://github.com/steading-ai/almanac), that watch my services and keep them maintained. They're written in Rust.
+My software factory ([docs/vision.md](docs/vision.md)). The part running today is `brined-almanac`, a set of almanac workflows built on [steading-ai/almanac](https://github.com/steading-ai/almanac), that watch my services and keep them maintained. They're written in Rust.
 
 ## What never goes in this repo
 

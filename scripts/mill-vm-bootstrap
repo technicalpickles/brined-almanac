@@ -12,7 +12,7 @@ set -euo pipefail
 vm=mill-runner
 user=mill
 identity=$user@$vm
-repo_url=https://github.com/technicalpickles/brined-almanac.git
+repo_url=https://github.com/technicalpickles/brinestead.git
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 mode=build try_repo=''

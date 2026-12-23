@@ -1,6 +1,6 @@
 # Renaming brined-almanac to brinestead
 
-Status: proposed 2026-12-23. Nothing here has been done.
+Status: stage 1 done 2026-12-23 (repository, checkout, LaunchAgent, project memory, skift URL, this repository's references). References in other repositories follow separately. Until dotfiles points at the new path, `~/github.com/technicalpickles/brined-almanac` is a symlink to `brinestead`; remove it after that. Stage 2 has not been started.
 
 The rename is two separate jobs. **Stage 1** renames what people read: the GitHub repository, the checkout and the docs. **Stage 2** renames identifiers that prod uses to find its own state. Stage 1 is the whole rename as far as the project's name goes. Stage 2 is optional, and each row of it stands alone.
 

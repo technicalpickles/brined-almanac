@@ -1,6 +1,6 @@
 # Vision
 
-brinestead is my software factory: the way my work gets done, written down and running. It keeps my projects moving between bursts of attention. It is called brined-almanac until [the rename](brinestead-rename.md), and the rest of these docs still use that name.
+brinestead is my software factory: the way my work gets done, written down and running. It keeps my projects moving between bursts of attention. It was called brined-almanac until [the rename](brinestead-rename.md). That is still the name of the almanac program inside it, and of the state it keeps.
 
 Building is only part of a factory. Noticing that something needs doing, deciding whether it's worth model time, getting it reviewed and keeping it running are the rest. So this is not a single interface that replaces working with an agent directly, and it is not work with no person in it. It takes the processes that software does well and can be defined well, and leaves the thinking with me.
 

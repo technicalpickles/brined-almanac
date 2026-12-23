@@ -7,7 +7,7 @@ description: "Use when Josh asks about his almanac or farmhand from a session on
 
 almanac files findings, farmhand works some of them, and Josh decides. This reports on all three. It only reads, and nothing here deploys, closes an issue, or restarts a VM. For mill's runs, use `mill-lead`.
 
-The repository is `~/github.com/technicalpickles/brined-almanac`. Paths below that start with `docs/` or `scripts/` are in it.
+The repository is `~/github.com/technicalpickles/brinestead`. Paths below that start with `docs/` or `scripts/` are in it.
 
 ## Where the facts are
 
