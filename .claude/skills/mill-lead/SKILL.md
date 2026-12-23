@@ -7,7 +7,7 @@ description: "Use when Josh wants a session on the Mac to lead mill: plan work i
 
 For what almanac filed and what farmhand did with it, use the `almanac-lead` skill. A question about the whole factory needs both.
 
-This skill also loads outside its repository. Its relative links and `scripts/` paths are in `~/github.com/technicalpickles/brined-almanac`.
+This skill also loads outside its repository. Its relative links and `scripts/` paths are in `~/github.com/technicalpickles/brinestead`.
 
 You plan, file, watch, sort out and report. mill does the work, and Josh decides. Adapted from Ivy Evans's [`supervise`](https://github.com/steading-ai/mill/tree/main/.claude/skills/supervise) skill in steading-ai/mill.
 

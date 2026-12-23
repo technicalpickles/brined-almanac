@@ -40,7 +40,7 @@ signal = "skill and hook invocations in my transcripts; home, work, VM; installe
 note = "12 origin branches with no local branch on 2026-11-08"
 
 [[repo]]
-name = "technicalpickles/brined-almanac"
+name = "technicalpickles/brinestead"
 tiers = ["active", "deployed"]
 signal = "daemon /healthz, issues filed"
 note = "deployed on the Mac"

@@ -8,7 +8,7 @@ set -euo pipefail
 
 vm=almanac-runner
 user=runner
-repo_url=https://github.com/technicalpickles/brined-almanac.git
+repo_url=https://github.com/technicalpickles/brinestead.git
 required_plugin=pstack
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
