@@ -1,6 +1,10 @@
 # Vision
 
-brined-almanac keeps my projects moving between bursts of attention. It is a set of almanacs built on [steading-ai/almanac](https://github.com/steading-ai/almanac). Each one watches something I care about and files what changed into my backlog, where a worker loop picks it up on model time I'm not using.
+brinestead is my software factory: the way my work gets done, written down and running. It keeps my projects moving between bursts of attention. It is called brined-almanac until [the rename](brinestead-rename.md), and the rest of these docs still use that name.
+
+Building is only part of a factory. Noticing that something needs doing, deciding whether it's worth model time, getting it reviewed and keeping it running are the rest. So this is not a single interface that replaces working with an agent directly, and it is not work with no person in it. It takes the processes that software does well and can be defined well, and leaves the thinking with me.
+
+It composes engines it doesn't own. [almanac](https://github.com/steading-ai/almanac) watches things I care about and files what changed. [skift](https://github.com/steading-ai/skift) holds the backlog. [mill](https://github.com/steading-ai/mill) and farmhand claim work from it on model time I'm not using. brinestead says which of these run, where, what they may spend and how I operate them ([ADR 0005](adrs/0005-brinestead-composes-the-factory.md)).
 
 ## The problem
 
@@ -101,7 +105,7 @@ Both destinations sit behind almanac's `Tracker` trait, the interface that carri
 
 - **Not a merge bot.** It reports. Branch protection and the repository's own rules merge.
 - **Not the backlog.** skift is, and taskwarrior until the import. Almanac files into the backlog and reads it.
-- **Not a worker runner.** It never starts an agent. Workers claim work from the backlog.
+- **Almanac is not a worker runner.** It never starts an agent. Workers live in brinestead too, and they claim work from the backlog.
 - **Not a closer on a model's word.** It closes a node when code confirms the evidence, and a worker may go looking for that evidence. A model's opinion that a task is done never closes it, which is upstream's principle 4, ["a model can veto, never approve"](https://github.com/steading-ai/almanac/blob/main/docs/core-principles.md). Every close carries its evidence, so I can review it and reopen a mistake.
 - **Not a chat surface.** No Telegram alerts. Someone else's front end can read the backlog.
 - **Not a reason to hit the limit.** If directed work ever stops because a worker spent the window, the budget rule is wrong.
