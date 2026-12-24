@@ -37,6 +37,10 @@ run = "scripts/install-host-state.test.sh"
 description = "Build the almanac image and check it: mise run image:smoke [-- TAG]"
 run = "scripts/image-smoke"
 
+[tasks."go:image:smoke"]
+description = "Build the Go port's image, check it and see its /healthz answer: mise run go:image:smoke [-- TAG]"
+run = "scripts/image-smoke --go"
+
 [tasks.deploy]
 description = "Build both images and start or update the prod stack; --db-only for the first deploy"
 run = "scripts/deploy"

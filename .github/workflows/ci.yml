@@ -108,3 +108,23 @@ jobs:
           IMAGE_SMOKE_BUILD_FLAGS: --load --cache-from type=local,src=/tmp/buildx-cache --cache-to type=local,dest=/tmp/buildx-cache-new,mode=max
       # Replacing the cache keeps it from growing with every run.
       - run: rm -rf /tmp/buildx-cache && mv /tmp/buildx-cache-new /tmp/buildx-cache
+
+  image-go:
+    name: Go image builds and answers /healthz
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Keyed on what changes the module layer, so an app-only change reuses it.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/buildx-cache
+          key: go-image-${{ hashFiles('go.Containerfile', 'go.mod', 'go.sum') }}
+          restore-keys: go-image-
+      - run: scripts/image-smoke --go ci
+        env:
+          IMAGE_SMOKE_BUILD_FLAGS: --load --cache-from type=local,src=/tmp/buildx-cache --cache-to type=local,dest=/tmp/buildx-cache-new,mode=max
+      # Replacing the cache keeps it from growing with every run.
+      - run: rm -rf /tmp/buildx-cache && mv /tmp/buildx-cache-new /tmp/buildx-cache

@@ -3,5 +3,6 @@ local/
 transcripts/
 .env*
 .claude/
+.scratch/
 docs/
 .git/

@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
 # Build brined-almanac:<tag> (default: smoke) and check what the compose stack relies on.
+# With --go first, build the Go port's brined-almanac-go:<tag> instead, hold it to the same checks,
+# and run its daemon against a throwaway Postgres until /healthz answers.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
+name=brined-almanac
+containerfile=Containerfile
+if [[ ${1:-} == --go ]]; then
+  name=brined-almanac-go
+  containerfile=go.Containerfile
+  shift
+fi
 tag=${1:-smoke}
-image=brined-almanac:$tag
+image=$name:$tag
 
 fail() {
   echo "image-smoke: $*" >&2
@@ -15,11 +24,20 @@ fail() {
 empty=$(mktemp -d)
 chmod 755 "$empty"
 errs=$(mktemp)
-trap 'rm -rf "$empty" "$errs"' EXIT
+# The daemon check's containers and network, all named for this run.
+stack=$name-smoke-$$
+cleanup() {
+  rm -rf "$empty" "$errs"
+  if [[ $name == brined-almanac-go ]]; then
+    docker rm -fv "$stack" "$stack-db" >/dev/null 2>&1 || true
+    docker network rm "$stack" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
 
 # IMAGE_SMOKE_BUILD_FLAGS adds flags to the build, which is how CI passes its BuildKit cache.
 read -r -a build_flags <<<"${IMAGE_SMOKE_BUILD_FLAGS:-}"
-docker build ${build_flags[@]+"${build_flags[@]}"} -f Containerfile -t "$image" .
+docker build ${build_flags[@]+"${build_flags[@]}"} -f "$containerfile" -t "$image" .
 
 manifest=$(docker run --rm "$image" synth --format json)
 jq -e 'any(.[]; .workflow == "bugsink-issues" and .scans == true)' <<<"$manifest" >/dev/null ||
@@ -52,5 +70,25 @@ if docker run --rm -e BRENT_TRANSCRIPTS=/transcripts "$image" backfill --dry-run
   fail "backfill --dry-run succeeded without a transcripts mount"
 fi
 grep -q /transcripts "$errs" || fail "missing-mount error does not name /transcripts: $(cat "$errs")"
+
+if [[ $name == brined-almanac-go ]]; then
+  docker network create "$stack" >/dev/null
+  docker run -d --name "$stack-db" --network "$stack" -e POSTGRES_USER=brined_almanac_go \
+    -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17-alpine >/dev/null
+  docker run -d --name "$stack" --network "$stack" -v "$empty:/transcripts:ro" \
+    -e BRENT_TRANSCRIPTS=/transcripts \
+    -e DATABASE_URL="postgres://brined_almanac_go@$stack-db:5432/brined_almanac_go" "$image" >/dev/null
+  # Go's daemon only listens on loopback, so the request has to come from inside the container.
+  for _ in $(seq 30); do
+    if health=$(docker exec "$stack" curl -fsS http://127.0.0.1:8790/healthz 2>"$errs"); then break; fi
+    health=
+    sleep 1
+  done
+  [[ -n $health ]] || {
+    docker logs "$stack" >&2
+    fail "/healthz did not answer within 30 tries: $(cat "$errs")"
+  }
+  echo "image-smoke: /healthz answered $health"
+fi
 
 echo "image-smoke: ok"
