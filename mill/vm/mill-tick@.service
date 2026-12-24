@@ -14,8 +14,8 @@ After=mill-token@%i.service
 [Service]
 Type=oneshot
 User=mill
-# SKIFT_ADDRESS=http://<skift>:<port>, root's to write once the VM can reach skift. Without the file
-# the unit doesn't start.
+# SKIFT_ADDRESS=http://<skift's tailnet address>. scripts/mill-vm-bootstrap writes it once the VM can
+# reach skift. Without the file the unit doesn't start.
 EnvironmentFile=/etc/mill-tick/skift.env
 Environment=CREDENTIALS_DIRECTORY=/run/mill-token/%i
 Environment=MILL_SIDECAR=/usr/local/lib/mill-sidecar/dist/main.js

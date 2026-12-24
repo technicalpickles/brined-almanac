@@ -6,7 +6,8 @@
 #   scripts/mill-vm-bootstrap --drill          run the token unit on a fake key and a stub GitHub
 #   scripts/mill-vm-bootstrap --check-app      sign in as the App, mint nothing, show where it's installed
 #   scripts/mill-vm-bootstrap --try-app <repo> mint a real token and show what it reaches
-# It places no credentials, schedules nothing, and never starts mill-tick@<repo>.service.
+# It places no credentials, schedules nothing, and never starts mill-tick@<repo>.service. A Tailscale
+# auth key left in the VM for it is used once, to give the VM its tailnet node, and removed.
 set -euo pipefail
 
 vm=mill-runner
@@ -29,7 +30,7 @@ case ${1:-} in
     }
     ;;
   -h | --help)
-    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
@@ -149,28 +150,71 @@ install_missing curl gpg
 apt_repo 1password https://downloads.1password.com/linux/keys/1password.asc \
   "https://downloads.1password.com/linux/debian/$(dpkg --print-architecture) stable main"
 apt_repo mise https://mise.jdx.dev/gpg-key.pub "https://mise.jdx.dev/deb stable main"
-install_missing git jq python3 tzdata openssl openssh-client iputils-ping nftables postgresql-16 1password-cli mise
+apt_repo tailscale https://pkgs.tailscale.com/stable/ubuntu/noble.asc "https://pkgs.tailscale.com/stable/ubuntu noble main"
+install_missing git jq python3 tzdata openssl openssh-client iputils-ping nftables postgresql-16 1password-cli mise tailscale
 
-# The service account token goes here by hand. Only root can look inside.
+# The service account token and the tailnet auth key go here by hand. Only root can look inside.
 install -d -m 700 /etc/mill-token
-# skift's address goes here by hand, as skift.env, once the VM can reach skift.
+# skift's address goes here, as skift.env, once the VM can reach skift.
 install -d -m 755 /etc/mill-tick
 
-while IFS=' ' read -r path mode body; do
-  mkdir -p "$(dirname "$path")"
-  printf '%s' "$body" | base64 -d >"/root/.mill-vm.new"
-  if cmp -s /root/.mill-vm.new "$path" && [ "$(stat -c '%U %a' "$path")" = "root $mode" ]; then say "already: $path"; else
-    install -o root -g root -m "$mode" /root/.mill-vm.new "$path"
-    say "installed: $path"
+# put <path> <mode>: root's file with what's on stdin
+put() {
+  mkdir -p "$(dirname "$1")"
+  cat >/root/.mill-vm.new
+  if cmp -s /root/.mill-vm.new "$1" && [ "$(stat -c '%U %a' "$1")" = "root $2" ]; then say "already: $1"; else
+    install -o root -g root -m "$2" /root/.mill-vm.new "$1"
+    say "installed: $1"
   fi
   rm -f /root/.mill-vm.new
+}
+while IFS=' ' read -r path mode body; do
+  printf '%s' "$body" | base64 -d | put "$path" "$mode"
 done <<<"$files"
 systemctl daemon-reload
 mkdir -p /etc/nftables.d
 systemctl enable --quiet nftables.service
-# A reload swaps the whole ruleset in one step. A restart would leave none for a moment.
-systemctl reload-or-restart nftables.service
-say "loaded: firewall"
+load_firewall() {
+  # A reload swaps the whole ruleset in one step. A restart would leave none for a moment.
+  systemctl reload-or-restart nftables.service
+  say "loaded: firewall"
+}
+load_firewall
+
+# The VM's own node on the tailnet, which is who skift takes mill for. The reload above wipes every
+# rule that isn't in /etc/nftables.conf, tailscaled's included, so tailscaled adds none: the firewall
+# is nftables.conf's alone.
+tailnet() { tailscale status --json | jq -r "$1"; }
+node=(--netfilter-mode=off --accept-dns=false --accept-routes=false --shields-up=true --ssh=false)
+auth_key=/etc/mill-token/tailscale-authkey
+state=$(tailnet .BackendState)
+if [ "$state" = Running ]; then
+  tailscale set "${node[@]}"
+  say "already: tailnet node"
+elif [ -s "$auth_key" ]; then
+  tailscale up --timeout=60s --auth-key="file:$auth_key" --hostname=mill-runner "${node[@]}"
+  rm "$auth_key"
+  # The tag comes with the key. Without it the node is a person's, and reaches what they do.
+  tags=$(tailnet '.Self.Tags // [] | join(" ")')
+  if [ "$tags" != tag:mill ]; then
+    tailscale logout
+    echo "the auth key gave the VM's node the tags [$tags], not tag:mill, so it was logged out again. Make a new key." >&2
+    exit 1
+  fi
+  state=Running
+  say "joined: the tailnet, as tag:mill"
+else say "pending: tailnet node ($state), which needs an auth key (docs/runbooks/mill-runner.md#skift)"; fi
+
+# The one opening in the firewall: skift, for mill, and only through the tailnet interface. By any
+# other way skift would see the Mac's node, which is a person's.
+if [ "$state" = Running ]; then
+  skift_ip=$(tailnet '[.Peer // {} | .[] | select(.Tags // [] | index("tag:skift")) | .TailscaleIPs[] | select(test("^100[.]"))] | join(" ")')
+  if [[ $skift_ip =~ ^100(\.[0-9]{1,3}){3}$ ]]; then
+    echo "oifname \"tailscale0\" meta skuid $user ip daddr $skift_ip tcp dport 80 accept" | put /etc/nftables.d/skift.nft 644
+    echo "SKIFT_ADDRESS=http://$skift_ip" | put /etc/mill-tick/skift.env 644
+    load_firewall
+  else say "pending: skift, because the tailnet shows [$skift_ip] for tag:skift, not one address"; fi
+fi
 
 # Root's checkout: mill reads its scripts and workflow from here and can't change them.
 checkout=/opt/brined-almanac
@@ -265,6 +309,8 @@ done
 refused "no read of the token's credentials" ls /etc/mill-token
 refused "no start of the token unit" systemctl --no-ask-password start mill-token@sb.service
 refused "no start of a tick" systemctl --no-ask-password start mill-tick@sb.service
+# Sets what's already set, so nothing changes if it works.
+refused "no change to the tailnet node" tailscale set --shields-up=true
 writable=$(find /usr/local /etc/mise /etc/systemd /opt/brined-almanac -writable ! -type l 2>/dev/null | head -n3 | tr '\n' ' ')
 if [ -z "$writable" ]; then line "no write to what root runs" ok; else line "no write to what root runs" "FAIL $writable"; fi
 left=$(find /run/mill-token -type f 2>/dev/null | wc -l | tr -d ' ')
@@ -294,6 +340,25 @@ if [ "$stored" = "$want" ]; then line "workflows in mill's store" ok; else line 
 admin=$(psql -XAt -d mill -c 'SELECT rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication FROM pg_roles WHERE rolname = current_user' 2>&1)
 if [ "$admin" = f ]; then line "no admin rights in Postgres" ok; else line "no admin rights in Postgres" "FAIL $admin"; fi
 
+if [ -e /etc/mill-tick/skift.env ]; then
+  address=$(sed -n 's/^SKIFT_ADDRESS=//p' /etc/mill-tick/skift.env)
+  ask_skift() { SKIFT_CONFIG=/opt/brined-almanac/mill/skift.json timeout 30 skift --address "$address" -o json "$@" 2>&1; }
+  project=$(ask_skift project list | jq -r '.projects[0].slug // empty' 2>/dev/null)
+  if [ -n "$project" ]; then line "reads skift" ok; else line "reads skift" "FAIL $(ask_skift project list | head -c 300)"; fi
+  # A patch is all or nothing, and this one can't succeed: it files a gate, answers it, then drops a
+  # node that doesn't exist. skift refuses an agent at the answer, and a person only at the drop.
+  # Either way nothing is left behind.
+  answer=$(ask_skift patch apply - <<<'{"project": "'"$project"'", "ops": [
+    {"create_node": {"alias": "gate", "title": "mill-vm-bootstrap --verify", "assignee_kind": "ASSIGNEE_KIND_USER"}},
+    {"complete_node": {"node": "gate", "result": {"body": "never kept"}}},
+    {"drop_node": {"node": "#999999999", "reason": "DROP_REASON_NOT_VIABLE"}}]}')
+  case $(jq -r .code <<<"$answer" 2>/dev/null) in
+    permission_denied) line "can't answer skift's gates" ok ;;
+    not_found) line "can't answer skift's gates" "FAIL skift takes this VM for a person" ;;
+    *) line "can't answer skift's gates" "FAIL ${answer:0:300}" ;;
+  esac
+else line "reads skift" "pending: Josh"; fi
+
 key=$HOME/.local/state/mill/workspaces/signing/signing_key
 if [ "$(stat -c %a "$key" 2>/dev/null)" = 600 ]; then line "signing key" ok; else line "signing key" FAIL; fi
 if "$HOME/.local/bin/claude" auth status >/dev/null 2>&1; then line "claude login" ok; else line "claude login" "pending: Josh"; fi
@@ -310,10 +375,33 @@ while IFS=' ' read -r path mode body; do
     line "installed $path" "FAIL differs from this checkout; run the bootstrap again"
   fi
 done <<<"$files"
-# Not a pipe into grep -q: that kills nft early, and pipefail then calls a loaded firewall missing.
-if [[ $(nft list chain inet mill output 2>/dev/null) == *'policy drop'* ]]; then line firewall ok; else line firewall "FAIL not loaded"; fi
-extra=$(cat /etc/nftables.d/*.nft 2>/dev/null | grep -v '^ *\(#.*\)\?$' | tr '\n' ';')
-[ -z "$extra" ] || line "firewall exceptions" "$extra"
+# What the files load in an empty network namespace is what should be loaded here, and nothing else.
+loaded=$(nft list ruleset 2>/dev/null)
+want=$(unshare --net sh -c 'nft -f /etc/nftables.conf && nft list ruleset' 2>/dev/null)
+if [[ $loaded != *'policy drop'* ]]; then line firewall "FAIL not loaded"
+elif [ "$loaded" != "$want" ]; then line firewall "FAIL what's loaded isn't what /etc/nftables.conf says"
+else line firewall ok; fi
+extra=$(cat /etc/nftables.d/*.nft 2>/dev/null | grep -v '^ *\(#.*\)\?$')
+address=/etc/mill-tick/skift.env
+skift_ip=$(sed -n 's|^SKIFT_ADDRESS=http://\([0-9.]*\)$|\1|p' "$address" 2>/dev/null)
+opening="oifname \"tailscale0\" meta skuid mill ip daddr $skift_ip tcp dport 80 accept"
+if [ -z "$extra" ]; then line "firewall exceptions" none
+elif [ -n "$skift_ip" ] && [ "$extra" = "$opening" ]; then line "firewall exceptions" "ok, skift for mill over the tailnet"
+else line "firewall exceptions" "FAIL want only skift's, got $extra"; fi
+
+# The VM's tailnet node: its own tag and no person's, nothing in, no rules or DNS of tailscaled's, and
+# no machine in sight but skift.
+status=$(tailscale status --json 2>/dev/null)
+if [ "$(jq -r .BackendState <<<"$status")" = Running ]; then
+  tags=$(jq -r '.Self.Tags // [] | join(" ")' <<<"$status")
+  if [ "$tags" = tag:mill ]; then line "tailnet node" ok; else line "tailnet node" "FAIL tagged [$tags], want tag:mill"; fi
+  prefs=$(tailscale debug prefs | jq -c '[.NetfilterMode, .CorpDNS, .RouteAll, .ShieldsUp, .RunSSH]')
+  if [ "$prefs" = '[0,false,false,true,false]' ]; then line "tailnet settings" ok
+  else line "tailnet settings" "FAIL netfilter, DNS, routes, shields, ssh are $prefs; run the bootstrap again"; fi
+  others=$(jq -r '[.Peer // {} | .[] | select(.Tags // [] | index("tag:skift") | not) | .HostName] | join(" ")' <<<"$status")
+  if [ -z "$others" ]; then line "no tailnet machine but skift" ok; else line "no tailnet machine but skift" "FAIL $others"; fi
+else line "tailnet node" "pending: Josh"; fi
+[ ! -e /etc/mill-token/tailscale-authkey ] || line "tailnet auth key" "FAIL still in the VM; run the bootstrap to use it, or remove it"
 manager=user@$(id -u mill).service
 if [ "$(systemctl is-enabled "$manager" 2>/dev/null) $(systemctl is-active "$manager" 2>/dev/null)" = "masked inactive" ]; then
   line "no user manager for mill" ok
@@ -336,10 +424,9 @@ elif [ -n "$named" ]; then line "no tick starts by itself" "FAIL $named"
 else line "no tick starts by itself" ok; fi
 store="$(systemctl is-enabled mill-store.service 2>&1) $(systemctl is-active mill-store.service 2>&1)"
 if [ "$store" = "enabled active" ]; then line "mill's store" ok; else line "mill's store" "FAIL $store, want enabled active"; fi
-address=/etc/mill-tick/skift.env
 if [ ! -e "$address" ]; then line "skift address" "pending: Josh"
-elif [ "$(stat -c '%U %a' "$address")" = "root 644" ] && grep -qE '^SKIFT_ADDRESS=https?://' "$address"; then line "skift address" ok
-else line "skift address" "FAIL want root 644 with a line SKIFT_ADDRESS=http(s)://..."; fi
+elif [ "$(stat -c '%U %a' "$address")" = "root 644" ] && [ -n "$skift_ip" ]; then line "skift address" ok
+else line "skift address" "FAIL want root 644 with a line SKIFT_ADDRESS=http://<skift's tailnet address>"; fi
 token=/etc/mill-token/op-token
 if [ ! -e "$token" ]; then line op-token "pending: Josh"
 elif [ "$(stat -c '%U %a' "$token")" = "root 600" ]; then line op-token ok
@@ -593,6 +680,17 @@ case $mode in
     exit 0
     ;;
 esac
+
+# mill/vm/mise.toml may name a release that isn't out yet, and mise would fail on it halfway through.
+unreleased=''
+while IFS='"' read -r _ tool _ version _; do
+  url=https://api.github.com/repos/${tool#github:}/releases/tags/v$version
+  [[ $(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$url") != 404 ]] || unreleased+=" ${tool#github:} v$version"
+done < <(grep '^"github:' "$repo_root/mill/vm/mise.toml")
+[[ -z $unreleased ]] || {
+  echo "mill-vm-bootstrap: not released yet:$unreleased. Nothing was changed." >&2
+  exit 1
+}
 
 case $(vm_status) in
   running) echo "already: vm $vm" ;;
