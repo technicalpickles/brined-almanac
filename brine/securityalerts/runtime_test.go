@@ -258,6 +258,13 @@ func (r *tracker) Ask(context.Context, string, effect.Question) error {
 	return nil
 }
 
+func (r *tracker) Resolve(context.Context, string, effect.Closing) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	return nil
+}
+
 func (r *tracker) called() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

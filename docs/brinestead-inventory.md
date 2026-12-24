@@ -9,7 +9,7 @@ Status: draft, 2026-12-23. "Fate" follows [ADR 0005](adrs/0005-brinestead-compos
 | Piece | Where | Fate |
 |---|---|---|
 | Almanac workflows and providers (Rust) | `src/` | stay, this is the running almanac |
-| Go port, paused | `cmd/`, `brine/`, `wiring/` and friends | stay for now. Removing it is its own decision |
+| Go port, to replace the Rust | `cmd/`, `brine/`, `wiring/` and friends | stay for now. Removing it is its own decision |
 | Prod stack, deploy, restore | `compose.prod.yaml`, `scripts/deploy` | stay |
 | farmhand worker and its VM | `.claude/skills/farmhand`, `scripts/farmhand-*`, `runner/` | stay |
 | mill config, workflows, tick and VM | `mill/`, `scripts/mill-*` | stay |

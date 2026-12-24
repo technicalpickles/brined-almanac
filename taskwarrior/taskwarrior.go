@@ -99,6 +99,12 @@ func (t *Taskwarrior) Ask(ctx context.Context, key string, question effect.Quest
 	return t.deliver(ctx, key, question.Target, question.Question, question.Body, true, question.Pull)
 }
 
+// Resolve is not ported: Rust closes the tasks here (src/taskwarrior.rs, Worker::resolve).
+// It fails so that no run records a task as closed while it is still open.
+func (t *Taskwarrior) Resolve(context.Context, string, effect.Closing) error {
+	return errors.New("taskwarrior Resolve is not ported, so the task is still open")
+}
+
 // Sync syncs the replica with the server.
 func (t *Taskwarrior) Sync(ctx context.Context) error {
 	t.mu.Lock()

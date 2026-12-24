@@ -84,6 +84,14 @@ func (p *PrivateOnly) Ask(ctx context.Context, key string, question effect.Quest
 	return p.inner.Ask(ctx, key, question)
 }
 
+// Resolve is checked like filing, because the evidence is posted where the work was filed.
+func (p *PrivateOnly) Resolve(ctx context.Context, key string, closing effect.Closing) error {
+	if err := p.check(ctx, closing.Target); err != nil {
+		return err
+	}
+	return p.inner.Resolve(ctx, key, closing)
+}
+
 // StoreRequired stands in for the tracker on a run that would file with no durable store.
 // Without one, every backfill re-admits every delivery id, so filing would repeat each cluster
 // with its transcript text.
@@ -93,6 +101,9 @@ var errNoStore = errors.New("DATABASE_URL is not set; a live run without a durab
 
 func (StoreRequired) File(context.Context, string, effect.Issue) error   { return errNoStore }
 func (StoreRequired) Ask(context.Context, string, effect.Question) error { return errNoStore }
+func (StoreRequired) Resolve(context.Context, string, effect.Closing) error {
+	return errNoStore
+}
 
 // LogTracker prints what it would file. It stands in for a side with no credentials.
 type LogTracker struct {
@@ -111,4 +122,13 @@ func (l LogTracker) File(_ context.Context, key string, issue effect.Issue) erro
 
 func (l LogTracker) Ask(ctx context.Context, key string, question effect.Question) error {
 	return l.File(ctx, key, effect.Issue{Title: question.Question, Target: question.Target, Body: question.Body})
+}
+
+func (l LogTracker) Resolve(_ context.Context, key string, closing effect.Closing) error {
+	out := l.Out
+	if out == nil {
+		out = os.Stdout
+	}
+	fmt.Fprintf(out, "RESOLVE key=%s target=%s name=%s keys=%v\n%s\n", key, closing.Target, closing.Name, closing.Keys, closing.Evidence)
+	return nil
 }

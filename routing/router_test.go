@@ -23,6 +23,11 @@ func (r *recorder) Ask(_ context.Context, key string, q effect.Question) error {
 	return nil
 }
 
+func (r *recorder) Resolve(_ context.Context, key string, c effect.Closing) error {
+	r.calls = append(r.calls, "resolve "+key+" "+c.Target.String())
+	return nil
+}
+
 func route(t *testing.T, target string, ask bool) (issues, tasks *recorder, err error) {
 	t.Helper()
 	issues, tasks = &recorder{}, &recorder{}
@@ -50,6 +55,19 @@ func TestARepositoryTargetGoesToTheIssuesSide(t *testing.T) {
 		issues, tasks, err := route(t, "technicalpickles/brineworks", ask)
 		if err != nil || len(issues.calls) != 1 || len(tasks.calls) != 0 {
 			t.Errorf("ask=%v: err %v, issues %v, tasks %v", ask, err, issues.calls, tasks.calls)
+		}
+	}
+}
+
+func TestResolveGoesToTheSideThatFiled(t *testing.T) {
+	for target, wantTasks := range map[string]bool{"task:homelab.backup": true, "technicalpickles/brineworks": false} {
+		issues, tasks := &recorder{}, &recorder{}
+		closing := effect.Closing{Target: hostile.MustParseSlug(target)}
+		if err := (routing.Router{Issues: issues, Tasks: tasks}).Resolve(context.Background(), "k", closing); err != nil {
+			t.Fatal(err)
+		}
+		if (len(tasks.calls) == 1) != wantTasks || len(issues.calls)+len(tasks.calls) != 1 {
+			t.Errorf("%s: issues %v, tasks %v", target, issues.calls, tasks.calls)
 		}
 	}
 }

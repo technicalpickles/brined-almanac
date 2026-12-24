@@ -5,10 +5,14 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/check-hostilevet
 
-Run upstream's hostilevet taint pass over the Go code and fail unless it reports exactly the
-four known findings (docs/go-touch-points.md, "The boundary list is not extensible"). A fifth
-finding, or a known one that disappears, exits 1: the first is a new hostile/reveal import,
-the second means this list should shrink.
+Run upstream's hostilevet taint pass over the Go code and fail unless its findings are exactly
+the expected list in this script. The list is temporary. It goes away when upstream lets an
+almanac declare its boundary packages and tracker wrappers (docs/go-touch-points.md,
+"Expected hostilevet findings"). A new finding, or an expected one that disappears, exits 1:
+the first is new code to look at, the second means the list should shrink.
+
+Findings are matched by file, rule and the text of the source line, one line per finding. So
+moving code within a file changes nothing, and swapping an expected call for another one fails.
 
 Builds hostilevet into a temp dir. Read-only.
 USAGE
@@ -23,26 +27,48 @@ esac
 
 cd "$(git rev-parse --show-toplevel)"
 
-# Files allowed to import hostile/reveal until upstream lets an almanac declare its own boundary.
-known=$'bugsink/bugsink.go\nsecurityalerts/plain.go\ntaskwarrior/taskwarrior.go\nwiring/trackers.go'
+# TEMPORARY, pending upstream. Two kinds of finding:
+# - a hostile/reveal import outside the boundary packages upstream hardcodes
+# - a tracker that wraps another tracker (routing.Router, wiring.PrivateOnly, LogTracker.Ask),
+#   which calls File, Ask or Resolve outside package runtime
+expected='bugsink/bugsink.go: only the boundary packages tools/hostilevet lists may import hostile/reveal: "github.com/ivy/almanac/hostile/reveal"
+routing/router.go: only the runtime calls Ask: return side.Ask(ctx, key, question)
+routing/router.go: only the runtime calls File: return side.File(ctx, key, issue)
+routing/router.go: only the runtime calls Resolve: return side.Resolve(ctx, key, closing)
+securityalerts/plain.go: only the boundary packages tools/hostilevet lists may import hostile/reveal: "github.com/ivy/almanac/hostile/reveal"
+taskwarrior/taskwarrior.go: only the boundary packages tools/hostilevet lists may import hostile/reveal: "github.com/ivy/almanac/hostile/reveal"
+wiring/trackers.go: only the boundary packages tools/hostilevet lists may import hostile/reveal: "github.com/ivy/almanac/hostile/reveal"
+wiring/trackers.go: only the runtime calls Ask: return p.inner.Ask(ctx, key, question)
+wiring/trackers.go: only the runtime calls File: return l.File(ctx, key, effect.Issue{Title: question.Question, Target: question.Target, Body: question.Body})
+wiring/trackers.go: only the runtime calls File: return p.inner.File(ctx, key, issue)
+wiring/trackers.go: only the runtime calls Resolve: return p.inner.Resolve(ctx, key, closing)'
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 go build -o "$tmp/hostilevet" github.com/ivy/almanac/tools/hostilevet
-# go vet exits non-zero when the pass reports, which is the case we are counting.
+# go vet exits non-zero when the pass reports, which is the case we are comparing.
 findings=$(go vet -vettool="$tmp/hostilevet" ./... 2>&1 || true)
 
-# Keep the file of each "path:line:col: message" finding and drop go vet's "# package" headers.
-files=$(printf '%s\n' "$findings" | sed -n 's/^\([^:#]*\.go\):[0-9]*:[0-9]*: .*/\1/p' | sort -u)
+# "path:line:col: rule: advice" becomes "path: rule: source line". go vet's "# package" headers
+# drop out.
+got=$(
+  printf '%s\n' "$findings" | sed -n 's/^\([^:#]*\.go\):\([0-9]*\):[0-9]*: \([^,:]*\).*/\1:\2:\3/p' |
+    while IFS=: read -r file line rule; do
+      printf '%s: %s: %s\n' "$file" "$rule" "$(sed -n "${line}s/^[[:space:]]*//p" "$file")"
+    done | LC_ALL=C sort
+)
+# Every line that names a Go file has to be one this script understood.
+mentions=$(printf '%s\n' "$findings" | grep -c '\.go:' || true)
+parsed=$(printf '%s\n' "$got" | grep -c '\.go:' || true)
 
-if [[ $files == "$known" ]] && [[ $(printf '%s\n' "$findings" | grep -c '\.go:') -eq 4 ]]; then
-  echo "check-hostilevet: the 4 known findings, nothing new"
+if [[ $got == "$expected" && $mentions -eq $parsed ]]; then
+  echo "check-hostilevet: the $parsed expected findings, nothing new (temporary list, see the script)"
   exit 0
 fi
 
-echo "check-hostilevet: expected exactly the 4 known findings in:" >&2
-printf '  %s\n' "${known//$'\n'/$'\n'  }" >&2
-echo "got:" >&2
+echo "check-hostilevet: findings differ from the expected list (< expected, > got):" >&2
+diff <(printf '%s\n' "$expected") <(printf '%s\n' "$got") >&2 || true
+echo "full output:" >&2
 printf '%s\n' "$findings" >&2
 exit 1

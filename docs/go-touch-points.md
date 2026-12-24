@@ -1,6 +1,6 @@
 # Where brined meets steading-ai/almanac's Go library
 
-Read against `steading-ai/almanac` branch `go-rewrite` at `86122f2`, and brined's Rust at `ea999b3`. Two questions: what does the Go library do that the Rust path never did, and where should brined plug into it.
+Read against `steading-ai/almanac` branch `go-rewrite` at `86122f2`, and brined's Rust at `ea999b3`. The pin is now upstream `main` at `55b7b4a`. What that changed is in "Expected hostilevet findings" and the dated notes below; the rest has not been reread against the new pin. Two questions: what does the Go library do that the Rust path never did, and where should brined plug into it.
 
 ## What Go does that the Rust brined path did not
 
@@ -30,7 +30,7 @@ Where each upstream ask stands, as of 2026-11-12:
 |---|---|---|---|
 | [steading-ai/almanac#34](https://github.com/steading-ai/almanac/issues/34) | Unique outbox keys | Issue, open | Not needed for cutover, because the cutover procedure moves `run_seq` past Rust's. Still needed for a restore from a dump |
 | [steading-ai/almanac#35](https://github.com/steading-ai/almanac/issues/35) | The friction notes below | Issue, open. A [comment](https://github.com/steading-ai/almanac/issues/35#issuecomment-6838181801) says brined relies on `hostile.Clean` admitting `~bool`, and on `readList` reading a missing, string or object value as empty | Waiting on the maintainer. Nothing in brined waits on it |
-| [steading-ai/almanac#36](https://github.com/steading-ai/almanac/pull/36) | Hyphens in workflow names | Pull request, open | Not carried. Go keeps underscores, and `compare` normalises the three names ([#60](https://github.com/technicalpickles/brined-almanac/pull/60)) |
+| [steading-ai/almanac#36](https://github.com/steading-ai/almanac/pull/36) | Hyphens in workflow names | Merged, and in the pin | Go still uses underscores, and `compare` normalises the three names ([#60](https://github.com/technicalpickles/brined-almanac/pull/60)) |
 
 Found by importing `go-rewrite` at `86122f2` from outside its module. Running `hostilevet` here takes `go build -o hostilevet github.com/ivy/almanac/tools/hostilevet` then `go vet -vettool=./hostilevet ./...`; `go run` refuses with "use go hostilevet".
 
@@ -58,9 +58,14 @@ Found by importing `go-rewrite` at `86122f2` from outside its module. Running `h
 - **A printing tracker needs `reveal` too.** Rust's `LogTracker` prints the body it would file, so a live run with no credentials shows what it would have sent. In Go that is `reveal.Value(issue.Body)` in `wiring/trackers.go`, one of the 4 `hostilevet` findings, of the same boundary kind as `bugsink` and `taskwarrior`. A dry run never reaches it: the runtime records the effect and delivers nothing.
 - **The module is importable as a pseudo-version.** `go get github.com/ivy/almanac@<commit>` works against `go-rewrite` with no `replace`. A model written downstream passes `check.Check` and runs under `engine.New`.
 
-## Not in scope until it is in Rust
+## Expected hostilevet findings
 
-- **Tracker `Resolve`.** `effect.Tracker` has `File` and `Ask`, as Rust did at the old pin `b8bdefa`. Closing tracker work on checked evidence landed in Rust almanac as [steading-ai/almanac#33](https://github.com/steading-ai/almanac/pull/33) (`13569ce`, merged 2026-12-06). Brined's Rust uses it from PR [#38](https://github.com/technicalpickles/brined-almanac/pull/38), which pins `786756f`. `resolve_on_close` on `main` resolves the **Bugsink** issue through the Bugsink API, which ports without it. A Go `Resolve` sits on a local, unpushed `brined-go` branch of steading-ai/almanac, shelved.
+`scripts/check-hostilevet` fails unless the findings are exactly the list in the script. **The list is temporary.** It holds 11 findings, matched by file, rule and source line:
+
+- **4 `hostile/reveal` imports** outside the boundary packages upstream hardcodes: `bugsink`, `securityalerts`, `taskwarrior` and `wiring`.
+- **7 tracker calls outside package `runtime`.** The pin added the rule that only the runtime calls `File`, `Ask` or `Resolve`. `routing.Router` (3) and `wiring.PrivateOnly` (3) wrap another tracker, and `LogTracker.Ask` calls its own `File` (1).
+
+The upstream ask is one change: let an almanac declare its boundary packages and its tracker wrappers. When upstream has it, declare them here and delete the list. Until then, a new finding or a vanished one fails CI.
 
 ## Gaps this port introduces on its own
 
@@ -68,14 +73,14 @@ Found by importing `go-rewrite` at `86122f2` from outside its module. Running `h
 - **Required JSON fields.** serde rejects a response missing a field, Go leaves it zero (`bugsinkapi`).
 - **Error text.** Messages that came from the OS or the decoder differ in wording, with the same prefixes.
 - **The first malformed pointer, when several fields are bad.** Rust's `host_state` decodes `/check`, `/status` and `/since` as optional slugs before it checks presence, so an event missing `/check` with a non-slug `/since` is malformed at `/since` in Rust and at `/check` in Go. Both refuse it. Inferred from reading both parsers, not run. `compare` records only the ingest status, so it cannot see this.
-- **The skift tasks side.** Rust's `choose` reads `SKIFT_ADDRESS` and files `task:` targets to upstream's skift tracker. The skift tracker exists only in upstream's Rust `main`, so Go's `wiring` doesn't read `SKIFT_ADDRESS`. With `SKIFT_ADDRESS` in place of `TASKCHAMPION_SYNC_URL`, Go refuses to start while the compose file still injects the taskchampion client id and secret, and prints `task:` findings once those are gone. Go's `sync-check` has no skift branch either. Close the gap if upstream's `go-rewrite` grows a skift tracker and the port takes over.
+- **The skift tasks side.** Rust's `choose` reads `SKIFT_ADDRESS` and files `task:` targets to upstream's skift tracker. The skift tracker exists only in upstream's Rust `main`, so Go's `wiring` doesn't read `SKIFT_ADDRESS`. With `SKIFT_ADDRESS` in place of `TASKCHAMPION_SYNC_URL`, Go refuses to start while the compose file still injects the taskchampion client id and secret, and prints `task:` findings once those are gone. Go's `sync-check` has no skift branch either. Upstream `main` now has a Go skift tracker (`skift.NewTracker`), so what is left is wiring it (2026-12-24).
 - **The `reveal` imports in `bugsink` and `wiring`** (the printing tracker), which `hostilevet` flags until the boundary question above is settled. `securityalerts/plain.go` is the same kind of finding, for a different reason (see "Hostile text cannot go from a scan into an event").
 
 ## Carried changes
 
 Changes to steading-ai/almanac that brined runs before upstream has them, on a fork or through a `replace`. Each entry says what it does, why, how it was proved, and where its upstream pull request stands. Drop an entry when upstream takes the equivalent.
 
-None. `go.mod` pins almanac's `go-rewrite` commit `86122f2` with no `replace`. The hyphenated-name patch ([steading-ai/almanac#36](https://github.com/steading-ai/almanac/pull/36)) was proved on a throwaway branch and then deliberately not carried.
+None. `go.mod` pins almanac's `main` commit `55b7b4a` with no `replace`.
 
 ## Touch points
 

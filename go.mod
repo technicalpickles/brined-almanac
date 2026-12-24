@@ -5,7 +5,7 @@ go 1.25.7
 require github.com/BurntSushi/toml v1.6.0
 
 require (
-	github.com/ivy/almanac v0.0.0-20261108054414-86122f279aad
+	github.com/ivy/almanac v0.0.0-20261224034428-55b7b4a58540
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.9
 	gopkg.in/yaml.v3 v3.0.1

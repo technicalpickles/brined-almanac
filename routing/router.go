@@ -33,6 +33,14 @@ func (r Router) Ask(ctx context.Context, key string, question effect.Question) e
 	return side.Ask(ctx, key, question)
 }
 
+func (r Router) Resolve(ctx context.Context, key string, closing effect.Closing) error {
+	side, err := r.side(closing.Target)
+	if err != nil {
+		return err
+	}
+	return side.Resolve(ctx, key, closing)
+}
+
 func (r Router) side(target hostile.Slug) (effect.Tracker, error) {
 	_, isTask, err := FromTarget(target.String())
 	switch {
