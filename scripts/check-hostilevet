@@ -5,10 +5,14 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/check-hostilevet
 
-Run upstream's hostilevet taint pass over the Go code and fail unless it reports exactly the
-four known findings (docs/go-touch-points.md, "The boundary list is not extensible"). A fifth
-finding, or a known one that disappears, exits 1: the first is a new hostile/reveal import,
-the second means this list should shrink.
+Run upstream's hostilevet taint pass over the Go code and fail unless its findings are exactly
+the expected list in this script. The list is temporary. It goes away when upstream lets an
+almanac declare its boundary packages and tracker wrappers (docs/go-touch-points.md,
+"Expected hostilevet findings"). A new finding, or an expected one that disappears, exits 1:
+the first is new code to look at, the second means the list should shrink.
+
+Findings are matched by file and rule, one line per finding, so moving code within a file
+changes nothing and a second finding of the same rule in the same file still fails.
 
 Builds hostilevet into a temp dir. Read-only.
 USAGE
@@ -23,26 +27,42 @@ esac
 
 cd "$(git rev-parse --show-toplevel)"
 
-# Files allowed to import hostile/reveal until upstream lets an almanac declare its own boundary.
-known=$'bugsink/bugsink.go\nsecurityalerts/plain.go\ntaskwarrior/taskwarrior.go\nwiring/trackers.go'
+# TEMPORARY, pending upstream. Two kinds of finding:
+# - a hostile/reveal import outside the boundary packages upstream hardcodes
+# - a tracker that wraps another tracker (routing.Router, wiring.PrivateOnly, LogTracker.Ask),
+#   which calls File, Ask or Resolve outside package runtime
+expected='bugsink/bugsink.go: only the boundary packages tools/hostilevet lists may import hostile/reveal
+routing/router.go: only the runtime calls Ask
+routing/router.go: only the runtime calls File
+routing/router.go: only the runtime calls Resolve
+securityalerts/plain.go: only the boundary packages tools/hostilevet lists may import hostile/reveal
+taskwarrior/taskwarrior.go: only the boundary packages tools/hostilevet lists may import hostile/reveal
+wiring/trackers.go: only the boundary packages tools/hostilevet lists may import hostile/reveal
+wiring/trackers.go: only the runtime calls Ask
+wiring/trackers.go: only the runtime calls File
+wiring/trackers.go: only the runtime calls File
+wiring/trackers.go: only the runtime calls Resolve'
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 go build -o "$tmp/hostilevet" github.com/ivy/almanac/tools/hostilevet
-# go vet exits non-zero when the pass reports, which is the case we are counting.
+# go vet exits non-zero when the pass reports, which is the case we are comparing.
 findings=$(go vet -vettool="$tmp/hostilevet" ./... 2>&1 || true)
 
-# Keep the file of each "path:line:col: message" finding and drop go vet's "# package" headers.
-files=$(printf '%s\n' "$findings" | sed -n 's/^\([^:#]*\.go\):[0-9]*:[0-9]*: .*/\1/p' | sort -u)
+# "path:line:col: rule: advice" becomes "path: rule". go vet's "# package" headers drop out.
+got=$(printf '%s\n' "$findings" | sed -n 's/^\([^:#]*\.go\):[0-9]*:[0-9]*: \([^,:]*\).*/\1: \2/p' | LC_ALL=C sort)
+# Every line that names a Go file has to be one this script understood.
+mentions=$(printf '%s\n' "$findings" | grep -c '\.go:' || true)
+parsed=$(printf '%s\n' "$got" | grep -c '\.go:' || true)
 
-if [[ $files == "$known" ]] && [[ $(printf '%s\n' "$findings" | grep -c '\.go:') -eq 4 ]]; then
-  echo "check-hostilevet: the 4 known findings, nothing new"
+if [[ $got == "$expected" && $mentions -eq $parsed ]]; then
+  echo "check-hostilevet: the $parsed expected findings, nothing new (temporary list, see the script)"
   exit 0
 fi
 
-echo "check-hostilevet: expected exactly the 4 known findings in:" >&2
-printf '  %s\n' "${known//$'\n'/$'\n'  }" >&2
-echo "got:" >&2
+echo "check-hostilevet: findings differ from the expected list (< expected, > got):" >&2
+diff <(printf '%s\n' "$expected") <(printf '%s\n' "$got") >&2 || true
+echo "full output:" >&2
 printf '%s\n' "$findings" >&2
 exit 1

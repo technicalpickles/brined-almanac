@@ -45,6 +45,10 @@ func (r *recorder) Ask(_ context.Context, key string, _ effect.Question) error {
 	return r.File(context.Background(), key, effect.Issue{})
 }
 
+func (r *recorder) Resolve(_ context.Context, key string, _ effect.Closing) error {
+	return r.File(context.Background(), key, effect.Issue{})
+}
+
 func (r *recorder) Filed() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -122,6 +126,17 @@ func TestAsksAgainAfterAPublicAnswer(t *testing.T) {
 func TestAskIsGuardedLikeFile(t *testing.T) {
 	inner := &recorder{}
 	err := wiring.NewPrivateOnly(inner, &fakeVisibility{}).Ask(context.Background(), "k1", question())
+	if err == nil || !strings.Contains(err.Error(), "technicalpickles/brineworks") {
+		t.Fatal(err)
+	}
+	if len(inner.Filed()) != 0 {
+		t.Fatal(inner.Filed())
+	}
+}
+
+func TestResolveIsGuardedLikeFile(t *testing.T) {
+	inner := &recorder{}
+	err := wiring.NewPrivateOnly(inner, &fakeVisibility{}).Resolve(context.Background(), "k1", effect.Closing{Target: target})
 	if err == nil || !strings.Contains(err.Error(), "technicalpickles/brineworks") {
 		t.Fatal(err)
 	}

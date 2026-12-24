@@ -1,6 +1,6 @@
 # Go port, after row 13: parallel plan
 
-**Paused 2026-12-16.** [ADR 0001](adrs/0001-port-to-go-alongside-rust.md) says why, and when it resumes.
+The port paused on 2026-12-16 and resumed on 2026-12-24 ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md)). This plan ran before the pause and is kept as history.
 
 Goal: take everything left on the Go port as far as it can go without a human, in parallel, and hand back reviewable branches. Rust `main` stays the spec and stays in service ([ADR 0001](adrs/0001-port-to-go-alongside-rust.md)).
 
