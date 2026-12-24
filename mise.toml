@@ -128,3 +128,7 @@ port=$(sed -n 's/^GO_DB_PORT=//p' .env.portool 2>/dev/null || true)
 [ -n "$port" ] || { echo "mise run go:run: no GO_DB_PORT; run \\`mise run go:db\\` first" >&2; exit 1; }
 ALMANAC_CONFIG=almanac.go.toml DATABASE_URL="postgres://brined_almanac_go@127.0.0.1:$port/brined_almanac_go" go run ./cmd/brined-almanac
 """
+
+[tasks.site]
+description = "Build the website to dist/site and serve it locally"
+run = "go run ./cmd/site --out dist/site --serve 127.0.0.1:0"

@@ -1,0 +1,87 @@
+# What the loop page shows. site/loop.go checks it, and a mistake fails the build.
+# Write in our own words: the case is in a private repository, so nothing here quotes it.
+# Dates are UTC.
+
+[[lap]]
+title = "First lap: a real bug"
+
+[[lap.step]]
+date = 2026-11-10
+who = "code"
+what = "Almanac notices 7 failed calls to the bot's scheduling tool and files them as one issue."
+left = "An issue"
+
+[[lap.step]]
+date = 2026-11-11
+who = "model"
+what = "A model triages it and finds the cause: the bot was copying a field from the tool's output back into its input."
+left = "A comment with the evidence"
+
+[[lap.step]]
+date = 2026-11-12
+who = "me"
+what = "The fix merges, and I close the issue as completed."
+left = "A merged pull request and a closed issue"
+
+[[lap]]
+title = "Second lap: nothing to build"
+
+[[lap.step]]
+date = 2026-11-21
+who = "code"
+what = "The same kind of failure shows up again, so almanac files a second report."
+left = "A new issue"
+
+[[lap.step]]
+date = 2026-12-07
+who = "model"
+what = "farmhand picks it up with nobody watching. This failure has a different, harmless cause, and the bot had already recovered. It recommends closing with no change."
+left = "A comment with a recommendation"
+
+[[lap.step]]
+date = 2026-12-09
+who = "me"
+what = "I close it as completed."
+left = "A closed issue"
+
+[[piece]]
+name = "almanac"
+state = "running"
+checked = 2026-12-24
+basis = "Its log shows scans finishing"
+doc = "docs/workflows.md"
+
+[[piece]]
+name = "farmhand leaving comments"
+state = "running"
+checked = 2026-12-24
+basis = "Its timers fired on schedule"
+doc = "docs/workflows.md#farmhand"
+
+[[piece]]
+name = "skift as the backlog for tasks"
+state = "running"
+checked = 2026-12-24
+basis = "I switched over on 2026-12-10"
+doc = "docs/roadmap.md"
+
+[[piece]]
+name = "farmhand claiming work from skift"
+state = "built, off"
+checked = 2026-12-24
+basis = "It's still set to read GitHub"
+doc = "docs/workflows.md#farmhand"
+
+[[piece]]
+name = "mill opening pull requests"
+state = "built, off"
+checked = 2026-12-24
+basis = "No repository is opted in"
+doc = "docs/mill-tick.md"
+
+[[piece]]
+name = "farmhand reading reports with no network or credentials"
+state = "planned"
+checked = 2026-12-24
+basis = "Tried once, on one report"
+doc = "docs/open-questions.md"
