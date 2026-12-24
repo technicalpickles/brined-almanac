@@ -41,11 +41,11 @@ Everything upstream's [core principles](https://github.com/steading-ai/almanac/b
 
 ## The backlog
 
-The backlog is [skift](https://github.com/steading-ai/skift), the task graph from Steading, the same family of projects as almanac. Until the move, it is taskwarrior, and every workflow that files today files there or to a GitHub issue.
+The backlog is [skift](https://github.com/steading-ai/skift), the task graph from Steading, the same family of projects as almanac. It replaced taskwarrior on 2026-12-10. A workflow that files today files there or to a GitHub issue.
 
 skift gives both sides what they need. Almanac files a finding as a node in the target's project, and an `Ask` as a node that only a person can take, which agents can't claim. A worker asks for the ready set, claims one node with a lease, and releases it when it stops. Two workers can't hold the same node, and a node blocked on another waits. Upstream's skift tracker ([steading-ai/almanac#42](https://github.com/steading-ai/almanac/pull/42)) and `Resolve` effect ([#33](https://github.com/steading-ai/almanac/pull/33)) carry the writes, and every node almanac files has an `almanac-key:` label, so a rerun never files it twice.
 
-The move is a one-shot import, [dotfiles#152](https://github.com/technicalpickles/dotfiles/pull/152), which maps each taskwarrior project to a skift project and gives the tasks almanac filed the same `almanac-key:` label the tracker looks for. It runs once skift is up on picklelab.
+The move was a one-shot import, [dotfiles#152](https://github.com/technicalpickles/dotfiles/pull/152), which mapped each taskwarrior project to a skift project and gave the tasks almanac filed the same `almanac-key:` label the tracker looks for. It ran on 2026-12-10.
 
 A workflow that only writes goes through almanac's `Tracker` trait and never knows where its finding lands. A workflow that reads the backlog, such as task-reconciler, reads skift directly. This almanac serves one operator with one backlog, and an interface over the read side would have one implementation.
 
