@@ -326,19 +326,19 @@ steps:
           {{.NodeRef}}. mill then marks {{.NodeRef}} done at its next run, merged
           or not, and every alert on it leaves the backlog.
 
-          If you won't merge, either of these closes the pull request and
-          deletes its branch:
+          If you won't merge, close the pull request and delete its branch, then
+          do one of these:
 
           - To try again, run `mill restart {{.NodeRef}}`, then complete this
             node. That approves nothing, and no new run starts until you do it.
           - To turn the work down, close {{.NodeRef}}, then complete this node.
-            mill acts at its next sweep or run of {{.NodeRef}}, not at once.
 
-          Don't drop this node. Under `mill work` that leaves {{.NodeRef}} open
-          and stuck, after a restart too. Reopening this node undoes it.
+          Don't drop this node. That leaves {{.NodeRef}} open and stuck, after a
+          restart too. Reopening this node undoes it.
 
-          At a `mill run` prompt, merge, then answer y. Any other answer also
-          marks {{.NodeRef}} done, and leaves the pull request open.
+          At a `mill run` prompt, merge, then answer y. Any other answer turns
+          the work down: {{.NodeRef}} stays open and blocked, and so does the
+          pull request.
 
           {{artifact "audit-report" | head 80}}
       deny_result: A person answered no. The pull request was left open and not merged by this run, so its alerts are not fixed.

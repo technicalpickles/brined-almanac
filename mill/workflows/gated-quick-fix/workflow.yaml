@@ -150,12 +150,15 @@ steps:
           Then merge, and complete THIS node, not {{.NodeRef}}. mill marks
           {{.NodeRef}} done at its next run, merged or not.
 
-          If you won't merge, either of these closes the pull request and
-          deletes its branch:
+          If you won't merge, close the pull request and delete its branch, then
+          do one of these:
 
           - To try again, run `mill restart {{.NodeRef}}`, then complete this
             node. That approves nothing.
           - To turn the work down, close {{.NodeRef}}, then complete this node.
+
+          Don't drop this node. That leaves {{.NodeRef}} open and stuck.
+          Reopening this node undoes it.
       deny_result: A person answered no. The pull request was left open and not merged by this run.
     evidence: gate
     timeout: 168h

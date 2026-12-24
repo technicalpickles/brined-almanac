@@ -2,5 +2,5 @@
 # /etc/mise/config.toml and installs them as root, so nothing mill runs can replace them.
 [tools]
 node = "24.22.1"
-"github:steading-ai/mill" = "0.3.0"
-"github:steading-ai/skift" = "0.5.3"
+"github:steading-ai/mill" = "0.4.0"
+"github:steading-ai/skift" = "0.6.0"

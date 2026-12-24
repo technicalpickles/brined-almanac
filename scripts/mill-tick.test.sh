@@ -8,7 +8,7 @@ set -euo pipefail
 # The stub mill refuses the arguments real mill refuses. The last section builds real mill at the
 # commit below and holds the stub, and the tick's own command, against it. Real mill only ever sees
 # sockets that don't exist. Without Go or a network that section is skipped, and says so loudly.
-MILL_COMMIT=f928e07
+MILL_COMMIT=2a5fd66
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$here/.." && pwd)

@@ -57,9 +57,22 @@ A run that reaches the six hours is stopped like any other ([below](#when-a-tick
 
 A run ends well when the node is closed or waits at the workflow's gate. Every other run counts as bad, whatever the cause. That includes a run you stopped, a finished run whose node skift couldn't show afterwards, and a run on a Mac that slept past a limit, because the limits go by the clock on the wall.
 
+**If you turn a run down.** Close the pull request and delete its branch yourself, because mill's store in the VM runs without the worker that does that. Then one of these:
+
+- **To give the work up,** close the node, then complete the gate. Until the node is closed, the tick takes no other ordinary node in that repository.
+- **To try again,** restart the run while it still waits at the gate, then complete the gate. The next tick starts fresh. `mill restart` exits 1 because there is no worker to ask about the branch, but the old run is ended all the same.
+
+  ```bash
+  orb -m mill-runner -u mill bash -c '. /etc/mill-tick/skift.env; mill restart <node> --project <project> --skift-address "$SKIFT_ADDRESS"'
+  ```
+
+Don't drop the gate. A dropped gate still blocks its node, so nothing takes the node again. If its edge is removed too, the next run of the node leaves a comment and fails, and the node stays open. `mill restart` refuses a run that has failed, so drop that node and file it again.
+
 At the workflow's gate mill exits, and the node is blocked until a person answers. Until then the tick refuses the repository, even if the backlog has a newer finding for it. An ordinary node's gate holds back other ordinary nodes there, and no finding. After the answer, a later tick resumes the run, and mill closes the node. almanac files no second finding while one is open, but if the backlog does have a newer one, the tick takes that one, and never goes back to the older node. The older node stays open with its gate answered, so close it by hand once its pull request is merged.
 
 When a step runs out of retries, mill parks the run: it files a gate of its own that asks a person what to do, and exits 0. The node is blocked the same way, but the tick logs the run as `parked`, exits 1 and counts it as bad.
+
+When mill can't go on with a node at all, because its project has no repository or the workflow is missing, the run fails and mill files a gate labelled `mill-blocked`. Before 0.4.0 it placed a hold. Fix the cause, then complete the gate. mill can keep its lease on the node after that until it expires, 15 minutes by default.
 
 To let a node past the three-run limit, move `ticks.jsonl` aside once you know why it failed. A new finding for the same repository starts from zero.
 

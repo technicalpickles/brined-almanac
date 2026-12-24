@@ -231,17 +231,17 @@ read, Metadata read): add it on the App's page, then accept the change on the in
 ### 1. Give the VM access to skift (brined-almanac#108)
 
 1. Decide the identity. The recommendation is a tailnet node for the VM, bound to a skift principal of its own, so its writes have their own name and can be cut off without touching the Mac. Two limits to know first:
-   - `skift admin bootstrap` in 0.5.3 only makes `user` principals, and a `user` may complete, drop and hold any node. farmhand's code never does, but skift wouldn't stop it. An `agent` principal is limited to the node it holds, and farmhand's calls work as one (checked 2026-12-15 on a throwaway skift). Making one needs a change in skift.
+   - Make it an `agent` principal, which `skift admin bootstrap` does with `--kind agent` since 0.5.4. A `user` may complete, drop and hold any node. farmhand's code never does, but skift wouldn't stop it. An agent is limited to the node it holds, and farmhand's calls work as one (checked 2026-12-15 on a throwaway skift).
    - skift knows the VM by its tailnet node, so every process on the VM has that access, the model's session included ([open question](../open-questions.md#is-comment-only-enough-for-farmhand-on-untrusted-input)).
 2. Install Tailscale in the VM and join it with a tagged, single-use auth key. Allow that tag to reach skift and nothing else on the tailnet. The VM's firewall still refuses skift until it has the opening described above.
 3. On the VM, print its stable id: `tailscale status --json | jq -r .Self.ID`.
 4. On the skift host, bind it. Use a uid no other principal has: reusing one binds the VM to that principal. The command needs skift's database URL, as [skift's deploying guide](https://github.com/steading-ai/skift/blob/main/docs/deploying.md#serve-callers-on-other-machines) shows.
 
    ```bash
-   skift admin bootstrap <unused uid> technicalpickles --tailscale-node <stable id>
+   skift admin bootstrap --kind agent --tailscale-node <stable id> <unused uid> technicalpickles
    ```
 
-5. Pin skift in `runner/mise.toml`, through a PR: `"github:steading-ai/skift" = "0.5.3"`. The first tick that reads skift installs it.
+5. Pin skift in `runner/mise.toml`, through a PR, at the version the server runs. The first tick that reads skift installs it.
 6. In the VM as `runner`, add skift's address to `~/.config/almanac-runner/env`. `scripts/runner-vm-bootstrap` keeps this line and the one in the next part when it rewrites the file.
 
    ```bash
