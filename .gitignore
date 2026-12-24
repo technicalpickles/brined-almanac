@@ -6,3 +6,4 @@ target/
 .env.portool
 __pycache__/
 .scratch/
+dist/
