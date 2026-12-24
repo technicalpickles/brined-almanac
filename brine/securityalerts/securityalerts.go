@@ -17,7 +17,7 @@ import (
 )
 
 // Model is the workflow, as data the engine runs and the checker proves.
-var Model = Define("security_alerts",
+var Model = Define("security-alerts",
 	Intent("File one task per repository with overdue security alerts, and one for repositories where alerts are off."),
 	On(brine.SecurityAlertFinding),
 	Key(subject),

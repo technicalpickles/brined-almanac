@@ -66,7 +66,7 @@ func TestTheRustChildSeesOnlyPathAndLiveMode(t *testing.T) {
 		t.Setenv(name, value)
 	}
 	dir, c := oneCase(t, "host.state.finding", stale, nil)
-	if err := os.WriteFile(filepath.Join(dir, "recording"), staleFiled(t, "host_state", "host-state: no report from mac"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "recording"), staleFiled(t, "host-state", "host-state: no report from mac"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	self, err := os.Executable()

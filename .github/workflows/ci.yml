@@ -1,8 +1,8 @@
 name: CI
 
+# Every pull request, so one stacked on another branch is checked too.
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
 

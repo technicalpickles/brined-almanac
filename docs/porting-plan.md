@@ -35,14 +35,14 @@ Out of scope: `puller/`, `checks/` and `scripts/` are shell and stay shell. `tie
 `go.mod` pins upstream almanac's `main` at `55b7b4a` as a pseudo-version, with no `replace` and nothing carried on top. The Go library has no tagged release. A change can be carried on a fork or through a `replace` to try it and prove it by running it (ADR 0001), and is then listed under "Carried changes" in `go-touch-points.md`.
 
 - **`Resolve` effect.** Every Go tracker implements it, but no Go workflow decides it yet. Rust's `recovered` and `resumed` kinds of `host.state.finding` are a gap: Go rejects them. When they port, add `compare` fixtures for both. The taskwarrior tracker's `Resolve` returns an error.
-- **Hyphenated workflow names.** The pinned upstream accepts them ([steading-ai/almanac#36](https://github.com/steading-ai/almanac/pull/36)). Go still uses underscores, and `compare` maps the three Rust names to them ([#60](https://github.com/technicalpickles/brined-almanac/pull/60), see go-touch-points.md).
+- **Hyphenated workflow names.** The pinned upstream accepts them ([steading-ai/almanac#36](https://github.com/steading-ai/almanac/pull/36)). Go uses Rust's names.
 - **Open:** whether the engine package is meant to be imported from outside the module.
 
 Issue [#35](https://github.com/steading-ai/almanac/issues/35) is open on steading-ai/almanac.
 
 ## Parity status
 
-Each unit above passed its ported Rust tests. Whether the whole binary behaves as Rust's does is tracked in [go-port-parity-plan.md](go-port-parity-plan.md). As of [#59](https://github.com/technicalpickles/brined-almanac/pull/59), `compare` replays 22 recorded events through both sides and compares runs, effects, filed bodies and tracker keys. As of [#60](https://github.com/technicalpickles/brined-almanac/pull/60), `compare` reports 0 of 22 disagreeing. It had reported 14, every one on the workflow name alone (`host-state` against `host_state`), and none on a body or a key. It now maps exactly those three Rust names to Go's, with no open entry in `docs/divergences.md`. Scans, write paths, the store and live traffic are not compared yet.
+Each unit above passed its ported Rust tests. Whether the whole binary behaves as Rust's does is tracked in [go-port-parity-plan.md](go-port-parity-plan.md). As of [#59](https://github.com/technicalpickles/brined-almanac/pull/59), `compare` replays 22 recorded events through both sides and compares runs, effects, filed bodies and tracker keys. As of [#60](https://github.com/technicalpickles/brined-almanac/pull/60), `compare` reports 0 of 22 disagreeing. It had reported 14, every one on the workflow name alone (`host-state` against `host_state`), and none on a body or a key. Go now uses Rust's names and scan order, with no open entry in `docs/divergences.md`. Scans, write paths, the store and live traffic are not compared yet.
 
 ## Order rationale
 
