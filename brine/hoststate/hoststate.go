@@ -1,6 +1,7 @@
 // Package hoststate files a task for each host check that has been failing long enough, and one
-// when a host's report stops arriving. It is the Go port of src/workflows/host_state.rs; the
-// rules for what is due live in the top-level hoststate package.
+// when a host's report stops arriving, and closes them once the outage is over. It is the Go port
+// of src/workflows/host_state.rs; the rules for what is due live in the top-level hoststate
+// package.
 package hoststate
 
 import (
@@ -14,18 +15,22 @@ import (
 
 // Model is the workflow, as data the engine runs and the checker proves.
 var Model = Define("host-state",
-	Intent("File one task for each host check that has been failing long enough, and one when a host's report stops arriving."),
+	Intent("File one task for each host check that has been failing long enough, and one when a host's report stops arriving. Close a check's tasks once it has been ok for an hour, and a host's stale tasks once its reports have been current for an hour."),
 	On(brine.HostStateFinding),
-	Key(subject),
-	May(Files),
+	Key(outage),
+	May(Files, Resolves),
 	Limits(PerHour(1000)),
 	Scan(brine.ScanHostState),
 
 	Observe("filing", "Find the project and the start", filing, brine.FileFinding, finding),
-	Decide("file", "What does the task say?",
+	Decide("file", "What does the task say, or which tasks are done?",
 		Rule("check", "A check failing long enough", finding.Is(brine.IsCheck),
 			File(target, Title("host-state: %s %s on %s since %s %s"), check, status, host, sinceDate, sinceTime).
 				With(ShowingText(body))),
+		Rule("recovered", "A check back to ok", finding.Is(brine.IsRecovered),
+			Resolve(target, Filed(outage), Title("host-state: %s ok on %s since %s %s"), check, host, sinceDate, sinceTime)),
+		Rule("resumed", "Reports arriving again", finding.Is(brine.IsResumed),
+			Resolve(target, Filed(outage), Title("host-state: reports from %s current since %s %s"), host, sinceDate, sinceTime)),
 		Rule("stale_since", "No report since a known time", finding.Is(brine.HasSince),
 			File(target, Title("host-state: no report from %s since %s %s"), host, sinceDate, sinceTime).
 				With(ShowingText(body))),
@@ -38,7 +43,7 @@ var Model = Define("host-state",
 // The facts a run reads. The event is clean but its body, which the host wrote.
 var (
 	finding = EventOf(brine.HostStateFinding)
-	subject = Field[hostile.Slug](finding, "subject")
+	outage  = Field[hostile.Slug](finding, "outage")
 	host    = Field[hostile.Slug](finding, "host")
 	check   = Field[*hostile.Slug](finding, "check")
 	status  = Field[*hostile.Slug](finding, "status")

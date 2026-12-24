@@ -207,6 +207,9 @@ func TestASinceThatDoesNotSplitAtTIsMalformed(t *testing.T) {
 		for _, since := range []string{"T", "2026-11-10T", "T14:50Z", "2026-11-10"} {
 			payload := firstEvent(t)
 			payload["kind"] = kind
+			if kind == "stale" {
+				delete(payload, "check")
+			}
 			payload["since"] = since
 			wantMalformed(t, payload, "/since")
 		}
@@ -216,6 +219,7 @@ func TestASinceThatDoesNotSplitAtTIsMalformed(t *testing.T) {
 func TestAStaleFindingWithoutSinceParses(t *testing.T) {
 	payload := firstEvent(t)
 	payload["kind"] = "stale"
+	delete(payload, "check")
 	delete(payload, "since")
 	if event, err := parse(t, payload); err != nil || event.Since != nil {
 		t.Fatalf("%+v %v", event, err)
@@ -315,16 +319,73 @@ type truth struct {
 
 func status(s int) truth { return truth{status: s} }
 
+type task struct {
+	outage string
+	open   bool
+}
+
+// tracked is what a replay did to the tracker: each task filed, and the minute of each recovery
+// and resume.
+type tracked struct {
+	seen                map[string]bool
+	tasks               []task
+	recoveries, resumes []int
+}
+
+func (tr *tracked) filed() int { return len(tr.tasks) }
+
+func (tr *tracked) open() int {
+	n := 0
+	for _, task := range tr.tasks {
+		if task.open {
+			n++
+		}
+	}
+	return n
+}
+
+// deliver is one delivery as almanac would handle it: a duplicate does nothing, a finding files,
+// and a recovery or a resume closes every open task its outage filed.
+func (tr *tracked) deliver(t *testing.T, found workflow.Found, minute int) {
+	t.Helper()
+	if tr.seen[found.DeliveryID] {
+		return
+	}
+	tr.seen[found.DeliveryID] = true
+	outage := field(t, found, "outage").(string)
+	switch field(t, found, "kind") {
+	case "recovered":
+		tr.recoveries = append(tr.recoveries, minute)
+	case "resumed":
+		tr.resumes = append(tr.resumes, minute)
+	default:
+		tr.tasks = append(tr.tasks, task{outage, true})
+		return
+	}
+	for i := range tr.tasks {
+		if tr.tasks[i].outage == outage {
+			tr.tasks[i].open = false
+		}
+	}
+}
+
+func (tr *tracked) want(t *testing.T, filed, open int) {
+	t.Helper()
+	if tr.filed() != filed || tr.open() != open {
+		t.Fatalf("filed %d and left %d open, want %d and %d: %+v", tr.filed(), tr.open(), filed, open, tr)
+	}
+}
+
 // tasksFiled replays minutes of a host whose one check follows at, with the collector writing
 // every 5 minutes as checks/collect does and a scan every 15, and counts the tasks filed.
 func tasksFiled(t *testing.T, minutes int, at func(m int) truth) int {
 	t.Helper()
-	return replay(t, minutes, at)
+	return replay(t, minutes, at).filed()
 }
 
 // replay is tasksFiled with almanac restarting at each minute in restarts. A restart keeps only
 // what the episodes file holds.
-func replay(t *testing.T, minutes int, at func(m int) truth, restarts ...int) int {
+func replay(t *testing.T, minutes int, at func(m int) truth, restarts ...int) *tracked {
 	t.Helper()
 	start := time.Date(2026, 11, 11, 8, 0, 0, 0, time.UTC)
 	dir := t.TempDir()
@@ -335,7 +396,7 @@ func replay(t *testing.T, minutes int, at func(m int) truth, restarts ...int) in
 		since  time.Time
 	}
 	reports := &brine.HostReports{Dir: dir, Episodes: state, Live: true}
-	filed := map[string]bool{}
+	tr := &tracked{seen: map[string]bool{}}
 	for m := range minutes {
 		at_ := start.Add(time.Duration(m) * time.Minute)
 		if slices.Contains(restarts, m) {
@@ -373,11 +434,11 @@ func replay(t *testing.T, minutes int, at func(m int) truth, restarts ...int) in
 		}
 		if m%15 == 7 && m > 15 {
 			for _, found := range reports.Scan(hosts(t), at_) {
-				filed[found.DeliveryID] = true
+				tr.deliver(t, found, m)
 			}
 		}
 	}
-	return len(filed)
+	return tr
 }
 
 func within(m, from, to int) bool { return m >= from && m < to }
@@ -641,9 +702,7 @@ func TestASecondMissingOutageAfterARestartFilesAgain(t *testing.T) {
 		}
 		return status(0)
 	}, 200)
-	if got != 2 {
-		t.Fatal(got)
-	}
+	got.want(t, 2, 0)
 }
 
 func TestARestartMidFlapFilesOnce(t *testing.T) {
@@ -653,13 +712,13 @@ func TestARestartMidFlapFilesOnce(t *testing.T) {
 		}
 		return status(0)
 	}, 155)
-	if got != 1 {
-		t.Fatal(got)
+	if got.filed() != 1 {
+		t.Fatalf("%+v", got)
 	}
 }
 
 func TestALiveBackfillBesideTheDaemonFilesAMissingOutageOnce(t *testing.T) {
-	healthy := `{"host":"mac","generated_at":"2026-11-10T15:00:00Z","interval_seconds":300,"checks":[{"name":"c","status":0,"since":"2026-11-10T10:00:00Z","output":""}]}`
+	healthy := `{"host":"mac","generated_at":"2026-11-10T15:00:00Z","interval_seconds":300,"checks":[]}`
 	dir := dirWith(t, map[string]string{"mac.json": healthy})
 	path := filepath.Join(t.TempDir(), "episodes.json")
 	daemon := &brine.HostReports{Dir: dir, Episodes: path, Live: true}
@@ -700,4 +759,151 @@ func TestAnEpisodesFileThatCannotBeReplacedStillFilesOncePerProcess(t *testing.T
 			t.Fatal("the file still holds no outage, but this process remembers one", minutes, got)
 		}
 	}
+}
+
+func outage(from, to int) func(int) truth {
+	return func(m int) truth {
+		if within(m, from, to) {
+			return status(2)
+		}
+		return status(0)
+	}
+}
+
+func silent(from, to int) func(int) truth {
+	return func(m int) truth {
+		if within(m, from, to) {
+			return truth{silent: true}
+		}
+		return status(0)
+	}
+}
+
+func TestACheckOkForOverTheHoldClosesItsTaskOnce(t *testing.T) {
+	got := replay(t, 300, outage(60, 110))
+	got.want(t, 1, 0)
+	if len(got.recoveries) != 1 || got.recoveries[0] <= 110+60 {
+		t.Fatalf("want one recovery over an hour after minute 110, got %v", got.recoveries)
+	}
+}
+
+func TestACheckOkForUnderTheHoldStaysOpen(t *testing.T) {
+	replay(t, 165, outage(60, 110)).want(t, 1, 1)
+}
+
+func TestAFlappingCheckClosesOnlyOnceItSettles(t *testing.T) {
+	flapping := func(m int) truth {
+		if within(m, 30, 300) && m%40 < 30 {
+			return status(2)
+		}
+		return status(0)
+	}
+	replay(t, 300, flapping).want(t, 1, 1)
+	replay(t, 480, flapping).want(t, 1, 0)
+}
+
+func TestARecoveryAfterARestartStillCloses(t *testing.T) {
+	replay(t, 300, outage(60, 110), 150).want(t, 1, 0)
+}
+
+func TestABreakAfterACloseFilesANewTask(t *testing.T) {
+	replay(t, 260, func(m int) truth {
+		if within(m, 60, 110) || m >= 200 {
+			return status(2)
+		}
+		return status(0)
+	}).want(t, 2, 1)
+}
+
+func TestACollectorBackForOverTheHoldClosesItsStaleTaskOnce(t *testing.T) {
+	got := replay(t, 480, silent(60, 120))
+	got.want(t, 1, 0)
+	after := slices.DeleteFunc(slices.Clone(got.resumes), func(m int) bool { return m <= 120 })
+	if len(after) != 1 || after[0] <= 120+60 {
+		t.Fatalf("want one resume over an hour after minute 120, got %v", got.resumes)
+	}
+	restarted := replay(t, 480, silent(60, 120), 150)
+	restarted.want(t, 1, 0)
+	if !slices.Equal(restarted.resumes, got.resumes) {
+		t.Fatalf("a restart moved the resume: %v, want %v", restarted.resumes, got.resumes)
+	}
+}
+
+func TestACollectorBackForUnderTheHoldStaysStale(t *testing.T) {
+	replay(t, 170, silent(60, 120)).want(t, 1, 1)
+}
+
+func TestACollectorThatStuttersBackClosesNothingUntilItSettles(t *testing.T) {
+	stutter := func(m int) truth {
+		if within(m, 60, 120) || within(m, 150, 200) {
+			return truth{silent: true}
+		}
+		return status(0)
+	}
+	replay(t, 270, stutter).want(t, 2, 2)
+	replay(t, 480, stutter).want(t, 2, 0)
+}
+
+func TestAnUnreadableReportThatIsFixedCloses(t *testing.T) {
+	replay(t, 480, func(m int) truth {
+		if within(m, 60, 120) {
+			return truth{invalid: true}
+		}
+		return status(0)
+	}).want(t, 1, 0)
+}
+
+func TestALaggingCopyHoldsTheRecoveryUntilTheLastBrokenScanIsAnHourOld(t *testing.T) {
+	dir := t.TempDir()
+	episodes := &hoststate.Episodes{}
+	at := func(clock string) time.Time {
+		parsed, err := time.Parse(time.RFC3339, "2026-11-11T"+clock+":00Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return parsed
+	}
+	for _, step := range []struct {
+		scan, generated, since string
+		status                 int
+		want                   []string
+	}{
+		{"14:00", "13:35", "12:00", 2, []string{"mac/c/2026-11-11T12:00Z"}},
+		// Ok for over an hour, but the 14:00 scan saw it broken, so a break now would continue
+		// that outage.
+		{"14:45", "14:40", "13:40", 0, nil},
+		{"15:05", "15:00", "13:40", 0, []string{"mac/c/ok/2026-11-11T13:40Z"}},
+	} {
+		report := fmt.Sprintf(`{"host":"mac","generated_at":%q,"interval_seconds":300,"checks":[{"name":"c","status":%d,"since":%q,"output":""}]}`,
+			at(step.generated).Format(time.RFC3339), step.status, at(step.since).Format(time.RFC3339))
+		if err := os.WriteFile(filepath.Join(dir, "mac.json"), []byte(report), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		previous := at(step.scan).Add(-15 * time.Minute)
+		found := brine.ScanFindings(hosts(t), dir, at(step.scan), &previous, episodes)
+		found = slices.DeleteFunc(found, func(f workflow.Found) bool { return field(t, f, "kind") == "resumed" })
+		if got := keys(found); !slices.Equal(got, step.want) {
+			t.Fatalf("at %s: %v, want %v", step.scan, got, step.want)
+		}
+	}
+}
+
+func TestAnEndingThatIsNotOkOrNamesTheWrongThingIsMalformed(t *testing.T) {
+	recovered := firstEvent(t)
+	recovered["kind"] = "recovered"
+	wantMalformed(t, recovered, "/status")
+
+	resumed := firstEvent(t)
+	resumed["kind"], resumed["status"] = "resumed", "ok"
+	wantMalformed(t, resumed, "/check")
+
+	stale := firstEvent(t)
+	stale["kind"] = "stale"
+	wantMalformed(t, stale, "/check")
+}
+
+func TestAFindingFromBeforeResolveHasNoOutageSoItIsMalformed(t *testing.T) {
+	payload := firstEvent(t)
+	delete(payload, "outage")
+	wantMalformed(t, payload, "/outage")
 }

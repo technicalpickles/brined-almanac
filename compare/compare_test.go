@@ -159,7 +159,7 @@ func TestAMissingRecordingSaysHowToMakeOne(t *testing.T) {
 	}
 }
 
-const stale = `{"kind": "stale", "project": "brined-almanac", "subject": "mac.stale", "host": "mac",
+const stale = `{"kind": "stale", "project": "brined-almanac", "subject": "mac.stale", "outage": "mac.stale", "host": "mac",
   "check": null, "status": null, "since": null, "body": "no report from mac"}`
 
 // staleFiled is what the Go side runs stale to, written as the Rust binary would print it.
