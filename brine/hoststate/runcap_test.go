@@ -19,7 +19,7 @@ func TestTheThousandAndFirstRunInAnHourIsHeld(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := captest.Overrun(t, w, 1001, func(i int) json.RawMessage {
-		fields["subject"] = fmt.Sprintf("mac%d.gh-auth.2026-11-10T14:50Z", i)
+		fields["outage"] = fmt.Sprintf("mac%d.gh-auth", i)
 		raw, err := json.Marshal(fields)
 		if err != nil {
 			t.Fatal(err)

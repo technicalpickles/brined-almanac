@@ -1,0 +1,11 @@
+{
+  "kind": "resumed",
+  "project": "brined-almanac",
+  "subject": "mac.stale.ok.2026-11-10T16:05Z",
+  "outage": "mac.stale",
+  "host": "mac",
+  "check": "gh-auth",
+  "status": "ok",
+  "since": "2026-11-10T16:05Z",
+  "body": ""
+}

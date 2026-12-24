@@ -123,17 +123,17 @@ func TestTheModelDeclaresWhatRustDoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w.RunsPerHour() != 1000 || !slices.Equal(w.May(), []effect.Kind{effect.KindFile}) || w.Kind() != "host.state.finding" {
+	if w.RunsPerHour() != 1000 || !slices.Equal(w.May(), []effect.Kind{effect.KindFile, effect.KindResolve}) || w.Kind() != "host.state.finding" {
 		t.Fatalf("runs %d, may %v, kind %s", w.RunsPerHour(), w.May(), w.Kind())
 	}
-	if w.Intent() != "File one task for each host check that has been failing long enough, and one when a host's report stops arriving." {
+	if w.Intent() != "File one task for each host check that has been failing long enough, and one when a host's report stops arriving. Close a check's tasks once it has been ok for an hour, and a host's stale tasks once its reports have been current for an hour." {
 		t.Fatal(w.Intent())
 	}
 	identity, err := w.Identify(scanned(t, map[string]string{"mac.json": critical(t)}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if identity.Key != "mac.gh-auth.2026-11-10T14:50Z" {
+	if identity.Key != "mac.gh-auth" {
 		t.Fatalf("key %q", identity.Key)
 	}
 }
@@ -159,6 +159,8 @@ func TestEveryEndingHasAWorldThatReachesIt(t *testing.T) {
 	for _, e := range hoststate.Model.Endings() {
 		endings = append(endings, e.Step+"/"+e.Rule)
 	}
+	// The two that close a task are in TestAnEndingResolvesWhatItsOutageFiled.
+	endings = slices.DeleteFunc(endings, func(e string) bool { return e == "file/recovered" || e == "file/resumed" })
 	if len(endings) != len(worlds) {
 		t.Fatalf("model endings %v", endings)
 	}
@@ -186,6 +188,57 @@ func TestEveryEndingHasAWorldThatReachesIt(t *testing.T) {
 				t.Errorf("body %s", got)
 			}
 		})
+	}
+}
+
+func TestAnEndingResolvesWhatItsOutageFiled(t *testing.T) {
+	dir := t.TempDir()
+	healthy := func(at time.Time) {
+		report := strings.NewReplacer(`"status": 2`, `"status": 0`, "2026-11-10T14:50:00Z", "2026-11-10T13:30:00Z",
+			"2026-11-10T15:00:00Z", at.Format(time.RFC3339)).Replace(critical(t))
+		if err := os.WriteFile(filepath.Join(dir, "mac.json"), []byte(report), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	episodes := &rules.Episodes{}
+	scanAt := func(at time.Time) []workflow.Found {
+		healthy(at)
+		previous := at.Add(-15 * time.Minute)
+		return brine.ScanFindings(hosts(t), dir, at, &previous, episodes)
+	}
+	if found := scanAt(now); len(found) != 1 {
+		t.Fatalf("%+v", found)
+	}
+	if found := scanAt(now.Add(time.Hour)); len(found) != 1 {
+		t.Fatalf("current for exactly the hold is not over it: %+v", found)
+	}
+	found := scanAt(now.Add(61 * time.Minute))
+	wants := []struct{ id, end, filed, evidence string }{
+		{"mac/gh-auth/ok/2026-11-10T13:30Z", "file/recovered", "mac.gh-auth", "host-state: gh-auth ok on mac since 2026-11-10 13:30Z"},
+		{"mac/stale/ok/2026-11-10T15:00Z", "file/resumed", "mac.stale", "host-state: reports from mac current since 2026-11-10 15:00Z"},
+	}
+	if len(found) != len(wants) {
+		t.Fatalf("%+v", found)
+	}
+	w, err := hoststate.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range wants {
+		ended, err := w.Walk(context.Background(), walktest.Cx{}, found[i].Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found[i].DeliveryID != want.id || ended.Step+"/"+ended.Rule != want.end || len(ended.Decided.Effects) != 1 {
+			t.Fatalf("%s ended %s/%s with %+v", found[i].DeliveryID, ended.Step, ended.Rule, ended.Decided.Effects)
+		}
+		resolve, ok := ended.Decided.Effects[0].(effect.Resolve)
+		if !ok {
+			t.Fatalf("want a Resolve, got %T", ended.Decided.Effects[0])
+		}
+		if key, _ := resolve.Item.FiledUnder(); key != want.filed || resolve.Evidence.String() != want.evidence || resolve.Target.String() != "task:brined-almanac" {
+			t.Errorf("%s closes what %q filed in %s on %q", want.id, key, resolve.Target, resolve.Evidence)
+		}
 	}
 }
 

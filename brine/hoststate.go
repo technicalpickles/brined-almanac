@@ -109,22 +109,25 @@ func (r *HostReports) Scan(hosts hoststate.Hosts, now time.Time) []workflow.Foun
 	return found
 }
 
-// FindingKind is whether a finding is a failing check or a host gone quiet.
+// FindingKind is whether a finding is a failing check, a host gone quiet, or the end of either: a
+// check back to ok, or a host reporting again.
 type FindingKind struct {
 	hostile.Closed
 	name string
 }
 
 var (
-	KindCheck = FindingKind{name: "check"}
-	KindStale = FindingKind{name: "stale"}
+	KindCheck     = FindingKind{name: "check"}
+	KindStale     = FindingKind{name: "stale"}
+	KindRecovered = FindingKind{name: "recovered"}
+	KindResumed   = FindingKind{name: "resumed"}
 )
 
 func (k FindingKind) String() string { return k.name }
 
 func (k FindingKind) MarshalText() ([]byte, error) { return []byte(k.name), nil }
 
-// UnmarshalJSON refuses any kind but check and stale, so the payload is malformed at /kind.
+// UnmarshalJSON refuses any kind but the four above, so the payload is malformed at /kind.
 func (k *FindingKind) UnmarshalJSON(data []byte) error {
 	var name string
 	if err := json.Unmarshal(data, &name); err != nil {
@@ -135,6 +138,10 @@ func (k *FindingKind) UnmarshalJSON(data []byte) error {
 		*k = KindCheck
 	case KindStale.name:
 		*k = KindStale
+	case KindRecovered.name:
+		*k = KindRecovered
+	case KindResumed.name:
+		*k = KindResumed
 	default:
 		return errors.New("not a finding kind")
 	}
@@ -142,11 +149,14 @@ func (k *FindingKind) UnmarshalJSON(data []byte) error {
 }
 
 // HostFinding is one host-state finding. Body is a check's output line, which the host wrote,
-// so it stays hostile. Since is YYYY-MM-DDTHH:MMZ, and a stale finding may have none.
+// so it stays hostile. Since is YYYY-MM-DDTHH:MMZ, and a stale finding may have none. Outage is
+// <host>.<check> or <host>.stale, the same for every outage of one check, so a recovery can close
+// what each of them filed.
 type HostFinding struct {
 	Type    FindingKind        `json:"kind"`
 	Project hostile.Slug       `json:"project"`
 	Subject hostile.Slug       `json:"subject"`
+	Outage  hostile.Slug       `json:"outage"`
 	Host    hostile.Slug       `json:"host"`
 	Check   *hostile.Slug      `json:"check"`
 	Status  *hostile.Slug      `json:"status"`
@@ -157,27 +167,54 @@ type HostFinding struct {
 func (HostFinding) Kind() string        { return "host.state.finding" }
 func (HostFinding) AlsoKinds() []string { return nil }
 
-// Parse requires check, status and since on a check finding, a project that is a taskwarrior
-// project, and a since, when present, that splits at T, as Rust's parse does.
+// Parse requires a check on a check or recovered finding and refuses one on the others, requires
+// status and since on all but a stale finding, and a status of ok on a recovered or resumed one. The
+// project must be a taskwarrior project, and a since, when present, must split at T. Rust's parse
+// has the same rules.
 func (e *HostFinding) Parse(p *wire.Payload) {
 	e.Type = wire.Member[FindingKind](p, "/kind")
 	e.Project = wire.Field[hostile.Slug](p, "/project")
 	_ = wire.Field[taskProject](p, "/project")
-	if e.Type == KindCheck {
+	if e.Type == KindCheck || e.Type == KindRecovered {
 		check := wire.Field[hostile.Slug](p, "/check")
+		e.Check = &check
+	} else {
+		_ = wire.OptionalField[absent](p, "/check")
+	}
+	if e.Type != KindStale {
 		status := wire.Field[hostile.Slug](p, "/status")
 		since := wire.Field[hostile.Slug](p, "/since")
+		if e.Type != KindCheck {
+			_ = wire.Field[statusOK](p, "/status")
+		}
 		_ = wire.Field[splitsAtT](p, "/since")
-		e.Check, e.Status, e.Since = &check, &status, &since
+		e.Status, e.Since = &status, &since
 	} else {
-		e.Check = wire.OptionalField[hostile.Slug](p, "/check")
 		e.Status = wire.OptionalField[hostile.Slug](p, "/status")
 		e.Since = wire.OptionalField[hostile.Slug](p, "/since")
 		_ = wire.OptionalField[splitsAtT](p, "/since")
 	}
 	e.Subject = wire.Field[hostile.Slug](p, "/subject")
+	e.Outage = wire.Field[hostile.Slug](p, "/outage")
 	e.Host = wire.Field[hostile.Slug](p, "/host")
 	e.Body = p.Text("/body")
+}
+
+// absent decodes nothing, so an optional field of it refuses any value but null.
+type absent bool
+
+func (*absent) UnmarshalJSON([]byte) error { return errors.New("not allowed here") }
+
+// statusOK decodes only "ok".
+type statusOK bool
+
+func (v *statusOK) UnmarshalJSON(raw []byte) error {
+	var status string
+	if err := json.Unmarshal(raw, &status); err != nil || status != hoststate.StatusOK.String() {
+		return errors.New("not ok")
+	}
+	*v = true
+	return nil
 }
 
 // taskProject decodes only a slug that is a taskwarrior project, so a parser can refuse any
@@ -265,20 +302,26 @@ func fileFinding(_ context.Context, _ workflow.Lookup, e HostFinding) (Filing, e
 	return FilingOf(e)
 }
 
-func isCheck(e HostFinding) bool  { return e.Type == KindCheck }
-func hasSince(e HostFinding) bool { return e.Since != nil }
+func isCheck(e HostFinding) bool     { return e.Type == KindCheck }
+func isRecovered(e HostFinding) bool { return e.Type == KindRecovered }
+func isResumed(e HostFinding) bool   { return e.Type == KindResumed }
+func hasSince(e HostFinding) bool    { return e.Since != nil }
 
 var (
 	HostStateFinding = vocab.Event[HostFinding](Vocabulary, "brine.host_finding",
-		"a host check has been failing, or a host's report stopped arriving")
+		"a host check has been failing or is ok again, or a host's report stopped arriving or is back")
 	FileFinding = vocab.Observer(Vocabulary, "brine.file_finding",
 		"the project a host finding files to, and when it started", fileFinding)
 	IsCheck = vocab.Predicate(Vocabulary, "brine.is_check",
 		"the finding is a failing check", isCheck)
+	IsRecovered = vocab.Predicate(Vocabulary, "brine.is_recovered",
+		"the finding is a check that has been ok for an hour", isRecovered)
+	IsResumed = vocab.Predicate(Vocabulary, "brine.is_resumed",
+		"the finding is a host whose reports have been current for an hour", isResumed)
 	HasSince = vocab.Predicate(Vocabulary, "brine.has_since",
 		"the finding says when it started", hasSince)
 	ScanHostState = vocab.Scan(Vocabulary, "brine.host_state",
-		"host checks failing long enough to file, and hosts whose reports stopped",
+		"host checks failing long enough to file, hosts whose reports stopped, and the recovery of either",
 		scanHostState, needsHosts, needsHostReports)
 )
 
@@ -299,9 +342,10 @@ func scanHostState(_ context.Context, scanner *workflow.Scanner) ([]workflow.Fou
 	return reports.Scan(hosts, now), nil
 }
 
-// ScanFindings is one event per due finding, its delivery ID the finding's key. A file in dir
-// that no declared host owns is logged and files nothing. previous is when this process last
-// scanned.
+// ScanFindings is one event per due finding, its delivery ID the finding's key, one per check back
+// to ok for longer than the hold, and one per host whose reports have been current for longer than
+// it. A file in dir that no declared host owns is logged and files nothing. previous is when this
+// process last scanned.
 func ScanFindings(hosts hoststate.Hosts, dir string, now time.Time, previous *time.Time, episodes *hoststate.Episodes) []workflow.Found {
 	trusted := hoststate.ScanGapIsTrusted(previous, now)
 	var out []workflow.Found
@@ -315,11 +359,18 @@ func ScanFindings(hosts hoststate.Hosts, dir string, now time.Time, previous *ti
 		}
 		found := hoststate.Candidates(host, read, now, trusted)
 		episodes.ContinueOutages(found, now)
-		episodes.NoteRead(host.Name, read, now)
 		for _, finding := range found {
 			if finding.IsDue(now) {
 				out = append(out, workflow.Scanned[HostFinding](finding.Key(), payloadOf(host, finding)))
 			}
+		}
+		for _, check := range hoststate.Recovered(read, now) {
+			if !episodes.Holds(host.Name, check.Name, now) {
+				out = append(out, ending(host, KindRecovered, check.Name, check.Since))
+			}
+		}
+		if since, ok := episodes.Resumed(host.Name, read, now); ok {
+			out = append(out, ending(host, KindResumed, staleCheck, since))
 		}
 	}
 	if entries, err := os.ReadDir(dir); err == nil {
@@ -352,11 +403,39 @@ func declared(hosts hoststate.Hosts, file string) bool {
 	return false
 }
 
+// staleCheck stands where a check's name would in the key of a host's stale outage. No check can
+// have the name.
+const staleCheck = "stale"
+
+func outageOf(host hoststate.Host, check string) string { return host.Name + "." + check }
+
+// ending is the event that an outage of check is over: ok since then, for longer than the hold.
+func ending(host hoststate.Host, kind FindingKind, check string, since time.Time) workflow.Found {
+	at := hoststate.IsoMinute(since)
+	id := fmt.Sprintf("%s/%s/ok/%s", host.Name, check, at)
+	payload := map[string]any{
+		"kind":    kind.String(),
+		"project": host.Project.String(),
+		"subject": strings.ReplaceAll(id, "/", "."),
+		"outage":  outageOf(host, check),
+		"host":    host.Name,
+		"check":   nil,
+		"status":  hoststate.StatusOK.String(),
+		"since":   at,
+		"body":    "",
+	}
+	if kind == KindRecovered {
+		payload["check"] = check
+	}
+	return workflow.Scanned[HostFinding](id, encoded(payload))
+}
+
 func payloadOf(host hoststate.Host, finding hoststate.Finding) json.RawMessage {
 	payload := map[string]any{
 		"kind":    "stale",
 		"project": host.Project.String(),
 		"subject": strings.ReplaceAll(finding.Key(), "/", "."),
+		"outage":  outageOf(host, staleCheck),
 		"host":    host.Name,
 		"check":   nil,
 		"status":  nil,
@@ -367,11 +446,16 @@ func payloadOf(host hoststate.Host, finding hoststate.Finding) json.RawMessage {
 	case *hoststate.CheckFinding:
 		payload["kind"] = "check"
 		payload["check"] = f.Check
+		payload["outage"] = outageOf(host, f.Check)
 		payload["status"] = f.Status.String()
 		payload["since"] = hoststate.IsoMinute(f.Since)
 	case *hoststate.StaleFinding:
 		payload["since"] = hoststate.IsoMinute(f.Since)
 	}
+	return encoded(payload)
+}
+
+func encoded(payload map[string]any) json.RawMessage {
 	out, err := json.Marshal(payload)
 	if err != nil {
 		panic(err)

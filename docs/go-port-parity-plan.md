@@ -12,7 +12,7 @@ Status at `go-port` `5c30769`:
 - Every disagreement is listed in `docs/divergences.md`, and a test fails on an unlisted one (`divergences`, [#56](https://github.com/technicalpickles/brined-almanac/pull/56), hardened in [#58](https://github.com/technicalpickles/brined-almanac/pull/58)).
 - The 4 parse gaps are closed. brined's parsers refuse at parse what Rust's refuse ([#59](https://github.com/technicalpickles/brined-almanac/pull/59)).
 - `compare` was 0 of 22 on events alone. Go uses Rust's workflow names, so nothing is normalised (2026-12-24).
-- `compare` now also covers run keys, what a resolve closes, and all three scans, and reports 10 of 33. Every difference belongs to one of three known gaps in `docs/divergences.md`: host-state recovery, the host-state run key, and security-alerts asking skift.
+- `compare` now also covers run keys, what a resolve closes, and all three scans, and reports 2 of 37. Both belong to the one known gap in `docs/divergences.md`: security-alerts asking skift.
 - Write paths, the persistent store and live traffic are not compared yet. Neither is what a scan does besides find things: shipping transcripts, and settling Bugsink issues closed on GitHub.
 
 ## What "parity" means here

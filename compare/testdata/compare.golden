@@ -5,27 +5,21 @@ agree     bugsink.issue.unaddressed/first: queued, "bugsink-issues" ran [file "B
 agree     bugsink.issue.unaddressed/no-surfaces: rejected
 agree     bugsink.issue.unaddressed/other-service: queued, "bugsink-issues" ran [file "Brent: pickleclaw/exec mcp-timeout (14 events)" to "technicalpickles/pickleclaw"]
 agree     bugsink.issue.unaddressed/regressed: queued, "bugsink-issues" ran [file "Brent: brineworks/triage_apply mcp-timeout regressed (14 events)" to "technicalpickles/brineworks"]
-DISAGREE  host.state.finding/check-critical
-          run key: rust "host-state=mac.gh-auth", go "host-state=mac.gh-auth.2026-11-10T14:50Z"
-DISAGREE  host.state.finding/check-dotted-project
-          run key: rust "host-state=picklelab.gh-auth", go "host-state=picklelab.gh-auth.2026-11-10T14:50Z"
-DISAGREE  host.state.finding/check-warning
-          run key: rust "host-state=mac.disk", go "host-state=mac.disk.2026-11-10T14:50Z"
+agree     host.state.finding/check-critical: queued, "host-state" ran [file "host-state: gh-auth critical on mac since 2026-11-10 14:50Z" to "task:brined-almanac"]
+agree     host.state.finding/check-dotted-project: queued, "host-state" ran [file "host-state: gh-auth critical on picklelab since 2026-11-10 14:50Z" to "task:home.lab"]
+agree     host.state.finding/check-warning: queued, "host-state" ran [file "host-state: disk warning on mac since 2026-11-10 14:50Z" to "task:brined-almanac"]
+agree     host.state.finding/check-without-outage: rejected
 agree     host.state.finding/check-without-status: rejected
 agree     host.state.finding/kind-unknown: rejected
 agree     host.state.finding/project-not-taskwarrior: rejected
-DISAGREE  host.state.finding/recovered
-          ingest: rust "queued", go "rejected"
-          run key: rust "host-state=mac.gh-auth", go (none)
-          runs: rust "host-state" ran [resolve "host-state: gh-auth ok on mac since 2026-11-10 16:05Z" to "task:brined-almanac"], go (no run)
-DISAGREE  host.state.finding/resumed
-          ingest: rust "queued", go "rejected"
-          run key: rust "host-state=mac.stale", go (none)
-          runs: rust "host-state" ran [resolve "host-state: reports from mac current since 2026-11-10 16:05Z" to "task:brined-almanac"], go (no run)
+agree     host.state.finding/recovered-not-ok: rejected
+agree     host.state.finding/recovered: queued, "host-state" ran [resolve "host-state: gh-auth ok on mac since 2026-11-10 16:05Z" to "task:brined-almanac"]
+agree     host.state.finding/resumed-with-check: rejected
+agree     host.state.finding/resumed: queued, "host-state" ran [resolve "host-state: reports from mac current since 2026-11-10 16:05Z" to "task:brined-almanac"]
 agree     host.state.finding/since-without-date: rejected
 agree     host.state.finding/stale-never: queued, "host-state" ran [file "host-state: no report from mac" to "task:brined-almanac"]
-DISAGREE  host.state.finding/stale-since
-          run key: rust "host-state=mac.stale", go "host-state=mac.stale.2026-11-10T14:29Z"
+agree     host.state.finding/stale-since: queued, "host-state" ran [file "host-state: no report from mac since 2026-11-10 14:29Z" to "task:brined-almanac"]
+agree     host.state.finding/stale-with-check: rejected
 agree     security.alert.finding/coverage: queued, "security-alerts" ran [file "security-alerts: alerts are off on 2 repositories" to "task:brined-almanac"]
 agree     security.alert.finding/kind-unknown: rejected
 agree     security.alert.finding/overdue-every-severity: queued, "security-alerts" ran [file "security-alerts: 21 overdue on technicalpickles/dotfiles (1 critical, 2 high, 3 medium, 5 unknown, 4 low, 6 secret)" to "task:dotfiles"]
@@ -34,21 +28,8 @@ agree     security.alert.finding/overdue: queued, "security-alerts" ran [file "s
 agree     security.alert.finding/project-not-taskwarrior: rejected
 agree     scan/bugsink-issues/files-the-loud-issue-and-its-regression: 3 scan(s), 3 finding(s), 2 run(s)
 agree     scan/bugsink-issues/no-event-times: 1 scan(s), 1 finding(s), 1 run(s)
-DISAGREE  scan/host-state/check-recovers-and-breaks-again
-          scan 1 finding "box/timer/2026-11-11T11:00Z" run key: rust "host-state=box.timer", go "host-state=box.timer.2026-11-11T11:00Z"
-          scan 1 finding "box/timer/2026-11-11T11:00Z" payload: outage is rust only
-          scan 2 found: rust only "box/timer/ok/2026-11-11T12:30Z"
-          scan 2 found: rust only "box/stale/ok/2026-11-11T12:00Z"
-          scan 2 runs: rust "host-state" ran [resolve "host-state: timer ok on box since 2026-11-11 12:30Z" to "task:homelab"]; "host-state" ran [resolve "host-state: reports from box current since 2026-11-11 12:00Z" to "task:homelab"], go (no run)
-          scan 3 found: rust only "box/stale/ok/2026-11-11T12:00Z"
-          scan 3 finding "box/timer/2026-11-11T14:30Z" run key: rust "host-state=box.timer", go "host-state=box.timer.2026-11-11T14:30Z"
-          scan 3 finding "box/timer/2026-11-11T14:30Z" payload: outage is rust only
-DISAGREE  scan/host-state/reports-stop-and-resume
-          scan 4 finding "box/stale/2026-11-11T12:00Z" run key: rust "host-state=box.stale", go "host-state=box.stale.2026-11-11T12:00Z"
-          scan 4 finding "box/stale/2026-11-11T12:00Z" payload: outage is rust only
-          scan 8 found: rust only "box/stale/ok/2026-11-11T13:00Z"
-          scan 8 runs: rust "host-state" ran [resolve "host-state: reports from box current since 2026-11-11 13:00Z" to "task:homelab"], go (no run)
-          scan 9 found: rust only "box/stale/ok/2026-11-11T13:00Z"
+agree     scan/host-state/check-recovers-and-breaks-again: 3 scan(s), 5 finding(s), 4 run(s)
+agree     scan/host-state/reports-stop-and-resume: 9 scan(s), 3 finding(s), 2 run(s)
 DISAGREE  scan/security-alerts/already-open-or-archived
           scan 1 found: go only "scan:security-alerts/example/one@a5b36f809ffe"
           scan 1 found: go only "scan:security-alerts/example/two@ee6e7e3199fe"
@@ -71,4 +52,4 @@ DISAGREE  scan/security-alerts/refiles-on-another-day
           scan 3 found: go only "scan:security-alerts/coverage@414a6339db60"
           scan 3 runs: rust "security-alerts" ran [file "security-alerts: 1 overdue on example/one (1 high)" to "task:one"]; "security-alerts" ran [file "security-alerts: alerts are off on 1 repository" to "task:brined-almanac"], go (no run)
 agree     scan/security-alerts/without-skift: 3 scan(s), 6 finding(s), 2 run(s)
-10 of 33 case(s) disagree
+2 of 37 case(s) disagree

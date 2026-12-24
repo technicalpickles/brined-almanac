@@ -42,7 +42,7 @@ func TestTheGoSidesDenialsAreComparedWithRusts(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := Case{Name: "host.state.finding/stale", Kind: "host.state.finding", Path: filepath.Join(dir, "stale.json")}
-	stale := `{"kind": "stale", "project": "brined-almanac", "subject": "mac.stale", "host": "mac",
+	stale := `{"kind": "stale", "project": "brined-almanac", "subject": "mac.stale", "outage": "mac.stale", "host": "mac",
   "check": null, "status": null, "since": null, "body": "no report from mac"}`
 	if err := os.WriteFile(c.Path, []byte(stale), 0o644); err != nil {
 		t.Fatal(err)

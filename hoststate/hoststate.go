@@ -352,6 +352,23 @@ func IsOldReport(read Read, now time.Time) bool {
 	return ok && age(r.Report.GeneratedAt, now) > StaleAfter
 }
 
+// Recovered returns the checks in a current report that have been ok for longer than RecoveryHold,
+// so a break now would start a new outage rather than continue a closed one. An old report proves
+// nothing.
+func Recovered(read Read, now time.Time) []CheckResult {
+	r, ok := read.(ReadReport)
+	if !ok || IsOldReport(read, now) {
+		return nil
+	}
+	var out []CheckResult
+	for _, c := range r.Report.Checks {
+		if c.Status == StatusOK && age(c.Since, now) > RecoveryHold {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // Findings returns the findings that are due now, for a caller with no memory of earlier scans.
 func Findings(host Host, read Read, now time.Time, oldReportMayFile bool) []Finding {
 	var due []Finding
@@ -494,12 +511,23 @@ func (e *Episodes) ContinueOutages(findings []Finding, now time.Time) {
 	}
 }
 
-// NoteRead records whether host's reports are current, and since when, so a stale outage of it
-// can end. The Rust side does this in resumed.
-func (e *Episodes) NoteRead(host string, read Read, now time.Time) {
+// Holds reports whether an outage of check is still held, so a break now would continue it.
+func (e *Episodes) Holds(host, check string, now time.Time) bool {
+	for _, s := range []Status{StatusWarning, StatusCritical} {
+		span, ok := e.spans[(&CheckFinding{Host: host, Check: check, Status: s}).episode()]
+		if ok && now.Sub(span.lastSeen) <= RecoveryHold {
+			return true
+		}
+	}
+	return false
+}
+
+// Resumed records whether host's reports are current, and returns when they turned current once
+// they have stayed so for longer than RecoveryHold, so no stale outage of it is still held.
+func (e *Episodes) Resumed(host string, read Read, now time.Time) (time.Time, bool) {
 	if _, ok := read.(ReadReport); !ok || IsOldReport(read, now) {
 		delete(e.current, host)
-		return
+		return time.Time{}, false
 	}
 	if e.current == nil {
 		e.current = map[string]time.Time{}
@@ -507,4 +535,6 @@ func (e *Episodes) NoteRead(host string, read Read, now time.Time) {
 	if _, ok := e.current[host]; !ok {
 		e.current[host] = now
 	}
+	since := e.current[host]
+	return since, now.Sub(since) > RecoveryHold
 }
