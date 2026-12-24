@@ -172,8 +172,9 @@ patterns only. The commit and push hooks check both.
 ## Delivery
 
 1. The loop page, the generator and the workflow, in one pull request.
-2. Turn on Pages for the repository, set to deploy from GitHub Actions. This makes the site public,
-   so it waits for my go-ahead. The workflow can't publish before it.
+2. Turn on Pages for the repository, set to deploy from GitHub Actions, and then merge that pull
+   request. The merge makes the site public, so both wait for my go-ahead. Pages goes first, because
+   the publishing job fails without it.
 3. How I work, in a second pull request.
 4. A link to the site at the top of the README and in the repository's website field.
 
