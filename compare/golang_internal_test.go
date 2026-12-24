@@ -58,7 +58,7 @@ func TestTheGoSidesDenialsAreComparedWithRusts(t *testing.T) {
 	rustSaying := func(denied string) Side {
 		t.Helper()
 		text, err := json.Marshal(map[string]any{"simulate": "Queued", "outcomes": []string{
-			`Ran { run_id: "run-1", workflow: "host_state", effects: [File { title: Title("host-state: no report from mac"), target: Slug("task:brined-almanac"), body: Untrusted(..) }], denied: [` + denied + `] } recorded as [Applied]`,
+			`Ran { run_id: "run-1", workflow: "host-state", effects: [File { title: Title("host-state: no report from mac"), target: Slug("task:brined-almanac"), body: Untrusted(..) }], denied: [` + denied + `] } recorded as [Applied]`,
 		}})
 		if err != nil {
 			t.Fatal(err)

@@ -13,7 +13,7 @@ import (
 )
 
 // Model is the workflow, as data the engine runs and the checker proves.
-var Model = Define("host_state",
+var Model = Define("host-state",
 	Intent("File one task for each host check that has been failing long enough, and one when a host's report stops arriving."),
 	On(brine.HostStateFinding),
 	Key(subject),

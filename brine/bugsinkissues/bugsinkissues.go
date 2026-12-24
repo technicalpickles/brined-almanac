@@ -12,7 +12,7 @@ import (
 )
 
 // Model is the workflow, as data the engine runs and the checker proves.
-var Model = Define("bugsink_issues",
+var Model = Define("bugsink-issues",
 	Intent("File one issue per Bugsink issue of failed tool calls that nobody has resolved or muted."),
 	On(brine.BugsinkUnaddressed),
 	Key(source, issue, generation),

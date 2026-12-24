@@ -125,40 +125,16 @@ type Report struct {
 
 // Compare is the case's two sides, and every difference between them. Runs are put in
 // workflow order first, since neither side promises the order an event's runs settle in.
-// The order reads '-' as '_', because Rust names workflows with hyphens and Go with
-// underscores, and the two sort on opposite sides of the digits.
 func Compare(c Case, rust, golang Side) Compared {
 	rust, golang = inWorkflowOrder(rust), inWorkflowOrder(golang)
 	return Compared{Case: c.Name, Differences: differences(rust, golang), Rust: rust, Go: golang}
 }
 
-// acceptedWorkflowRenames is a deliberate, documented divergence: Rust names these three
-// workflows with hyphens and Go keeps underscores. The planned cutover ("Cutover onto a
-// fresh Go store" in docs/go-port-parity-plan.md) copies only Rust's seen rows and moves run_seq,
-// not run rows, and a tracker finds its item by the outbox key alone (the GitHub almanac marker,
-// the taskwarrior almanac_key UDA). It is a table, not a '-' to '_' rewrite, so a fourth workflow or any other rename still shows as a difference.
-// See docs/divergences.md.
-var acceptedWorkflowRenames = map[string]string{
-	"host-state":      "host_state",
-	"bugsink-issues":  "bugsink_issues",
-	"security-alerts": "security_alerts",
-}
-
-// inGoName is a Rust workflow name as Go spells it.
-func inGoName(rustName string) string {
-	if goName, ok := acceptedWorkflowRenames[rustName]; ok {
-		return goName
-	}
-	return rustName
-}
-
 func inWorkflowOrder(s Side) Side {
 	s.Runs = slices.Clone(s.Runs)
-	slices.SortStableFunc(s.Runs, func(a, b Run) int { return strings.Compare(sortKey(a), sortKey(b)) })
+	slices.SortStableFunc(s.Runs, func(a, b Run) int { return strings.Compare(a.Workflow, b.Workflow) })
 	return s
 }
-
-func sortKey(r Run) string { return strings.ReplaceAll(r.Workflow, "-", "_") }
 
 // Tally is the cases in a report, counting those that disagree.
 func Tally(cases []Compared) Report {
@@ -186,9 +162,7 @@ func differences(rust, golang Side) []string {
 	for i := range rust.Runs {
 		r, g := rust.Runs[i], golang.Runs[i]
 		at := fmt.Sprintf("run %d ", i+1)
-		if inGoName(r.Workflow) != g.Workflow {
-			out = append(out, fmt.Sprintf("%sworkflow: rust %s, go %s", at, shown(r.Workflow), shown(g.Workflow)))
-		}
+		differ(at+"workflow", r.Workflow, g.Workflow)
 		differ(at+"result", r.Result, g.Result)
 		differ(at+"reason", r.Reason, g.Reason)
 		differ(at+"denied", strings.Join(r.Denied, ", "), strings.Join(g.Denied, ", "))

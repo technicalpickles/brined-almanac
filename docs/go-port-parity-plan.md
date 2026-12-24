@@ -11,7 +11,7 @@ Status at `go-port` `5c30769`:
 - `compare` compares filed bodies and tracker keys (`body-parity`, [#57](https://github.com/technicalpickles/brined-almanac/pull/57)). On every case where both sides file, key and body agree.
 - Every disagreement is listed in `docs/divergences.md`, and a test fails on an unlisted one (`divergences`, [#56](https://github.com/technicalpickles/brined-almanac/pull/56), hardened in [#58](https://github.com/technicalpickles/brined-almanac/pull/58)).
 - The 4 parse gaps are closed. brined's parsers refuse at parse what Rust's refuse ([#59](https://github.com/technicalpickles/brined-almanac/pull/59)).
-- `compare` is 0 of 22. The 14 workflow-name disagreements are accepted and normalised: `acceptedWorkflowRenames` maps exactly the three Rust names to Go's underscore names ([#60](https://github.com/technicalpickles/brined-almanac/pull/60)). `docs/divergences.md` has no open entry.
+- `compare` is 0 of 22. Go uses Rust's workflow names, so nothing is normalised (2026-12-24). `docs/divergences.md` has no open entry.
 - Scans, write paths, the store and live traffic are not compared yet.
 
 ## What "parity" means here
@@ -51,7 +51,7 @@ Result ([#57](https://github.com/technicalpickles/brined-almanac/pull/57)). The 
 
 ### scan-parity
 
-Events are only half of it. The scans (`bugsink_issues`, `security_alerts`, `host_state`) read Bugsink, GitHub and host reports, and are not compared at all.
+Events are only half of it. The scans (`bugsink-issues`, `security-alerts`, `host-state`) read Bugsink, GitHub and host reports, and are not compared at all.
 
 1. Spike: which inputs can both sides point at a fake? Bugsink is reachable by DSN. `securityalerts` reads GitHub through a constant `https://api.github.com` in Rust (`providers.rs`), so a fake GitHub needs a Rust change or a proxy. Report which scans are fakeable and how.
 2. For the fakeable ones, run both sides' `backfill` against one shared fake and diff what each would file.
@@ -81,7 +81,7 @@ Needs Josh to create the throwaway repo, since creating one is not something an 
 
 1. Keys: [#34](https://github.com/steading-ai/almanac/issues/34) repeats outbox keys after a reset or restore, and the Go side shares it (`BRINED_PIN_OUTBOX_KEY=1`). Track the upstream fix, and flip the gated test to run by default when it lands.
 2. Budgets: the Go models declare `PerHour(1000)` like Rust. Confirm the budget trips at the same count and recovers the same way, restart included.
-3. Names: answered. The workflow name is part of the key in `runs` (`one_active_run_per_key` is on `(almanac, workflow, key)`), `pending` (primary key `(almanac, workflow, key)`) and `tripped` (primary key `(almanac, workflow)`), and `ledger` has a `workflow` column. `seen` has no workflow column. No tracker dedupes on the name. A cutover onto a fresh Go store copies only `seen` and moves `run_seq` with `setval`, so no name crosses and underscores cost nothing at cutover (read from code). `compare` treats the three names as equal ([#60](https://github.com/technicalpickles/brined-almanac/pull/60)). See "Cutover onto a fresh Go store" below.
+3. Names: answered. The workflow name is part of the key in `runs` (`one_active_run_per_key` is on `(almanac, workflow, key)`), `pending` (primary key `(almanac, workflow, key)`) and `tripped` (primary key `(almanac, workflow)`), and `ledger` has a `workflow` column. `seen` has no workflow column. No tracker dedupes on the name. Go now uses Rust's names, so copied `runs` rows would match (2026-12-24). See "Cutover onto a fresh Go store" below.
 
 Still open in this lane: item 1 beyond cutover (a restore from a dump still reissues keys) and item 2.
 
@@ -89,7 +89,7 @@ Still open in this lane: item 1 beyond cutover (a restore from a dump still reis
 
 Josh has write access to steading-ai/almanac, so the limits that sit in the library are patches, not requests. Candidates, in the order they unblock the most:
 
-1. **Hyphenated workflow names.** The checker accepts `^[a-z][a-z0-9_]*$` (`check/check.go:88`). Allowing `-` would clear the 14 workflow-name disagreements (of 18 at the time). Check first whether anything keys on the name in a way that makes `-` unsafe (store scopes, metric or file names). Done. The hazard audit found nothing unsafe, provided fact names keep the old rule, and with the patch `compare` went from 18 to 4 of 22 (measured on a throwaway branch). Filed as [steading-ai/almanac#36](https://github.com/steading-ai/almanac/pull/36). Josh chose not to carry it. Go keeps underscores, and [#60](https://github.com/technicalpickles/brined-almanac/pull/60) normalises the names in `compare`, so `compare` is 0 of 22.
+1. **Hyphenated workflow names.** The checker accepts `^[a-z][a-z0-9_]*$` (`check/check.go:88`). Allowing `-` would clear the 14 workflow-name disagreements (of 18 at the time). Check first whether anything keys on the name in a way that makes `-` unsafe (store scopes, metric or file names). Done. The hazard audit found nothing unsafe, provided fact names keep the old rule, and with the patch `compare` went from 18 to 4 of 22 (measured on a throwaway branch). Filed as [steading-ai/almanac#36](https://github.com/steading-ai/almanac/pull/36). It merged, the pin has it, and Go now uses Rust's names (2026-12-24).
 2. **An extensible `hostilevet` boundary list.** The list in `tools/hostilevet/taint/boundary.go` is hardcoded to `patch` and `github`. A flag or a module-owned list would clear all 4 findings measured on 2026-11-12 (`taskwarrior/taskwarrior.go`, `bugsink/bugsink.go`, `securityalerts/plain.go`, `wiring/trackers.go`), each "only the boundary packages tools/hostilevet lists may import hostile/reveal".
 3. **`github.Retrying` reaching a second call, a default config path, and a read-only default.** Smaller, and each is a field or an option.
 4. **Unique outbox keys** ([#34](https://github.com/steading-ai/almanac/issues/34)). It changes how the outbox is keyed, so settle the shape with Ivy in the issue before writing the patch.
@@ -245,7 +245,7 @@ GROUP BY r.workflow;
 
 - **Is the Rust-side body dump allowed?** No longer needed. The `LogTracker` route worked ([#57](https://github.com/technicalpickles/brined-almanac/pull/57)).
 - **Throwaway repo for `write-sandbox`.** Yours to create.
-- **Which differences to accept.** Settled. The 4 parse gaps were fixed, not accepted ([#59](https://github.com/technicalpickles/brined-almanac/pull/59)). The workflow name stays underscored, and `compare` treats the three Rust names as the Go ones ([#60](https://github.com/technicalpickles/brined-almanac/pull/60)).
+- **Which differences to accept.** Settled. The 4 parse gaps were fixed, not accepted ([#59](https://github.com/technicalpickles/brined-almanac/pull/59)). Go now uses Rust's workflow names, so there is no name difference to accept (2026-12-24).
 - **Whether a shadow run should be a real deploy.** It starts as a local process beside prod. Anything that touches the prod stack is yours.
 - **Cutover store.** Decided: a fresh Go store, seeded as in "Cutover onto a fresh Go store". Still yours: running the read-only queries above, and when to cut over.
 

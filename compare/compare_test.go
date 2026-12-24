@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -175,7 +174,7 @@ func run(t *testing.T, args ...string) (string, error) {
 }
 
 func TestSidesThatMatchAgreeAndExitZero(t *testing.T) {
-	dir, _ := oneCase(t, "host.state.finding", stale, staleFiled(t, "host_state", "host-state: no report from mac"))
+	dir, _ := oneCase(t, "host.state.finding", stale, staleFiled(t, "host-state", "host-state: no report from mac"))
 	out, err := run(t, "compare", "--fixtures", dir)
 	if err != nil || !strings.Contains(out, "agree     host.state.finding/one") || !strings.Contains(out, "0 of 1 case(s) disagree") {
 		t.Errorf("%v\n%s", err, out)
@@ -190,7 +189,7 @@ func TestEachDifferenceIsListedAndExitsNonZero(t *testing.T) {
 	}
 	for _, line := range []string{
 		"DISAGREE  host.state.finding/one",
-		`run 1 workflow: rust "hoststate", go "host_state"`,
+		`run 1 workflow: rust "hoststate", go "host-state"`,
 		`run 1 effects: rust [file "host-state: no report from the mac" to "task:brined-almanac"], go [file "host-state: no report from mac" to "task:brined-almanac"]`,
 	} {
 		if !strings.Contains(out, line) {
@@ -216,7 +215,7 @@ func TestAnEventOnlyOneSideRefusesShowsWhatTheOtherRan(t *testing.T) {
 	}
 	got := report.Cases[0].Differences
 	if report.Disagreements != 1 || len(got) != 2 || got[0] != `ingest: rust "rejected", go "queued"` ||
-		got[1] != `runs: rust (no run), go "host_state" ran [file "host-state: no report from mac" to "task:brined-almanac"]` {
+		got[1] != `runs: rust (no run), go "host-state" ran [file "host-state: no report from mac" to "task:brined-almanac"]` {
 		t.Errorf("%+v", report)
 	}
 }
@@ -275,7 +274,7 @@ func TestDeniedEffectsAreReadAndCompared(t *testing.T) {
 	}
 	golang := side
 	golang.Runs = []compare.Run{side.Runs[0]}
-	golang.Runs[0].Workflow = "host_state"
+	golang.Runs[0].Workflow = "host-state"
 	golang.Runs[0].Denied = []string{"file"}
 	got := compare.Compare(compare.Case{Name: "x"}, side, golang).Differences
 	if len(got) != 1 || got[0] != `run 1 denied: rust "file, attest pending", go "file"` {
@@ -347,32 +346,11 @@ func TestRecordWritesWhatTheBinaryPrinted(t *testing.T) {
 	}
 }
 
-func TestTheThreeAcceptedRenamesAgree(t *testing.T) {
-	for rustName, goName := range map[string]string{"host-state": "host_state", "bugsink-issues": "bugsink_issues", "security-alerts": "security_alerts"} {
-		rust := compare.Side{Ingest: "queued", Runs: []compare.Run{{Workflow: rustName, Result: "ran"}}}
-		golang := compare.Side{Ingest: "queued", Runs: []compare.Run{{Workflow: goName, Result: "ran"}}}
-		if got := compare.Compare(compare.Case{Name: "x"}, rust, golang).Differences; len(got) != 0 {
-			t.Errorf("%s vs %s: %q", rustName, goName, got)
-		}
-	}
-}
-
-func TestAnUnlistedRenameStillDisagrees(t *testing.T) {
-	for _, pair := range [][2]string{{"new-thing", "new_thing"}, {"host_state", "host_state2"}, {"host-state", "bugsink_issues"}, {"host-state", "host-state"}} {
-		rust := compare.Side{Ingest: "queued", Runs: []compare.Run{{Workflow: pair[0], Result: "ran"}}}
-		golang := compare.Side{Ingest: "queued", Runs: []compare.Run{{Workflow: pair[1], Result: "ran"}}}
-		want := fmt.Sprintf("run 1 workflow: rust %q, go %q", pair[0], pair[1])
-		if got := compare.Compare(compare.Case{Name: "x"}, rust, golang).Differences; len(got) != 1 || got[0] != want {
-			t.Errorf("%v: %q", pair, got)
-		}
-	}
-}
-
-func TestHyphenAndUnderscoreNamesPairUpAcrossTheDigits(t *testing.T) {
-	rust := compare.Side{Ingest: "queued", Runs: []compare.Run{{Workflow: "a-b", Result: "ran"}, {Workflow: "a0", Result: "stopped", Reason: "nothing to do"}}}
-	golang := compare.Side{Ingest: "queued", Runs: []compare.Run{{Workflow: "a0", Result: "stopped", Reason: "nothing to do"}, {Workflow: "a_b", Result: "ran"}}}
+func TestAWorkflowNameThatDiffersInOnlyItsHyphenDisagrees(t *testing.T) {
+	rust := compare.Side{Ingest: "queued", Runs: []compare.Run{{Workflow: "host-state", Result: "ran"}}}
+	golang := compare.Side{Ingest: "queued", Runs: []compare.Run{{Workflow: "host_state", Result: "ran"}}}
 	got := compare.Compare(compare.Case{Name: "x"}, rust, golang).Differences
-	if len(got) != 1 || got[0] != `run 2 workflow: rust "a-b", go "a_b"` {
+	if len(got) != 1 || got[0] != `run 1 workflow: rust "host-state", go "host_state"` {
 		t.Errorf("%q", got)
 	}
 }
@@ -417,7 +395,7 @@ func TestARefusedRecordWritesNoRecording(t *testing.T) {
 }
 
 func TestAFiledBodyThatDiffersShowsLineNumbersAndHashesNotText(t *testing.T) {
-	recording := printedStale(t, "host_state", "host-state: no report from mac", "run-1:0", "no report from mac\nDISAGREE  forged")
+	recording := printedStale(t, "host-state", "host-state: no report from mac", "run-1:0", "no report from mac\nDISAGREE  forged")
 	dir, _ := oneCase(t, "host.state.finding", stale, recording)
 	out, err := run(t, "compare", "--fixtures", dir)
 	if err == nil {
@@ -432,7 +410,7 @@ func TestAFiledBodyThatDiffersShowsLineNumbersAndHashesNotText(t *testing.T) {
 }
 
 func TestAFilingsKeyIsComparedWithTheRunsOwnIdTakenOut(t *testing.T) {
-	recording := printedStale(t, "host_state", "host-state: no report from mac", "run-1:1", "no report from mac")
+	recording := printedStale(t, "host-state", "host-state: no report from mac", "run-1:1", "no report from mac")
 	dir, _ := oneCase(t, "host.state.finding", stale, recording)
 	out, err := run(t, "compare", "--fixtures", dir)
 	if err == nil || !strings.Contains(out, `run 1 filing 1 key: rust "{run}:1", go "{run}:0"`) {
@@ -441,7 +419,7 @@ func TestAFilingsKeyIsComparedWithTheRunsOwnIdTakenOut(t *testing.T) {
 }
 
 func TestARunThatFiledOnOnlyOneSideDisagrees(t *testing.T) {
-	recording := recorded(t, "Queued", `Ran { run_id: "run-1", workflow: "host_state", effects: [File { title: Title("host-state: no report from mac"), target: Slug("task:brined-almanac"), body: Untrusted(..) }], denied: [] } recorded as [Applied]`)
+	recording := recorded(t, "Queued", `Ran { run_id: "run-1", workflow: "host-state", effects: [File { title: Title("host-state: no report from mac"), target: Slug("task:brined-almanac"), body: Untrusted(..) }], denied: [] } recorded as [Applied]`)
 	dir, _ := oneCase(t, "host.state.finding", stale, recording)
 	out, err := run(t, "compare", "--fixtures", dir)
 	if err == nil || !strings.Contains(out, "run 1 filed: rust 0, go 1") {
@@ -450,7 +428,7 @@ func TestARunThatFiledOnOnlyOneSideDisagrees(t *testing.T) {
 }
 
 func TestAJSONReportCarriesABodysHashNotItsText(t *testing.T) {
-	dir, _ := oneCase(t, "host.state.finding", stale, staleFiled(t, "host_state", "host-state: no report from mac"))
+	dir, _ := oneCase(t, "host.state.finding", stale, staleFiled(t, "host-state", "host-state: no report from mac"))
 	out, err := run(t, "--format", "json", "compare", "--fixtures", dir)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -461,7 +439,7 @@ func TestAJSONReportCarriesABodysHashNotItsText(t *testing.T) {
 }
 
 func TestAFilingUnderNoRunsKeyIsAnError(t *testing.T) {
-	recording := printedStale(t, "host_state", "host-state: no report from mac", "run-9:0", "no report from mac")
+	recording := printedStale(t, "host-state", "host-state: no report from mac", "run-9:0", "no report from mac")
 	_, c := oneCase(t, "host.state.finding", stale, recording)
 	if _, err := sideOf(compare.Rust{}, c); err == nil || !strings.Contains(err.Error(), "no run") {
 		t.Errorf("%v", err)

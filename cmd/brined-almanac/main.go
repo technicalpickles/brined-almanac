@@ -28,7 +28,10 @@ import (
 )
 
 // models are the workflows the binary runs, and the ones compare sends each recorded event to.
-var models = []model.Workflow{hoststate.Model, securityalerts.Model, bugsinkissues.Model}
+// A backfill scans in this order and stops at the first scan that errors. The other two scans
+// error on the same network trouble that stops the puller, so host-state, which reads local files
+// and reports that trouble, goes first. The order is Rust's (src/workflows/mod.rs).
+var models = []model.Workflow{hoststate.Model, bugsinkissues.Model, securityalerts.Model}
 
 func main() {
 	if _, set := os.LookupEnv("ALMANAC_READ_ONLY"); !set {
