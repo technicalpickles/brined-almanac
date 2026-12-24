@@ -376,7 +376,11 @@ while IFS=' ' read -r path mode body; do
   fi
 done <<<"$files"
 # What the files load in an empty network namespace is what should be loaded here, and nothing else.
-loaded=$(nft list ruleset 2>/dev/null)
+# A table with no chain filters nothing, and tailscaled leaves empty ones behind each time it starts.
+loaded=$(nft list ruleset 2>/dev/null | awk '
+  held != "" { if ($0 == "}") { held = ""; next } print held; held = "" }
+  /^table .* [{]$/ { held = $0; next }
+  { print }')
 want=$(unshare --net sh -c 'nft -f /etc/nftables.conf && nft list ruleset' 2>/dev/null)
 if [[ $loaded != *'policy drop'* ]]; then line firewall "FAIL not loaded"
 elif [ "$loaded" != "$want" ]; then line firewall "FAIL what's loaded isn't what /etc/nftables.conf says"
