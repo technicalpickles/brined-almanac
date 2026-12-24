@@ -406,4 +406,29 @@ func TestBadConfigurationFailsStartupWithoutTheValue(t *testing.T) {
 	}
 }
 
+func TestABugsinkDestinationGoCannotFileToFailsStartup(t *testing.T) {
+	start := func(pairs map[string]string) error {
+		env := envOf(pairs)
+		_, err := wiring.Providers(env, runtime.SwitchesFrom(false, env))
+		return err
+	}
+	for _, ok := range []string{"", "github"} {
+		if err := start(map[string]string{"BUGSINK_ISSUES_DESTINATION": ok}); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, c := range []struct {
+		pairs map[string]string
+		want  string
+	}{
+		{map[string]string{"BUGSINK_ISSUES_DESTINATION": "skift"}, "BUGSINK_ISSUES_DESTINATION is skift, which the Go port does not support yet"},
+		{map[string]string{"BUGSINK_ISSUES_DESTINATION": "skift", "SKIFT_ADDRESS": "http://skift.test"}, "BUGSINK_ISSUES_DESTINATION is skift, which the Go port does not support yet"},
+		{map[string]string{"BUGSINK_ISSUES_DESTINATION": "secret-typo"}, "BUGSINK_ISSUES_DESTINATION is not github or skift"},
+	} {
+		if err := start(c.pairs); err == nil || !strings.HasPrefix(err.Error(), c.want) || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%v: %v, want %q", c.pairs, err, c.want)
+		}
+	}
+}
+
 func ptr(s string) *string { return &s }

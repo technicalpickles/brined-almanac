@@ -227,6 +227,20 @@ func BugsinkReaderFrom(env Env, live bool) (brine.BugsinkReader, error) {
 	return brine.BugsinkReader{Reading: reading}, nil
 }
 
+// checkBugsinkDestination refuses BUGSINK_ISSUES_DESTINATION=skift, which Rust supports and this
+// port does not yet: bugsink-issues would file on GitHub instead, and say nothing. An empty value is
+// unset.
+func checkBugsinkDestination(env Env) error {
+	switch destination, _ := env.set("BUGSINK_ISSUES_DESTINATION"); destination {
+	case "", "github":
+		return nil
+	case "skift":
+		return errors.New("BUGSINK_ISSUES_DESTINATION is skift, which the Go port does not support yet: unset it or set it to github, or run the Rust binary")
+	default:
+		return errors.New("BUGSINK_ISSUES_DESTINATION is not github or skift")
+	}
+}
+
 // Providers is every provider, from env. A live run is almanac's own rule, ALMANAC_MODE=live
 // and no --dry-run (and, in Go, no ALMANAC_READ_ONLY), which the shipper and the Bugsink reader
 // need because they write outside almanac's effects.
@@ -250,6 +264,9 @@ func Providers(env Env, switches runtime.Switches) (*providers.Set, error) {
 	live := switches.Mode == effect.Live
 	client, err := BugsinkClientFrom(env, live)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkBugsinkDestination(env); err != nil {
 		return nil, err
 	}
 	reader, err := BugsinkReaderFrom(env, live)
