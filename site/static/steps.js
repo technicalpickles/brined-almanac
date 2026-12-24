@@ -1,4 +1,5 @@
-// Shows the loop one step at a time. Without this script the whole list shows.
+// Lets a reader go through the loop one step at a time. It starts with every step showing, because
+// the two laps only make sense side by side.
 const controls = document.querySelector(".controls");
 
 if (controls) {
@@ -6,7 +7,7 @@ if (controls) {
   const laps = [...document.querySelectorAll(".lap")];
   const button = (name) => controls.querySelector(`[data-step="${name}"]`);
   const status = controls.querySelector('[role="status"]');
-  let current = 0; // -1 shows every step
+  let current = -1; // -1 shows every step
 
   const show = (next) => {
     current = next;
@@ -22,6 +23,6 @@ if (controls) {
   button("next").addEventListener("click", () => { if (current < steps.length - 1) show(current + 1); });
   button("all").addEventListener("click", () => show(-1));
 
-  show(0);
+  show(current);
   controls.hidden = false;
 }
