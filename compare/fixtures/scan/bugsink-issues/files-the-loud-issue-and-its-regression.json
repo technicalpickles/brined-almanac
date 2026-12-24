@@ -1,0 +1,436 @@
+{
+  "about": "Of four issues only one is loud, unmuted and tagged. It files, files nothing on a rescan, and files again once it regresses.",
+  "scans": [
+    {
+      "answers": {
+        "/api/canonical/0/issues/?project=7&state=open": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "id": "aaaaaaaa-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-1",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 5,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": false
+            },
+            {
+              "id": "bbbbbbbb-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-2",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 2,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": false
+            },
+            {
+              "id": "cccccccc-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-3",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 50,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": true
+            },
+            {
+              "id": "dddddddd-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-4",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 50,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": false
+            }
+          ]
+        },
+        "/api/canonical/0/issues/aaaaaaaa-0000-4000-8000-000000000001/tags/": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "key": "service",
+              "value": "brineworks",
+              "count": 5
+            },
+            {
+              "key": "tool",
+              "value": "triage_apply",
+              "count": 5
+            },
+            {
+              "key": "class",
+              "value": "approval-timeout",
+              "count": 5
+            },
+            {
+              "key": "surface",
+              "value": "telegram",
+              "count": 5
+            },
+            {
+              "key": "session",
+              "value": "a1b2c3d4e5f6",
+              "count": 5
+            }
+          ]
+        },
+        "/api/canonical/0/issues/bbbbbbbb-0000-4000-8000-000000000001/tags/": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "key": "service",
+              "value": "brineworks",
+              "count": 2
+            },
+            {
+              "key": "tool",
+              "value": "triage_apply",
+              "count": 2
+            },
+            {
+              "key": "class",
+              "value": "approval-timeout",
+              "count": 2
+            },
+            {
+              "key": "surface",
+              "value": "telegram",
+              "count": 2
+            },
+            {
+              "key": "session",
+              "value": "a1b2c3d4e5f6",
+              "count": 2
+            }
+          ]
+        },
+        "/api/canonical/0/issues/dddddddd-0000-4000-8000-000000000001/tags/": {
+          "next": null,
+          "previous": null,
+          "results": []
+        },
+        "/api/canonical/0/issue-history/?issue=aaaaaaaa-0000-4000-8000-000000000001": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "kind": "first_seen",
+              "timestamp": "2026-11-09T20:00:00Z"
+            }
+          ]
+        },
+        "/api/canonical/0/events/?issue=aaaaaaaa-0000-4000-8000-000000000001": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "timestamp": "2026-10-30T15:54:40.045000Z",
+              "ingested_at": "2026-11-10T03:12:13.710632Z"
+            },
+            {
+              "timestamp": "2026-09-03T01:48:25.567000Z",
+              "ingested_at": "2026-11-10T03:12:13.710632Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "answers": {
+        "/api/canonical/0/issues/?project=7&state=open": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "id": "aaaaaaaa-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-1",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 6,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": false
+            },
+            {
+              "id": "bbbbbbbb-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-2",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 2,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": false
+            },
+            {
+              "id": "cccccccc-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-3",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 50,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": true
+            },
+            {
+              "id": "dddddddd-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-4",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 50,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": false
+            }
+          ]
+        },
+        "/api/canonical/0/issues/aaaaaaaa-0000-4000-8000-000000000001/tags/": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "key": "service",
+              "value": "brineworks",
+              "count": 6
+            },
+            {
+              "key": "tool",
+              "value": "triage_apply",
+              "count": 6
+            },
+            {
+              "key": "class",
+              "value": "approval-timeout",
+              "count": 6
+            },
+            {
+              "key": "surface",
+              "value": "telegram",
+              "count": 6
+            },
+            {
+              "key": "session",
+              "value": "a1b2c3d4e5f6",
+              "count": 6
+            }
+          ]
+        },
+        "/api/canonical/0/issues/bbbbbbbb-0000-4000-8000-000000000001/tags/": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "key": "service",
+              "value": "brineworks",
+              "count": 2
+            },
+            {
+              "key": "tool",
+              "value": "triage_apply",
+              "count": 2
+            },
+            {
+              "key": "class",
+              "value": "approval-timeout",
+              "count": 2
+            },
+            {
+              "key": "surface",
+              "value": "telegram",
+              "count": 2
+            },
+            {
+              "key": "session",
+              "value": "a1b2c3d4e5f6",
+              "count": 2
+            }
+          ]
+        },
+        "/api/canonical/0/issues/dddddddd-0000-4000-8000-000000000001/tags/": {
+          "next": null,
+          "previous": null,
+          "results": []
+        },
+        "/api/canonical/0/issue-history/?issue=aaaaaaaa-0000-4000-8000-000000000001": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "kind": "first_seen",
+              "timestamp": "2026-11-09T20:00:00Z"
+            }
+          ]
+        },
+        "/api/canonical/0/events/?issue=aaaaaaaa-0000-4000-8000-000000000001": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "timestamp": "2026-10-30T15:54:40.045000Z",
+              "ingested_at": "2026-11-10T03:12:13.710632Z"
+            },
+            {
+              "timestamp": "2026-09-03T01:48:25.567000Z",
+              "ingested_at": "2026-11-10T03:12:13.710632Z"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "answers": {
+        "/api/canonical/0/issues/?project=7&state=open": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "id": "aaaaaaaa-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-1",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 7,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": false
+            },
+            {
+              "id": "bbbbbbbb-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-2",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 2,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": false
+            },
+            {
+              "id": "cccccccc-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-3",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 50,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": true
+            },
+            {
+              "id": "dddddddd-0000-4000-8000-000000000001",
+              "friendly_id": "BRENT-4",
+              "first_seen": "2026-11-10T03:12:13.710632Z",
+              "last_seen": "2026-11-10T03:12:13.710632Z",
+              "digested_event_count": 50,
+              "calculated_value": "MCP error -32001: Request timed out",
+              "is_resolved": false,
+              "is_muted": false
+            }
+          ]
+        },
+        "/api/canonical/0/issues/aaaaaaaa-0000-4000-8000-000000000001/tags/": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "key": "service",
+              "value": "brineworks",
+              "count": 7
+            },
+            {
+              "key": "tool",
+              "value": "triage_apply",
+              "count": 7
+            },
+            {
+              "key": "class",
+              "value": "approval-timeout",
+              "count": 7
+            },
+            {
+              "key": "surface",
+              "value": "telegram",
+              "count": 7
+            },
+            {
+              "key": "session",
+              "value": "a1b2c3d4e5f6",
+              "count": 7
+            }
+          ]
+        },
+        "/api/canonical/0/issues/bbbbbbbb-0000-4000-8000-000000000001/tags/": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "key": "service",
+              "value": "brineworks",
+              "count": 2
+            },
+            {
+              "key": "tool",
+              "value": "triage_apply",
+              "count": 2
+            },
+            {
+              "key": "class",
+              "value": "approval-timeout",
+              "count": 2
+            },
+            {
+              "key": "surface",
+              "value": "telegram",
+              "count": 2
+            },
+            {
+              "key": "session",
+              "value": "a1b2c3d4e5f6",
+              "count": 2
+            }
+          ]
+        },
+        "/api/canonical/0/issues/dddddddd-0000-4000-8000-000000000001/tags/": {
+          "next": null,
+          "previous": null,
+          "results": []
+        },
+        "/api/canonical/0/issue-history/?issue=aaaaaaaa-0000-4000-8000-000000000001": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "kind": "regressed",
+              "timestamp": "2026-11-09T20:00:00Z"
+            },
+            {
+              "kind": "resolved",
+              "timestamp": "2026-11-09T20:00:00Z"
+            },
+            {
+              "kind": "first_seen",
+              "timestamp": "2026-11-09T20:00:00Z"
+            }
+          ]
+        },
+        "/api/canonical/0/events/?issue=aaaaaaaa-0000-4000-8000-000000000001": {
+          "next": null,
+          "previous": null,
+          "results": [
+            {
+              "timestamp": "2026-10-30T15:54:40.045000Z",
+              "ingested_at": "2026-11-10T03:12:13.710632Z"
+            },
+            {
+              "timestamp": "2026-09-03T01:48:25.567000Z",
+              "ingested_at": "2026-11-10T03:12:13.710632Z"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

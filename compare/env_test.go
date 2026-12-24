@@ -14,12 +14,16 @@ import (
 	"github.com/technicalpickles/brined-almanac/compare"
 )
 
-// envDumper is the name the test binary is run under to stand in for the Rust binary. Run so, it
-// writes its environment to "env" and prints "recording", both beside itself, and exits.
-const envDumper = "env-dumper"
+// envDumper is the name the test binary is run under to stand in for the Rust binary, and probe
+// the name for the Rust probe. Run so, it writes its environment to "env" and prints "recording",
+// both beside itself, and exits.
+const (
+	envDumper = "env-dumper"
+	probe     = "compare-probe"
+)
 
 func TestMain(m *testing.M) {
-	if filepath.Base(os.Args[0]) == envDumper {
+	if name := filepath.Base(os.Args[0]); name == envDumper || name == probe {
 		beside := filepath.Dir(os.Args[0])
 		env := os.Environ()
 		sort.Strings(env)
@@ -77,21 +81,33 @@ func TestTheRustChildSeesOnlyPathAndLiveMode(t *testing.T) {
 	if err := os.Symlink(self, bin); err != nil {
 		t.Fatal(err)
 	}
+	examples := filepath.Join(dir, "examples")
+	if err := os.Mkdir(examples, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(examples, "recording"), []byte(keyOf(c.Kind)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(self, filepath.Join(examples, probe)); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := sideOf(compare.Rust{Binary: bin}, c); err != nil {
 		t.Fatal(err)
 	}
-	text, err := os.ReadFile(filepath.Join(dir, "env"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	want := []string{"ALMANAC_MODE=live", "PATH=" + os.Getenv("PATH")}
-	if got := strings.Split(string(text), "\n"); !reflect.DeepEqual(got, want) {
-		names := make([]string, len(got))
-		for i, kv := range got {
-			names[i], _, _ = strings.Cut(kv, "=")
+	for _, beside := range []string{dir, examples} {
+		text, err := os.ReadFile(filepath.Join(beside, "env"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		t.Errorf("the Rust child's environment is not exactly PATH and ALMANAC_MODE=live; it has %q", names)
+		if got := strings.Split(string(text), "\n"); !reflect.DeepEqual(got, want) {
+			names := make([]string, len(got))
+			for i, kv := range got {
+				names[i], _, _ = strings.Cut(kv, "=")
+			}
+			t.Errorf("a Rust child's environment is not exactly PATH and ALMANAC_MODE=live; it has %q", names)
+		}
 	}
 }
 

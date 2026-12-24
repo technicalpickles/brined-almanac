@@ -1,0 +1,13 @@
+SCAN {"error":null,"found":[],"outcomes":[],"queued":0,"rejected":0,"unchanged":0}
+SCAN {"error":null,"found":[],"outcomes":[],"queued":0,"rejected":0,"unchanged":0}
+SCAN {"error":null,"found":[],"outcomes":[],"queued":0,"rejected":0,"unchanged":0}
+FILE key=run-1:0 target=task:homelab title="host-state: no report from box since 2026-11-11 12:00Z"
+last report for box was generated 2026-11-11 12:00Z
+SCAN {"error":null,"found":[{"delivery_id":"box/stale/2026-11-11T12:00Z","key":"host-state=box.stale","kind":"host.state.finding","payload":{"body":"last report for box was generated 2026-11-11 12:00Z","check":null,"host":"box","kind":"stale","outage":"box.stale","project":"homelab","since":"2026-11-11T12:00Z","status":null,"subject":"box.stale.2026-11-11T12:00Z"}}],"outcomes":["Ran { run_id: \"run-1\", workflow: \"host-state\", effects: [File { title: Title(\"host-state: no report from box since 2026-11-11 12:00Z\"), target: Slug(\"task:homelab\"), body: Untrusted(..) }], denied: [] } recorded as [Applied]"],"queued":1,"rejected":0,"unchanged":0}
+SCAN {"error":null,"found":[],"outcomes":[],"queued":0,"rejected":0,"unchanged":0}
+SCAN {"error":null,"found":[],"outcomes":[],"queued":0,"rejected":0,"unchanged":0}
+SCAN {"error":null,"found":[],"outcomes":[],"queued":0,"rejected":0,"unchanged":0}
+RESOLVE key=run-2:0 target=task:homelab item=Filed(["run-1:0"])
+host-state: reports from box current since 2026-11-11 13:00Z
+SCAN {"error":null,"found":[{"delivery_id":"box/stale/ok/2026-11-11T13:00Z","key":"host-state=box.stale","kind":"host.state.finding","payload":{"body":"","check":null,"host":"box","kind":"resumed","outage":"box.stale","project":"homelab","since":"2026-11-11T13:00Z","status":"ok","subject":"box.stale.ok.2026-11-11T13:00Z"}}],"outcomes":["Ran { run_id: \"run-2\", workflow: \"host-state\", effects: [Resolve { target: Slug(\"task:homelab\"), item: Filed { key: \"box.stale\" }, evidence: Title(\"host-state: reports from box current since 2026-11-11 13:00Z\") }], denied: [] } recorded as [Applied]"],"queued":1,"rejected":0,"unchanged":0}
+SCAN {"error":null,"found":[{"delivery_id":"box/stale/ok/2026-11-11T13:00Z","key":"host-state=box.stale","kind":"host.state.finding","payload":{"body":"","check":null,"host":"box","kind":"resumed","outage":"box.stale","project":"homelab","since":"2026-11-11T13:00Z","status":"ok","subject":"box.stale.ok.2026-11-11T13:00Z"}}],"outcomes":[],"queued":0,"rejected":0,"unchanged":1}

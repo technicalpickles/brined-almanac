@@ -4,16 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
 // Rust is the Rust side of a comparison: the binary to run, or, with none, the recordings
 // beside each case.
 type Rust struct {
-	// Binary is the Rust brined-almanac to run on each case. Empty reads the recordings.
+	// Binary is the Rust brined-almanac to run on each case. Empty reads the recordings. The
+	// probe cargo builds beside it, examples/compare-probe, gives the run keys and the scans.
 	Binary string
 	// Record writes what Binary printed beside each case, for later comparisons to read.
 	Record bool
@@ -23,16 +27,28 @@ type Rust struct {
 // run and none is refused, so a refusal leaves every recording as it was.
 func (r Rust) Sides(ctx context.Context, cases []Case) ([]Side, error) {
 	sides := make([]Side, len(cases))
-	texts := make([][]byte, len(cases))
+	recordings := map[string][]byte{}
 	for i, c := range cases {
 		text, err := r.output(ctx, c)
 		if err != nil {
 			return nil, err
 		}
+		recordings[c.Recording()] = text
+		if c.Scan {
+			if sides[i], err = parseScans(text); err != nil {
+				return nil, fmt.Errorf("%s: %w", c.Name, err)
+			}
+			continue
+		}
 		if sides[i], err = parseSimulate(text); err != nil {
 			return nil, err
 		}
-		texts[i] = text
+		key, err := r.key(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		recordings[c.KeyRecording()] = key
+		sides[i].Key = strings.TrimSuffix(string(key), "\n")
 	}
 	if !r.Record {
 		return sides, nil
@@ -42,9 +58,9 @@ func (r Rust) Sides(ctx context.Context, cases []Case) ([]Side, error) {
 			return nil, err
 		}
 	}
-	for i, c := range cases {
-		if err := os.WriteFile(c.Recording(), texts[i], 0o644); err != nil {
-			return nil, fmt.Errorf("recording %s: %w", c.Name, err)
+	for path, text := range recordings {
+		if err := os.WriteFile(path, text, 0o644); err != nil {
+			return nil, fmt.Errorf("recording %s: %w", path, err)
 		}
 	}
 	return sides, nil
@@ -52,14 +68,35 @@ func (r Rust) Sides(ctx context.Context, cases []Case) ([]Side, error) {
 
 // output is what the binary prints for c, or with no binary, its recording.
 func (r Rust) output(ctx context.Context, c Case) ([]byte, error) {
-	if r.Binary != "" {
-		return r.simulate(ctx, c)
+	switch {
+	case r.Binary == "":
+		return recording(c, c.Recording())
+	case c.Scan:
+		return r.run(ctx, c, r.probe(), "scan", c.Kind, c.Path)
+	default:
+		return r.run(ctx, c, r.Binary, "--format", "json", "simulate", c.Kind, c.Path)
 	}
-	text, err := os.ReadFile(c.Recording())
+}
+
+// key is the run key the probe prints for c, or with no binary, its recording.
+func (r Rust) key(ctx context.Context, c Case) ([]byte, error) {
+	if r.Binary == "" {
+		return recording(c, c.KeyRecording())
+	}
+	return r.run(ctx, c, r.probe(), "key", c.Kind, c.Path)
+}
+
+func recording(c Case, path string) ([]byte, error) {
+	text, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("no recording of the Rust binary for %s (run compare --rust BIN --record): %w", c.Name, err)
 	}
 	return text, nil
+}
+
+// probe is where cargo puts examples/compare-probe.rs, beside the binary.
+func (r Rust) probe() string {
+	return filepath.Join(filepath.Dir(r.Binary), "examples", "compare-probe")
 }
 
 // unrouted is the ingest of an event no workflow takes.
@@ -69,7 +106,7 @@ const unrouted = "unrouted"
 // turns a case the old recording routed into unrouted. That is a stale or wrong binary far more
 // often than a change to Rust, and recording it would make the comparison agree on nothing.
 func refuseUnrouting(c Case, now Side) error {
-	if now.Ingest != unrouted {
+	if c.Scan || now.Ingest != unrouted {
 		return nil
 	}
 	text, err := os.ReadFile(c.Recording())
@@ -85,16 +122,19 @@ func refuseUnrouting(c Case, now Side) error {
 		c.Name, was.Ingest, c.Recording())
 }
 
-// simulate runs `BIN --format json simulate KIND FILE` live, with nothing in its environment but
-// PATH and ALMANAC_MODE=live. With no token and no DATABASE_URL, the binary files through its
+// run runs a Rust program live on c, with nothing in its environment but PATH and
+// ALMANAC_MODE=live. With no token and no DATABASE_URL, the binary files through its
 // LogTracker into an in-memory store, so it reaches nothing, reads only the shared config files,
 // and prints each body it would file.
-func (r Rust) simulate(ctx context.Context, c Case) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, r.Binary, "--format", "json", "simulate", c.Kind, c.Path)
+func (r Rust) run(ctx context.Context, c Case, program string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ALMANAC_MODE=live"}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("compare needs the Rust binary and its probe, from cargo build --bins --examples: %w", err)
+		}
 		return nil, fmt.Errorf("the Rust binary failed on %s: %w: %s", c.Name, err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.Bytes(), nil
@@ -118,24 +158,30 @@ func parseSimulate(text []byte) (Side, error) {
 	if err := json.Unmarshal([]byte(last), &s); err != nil {
 		return Side{}, fmt.Errorf("the Rust output does not end in simulate's JSON: %w", err)
 	}
-	side := Side{Ingest: kebab(s.Simulate), Runs: []Run{}}
+	runs, err := parseRuns(printed, s.Outcomes)
+	return Side{Ingest: kebab(s.Simulate), Runs: runs}, err
+}
+
+// parseRuns is the runs the outcome lines describe, each with what the LogTracker printed for it.
+func parseRuns(printed string, outcomes []string) ([]Run, error) {
+	runs := []Run{}
 	var runIDs []string
-	for _, line := range s.Outcomes {
+	for _, line := range outcomes {
 		run, id, err := parseOutcome(line)
 		if err != nil {
-			return Side{}, err
+			return nil, err
 		}
-		side.Runs = append(side.Runs, run)
+		runs = append(runs, run)
 		runIDs = append(runIDs, id)
 	}
 	filings, err := parseFilings(printed)
 	if err != nil {
-		return Side{}, fmt.Errorf("the Rust binary %w", err)
+		return nil, fmt.Errorf("the Rust binary %w", err)
 	}
-	if err := fileUnder(side.Runs, runIDs, filings); err != nil {
-		return Side{}, fmt.Errorf("the Rust binary %w", err)
+	if err := fileUnder(runs, runIDs, filings); err != nil {
+		return nil, fmt.Errorf("the Rust binary %w", err)
 	}
-	return side, nil
+	return runs, nil
 }
 
 // parseOutcome is the run an outcome line describes, and its run id, empty for an outcome with

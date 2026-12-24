@@ -1,10 +1,13 @@
 package compare
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -37,15 +40,68 @@ func (b Body) MarshalJSON() ([]byte, error) {
 // the body on the lines after, up to the next filing.
 const filingLine = "FILE key="
 
-// resolveLine starts each resolve the Rust LogTracker prints, with the evidence on the next line.
-// Go has no Resolve effect yet. A resolve is compared as an effect, its evidence as the title, so
-// its printing is read past and is not a filing.
+// Resolved is one resolve as a side's LogTracker printed it: the tracker key, written as
+// [Filed.Key] is, and what it closes. The evidence is left out, since the effects already compare
+// it as the resolve's title.
+type Resolved struct {
+	Key string `json:"key"`
+	// Closes is "filed" and the tracker keys of the filings it closes, or "named" and the
+	// tracker's own name for the item.
+	Closes string `json:"closes"`
+}
+
+// resolveLine starts each resolve a LogTracker prints, with the evidence on the next line.
 const resolveLine = "RESOLVE key="
 
-// filing is one filing as printed, its key not yet tied to a run.
+// filing is one filing or resolve as printed, its key not yet tied to a run.
 type filing struct {
 	key  string
 	body Body
+	// closes is set for a resolve, which has no body.
+	closes string
+}
+
+// closesOf reads what a printed resolve closes from the rest of its line. Rust prints
+// item=Filed(["run-1:0"]) or item=Named(Slug("12")), and Go prints name=12 keys=[] or
+// name= keys=[run-1:0].
+func closesOf(rest string) (string, error) {
+	if _, item, ok := strings.Cut(rest, " item="); ok {
+		d, _, err := parseDebug(item)
+		if err != nil {
+			return "", err
+		}
+		if d.name == "Named" {
+			return "named " + d.str(), nil
+		}
+		if d.name != "Filed" || len(d.items) != 1 {
+			return "", fmt.Errorf("resolved an item that is neither Named nor Filed")
+		}
+		var keys []string
+		for _, key := range d.items[0].items {
+			keys = append(keys, key.str())
+		}
+		return "filed [" + strings.Join(keys, " ") + "]", nil
+	}
+	_, item, ok := strings.Cut(rest, " name=")
+	name, keys, more := strings.Cut(item, " keys=")
+	if !ok || !more {
+		return "", fmt.Errorf("resolved without naming an item")
+	}
+	if name != "" {
+		return "named " + name, nil
+	}
+	return "filed " + keys, nil
+}
+
+func resolvedOf(resolved []Resolved) string {
+	if len(resolved) == 0 {
+		return "(none)"
+	}
+	parts := make([]string, len(resolved))
+	for i, r := range resolved {
+		parts[i] = r.Key + " closes " + r.Closes
+	}
+	return "[" + strings.Join(parts, "; ") + "]"
 }
 
 // parseFilings reads what a LogTracker printed. Both sides print a filing as
@@ -65,7 +121,13 @@ func parseFilings(text string) ([]filing, error) {
 			resolving = false
 			continue
 		}
-		if strings.HasPrefix(line, resolveLine) {
+		if rest, ok := strings.CutPrefix(line, resolveLine); ok {
+			key, item, _ := strings.Cut(rest, " ")
+			closes, err := closesOf(" " + item)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, filing{key: key, closes: closes})
 			resolving = true
 			continue
 		}
@@ -81,9 +143,34 @@ func parseFilings(text string) ([]filing, error) {
 	return out, nil
 }
 
-// fileUnder gives each filing to the run whose id starts its key. runIDs are the runs' ids, in
-// the order of runs, and empty for an outcome with no run.
+// inRunOrder puts runs, and runIDs with them, in the order the events were queued, since neither
+// side promises the order they settle in. An outcome with no run goes last.
+func inRunOrder(runs []Run, runIDs []string) {
+	number := func(id string) int {
+		n, err := strconv.Atoi(strings.TrimPrefix(id, "run-"))
+		if err != nil {
+			return math.MaxInt
+		}
+		return n
+	}
+	type settled struct {
+		run Run
+		id  string
+	}
+	all := make([]settled, len(runs))
+	for i := range runs {
+		all[i] = settled{runs[i], runIDs[i]}
+	}
+	slices.SortStableFunc(all, func(a, b settled) int { return cmp.Compare(number(a.id), number(b.id)) })
+	for i, s := range all {
+		runs[i], runIDs[i] = s.run, s.id
+	}
+}
+
+// fileUnder gives each filing to the run whose id starts its key, with the runs in the order they
+// were queued. runIDs are the runs' ids, in the order of runs, and empty for an outcome with no run.
 func fileUnder(runs []Run, runIDs []string, filings []filing) error {
+	inRunOrder(runs, runIDs)
 	for _, f := range filings {
 		at := -1
 		for i, id := range runIDs {
@@ -94,7 +181,12 @@ func fileUnder(runs []Run, runIDs []string, filings []filing) error {
 		if at < 0 {
 			return fmt.Errorf("filed under key %s, which is no run's", strconv.Quote(f.key))
 		}
-		runs[at].Filed = append(runs[at].Filed, Filed{Key: "{run}" + strings.TrimPrefix(f.key, runIDs[at]), Body: f.body})
+		key := "{run}" + strings.TrimPrefix(f.key, runIDs[at])
+		if f.closes != "" {
+			runs[at].Resolved = append(runs[at].Resolved, Resolved{Key: key, Closes: f.closes})
+			continue
+		}
+		runs[at].Filed = append(runs[at].Filed, Filed{Key: key, Body: f.body})
 	}
 	return nil
 }

@@ -41,7 +41,15 @@ func printed(filed string, recording []byte) []byte {
 	return append([]byte(filed), recording...)
 }
 
-// oneCase writes an event and its Rust recording into a fixtures directory of their own.
+// keyOf is a recording of the run key Go gives the event stale. No other kind here has a workflow.
+func keyOf(kind string) string {
+	if kind == "host.state.finding" {
+		return "host-state=mac.stale\n"
+	}
+	return ""
+}
+
+// oneCase writes an event and its Rust recordings into a fixtures directory of their own.
 func oneCase(t *testing.T, kind, payload string, recording []byte) (string, compare.Case) {
 	t.Helper()
 	dir := t.TempDir()
@@ -53,6 +61,9 @@ func oneCase(t *testing.T, kind, payload string, recording []byte) (string, comp
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(strings.TrimSuffix(path, ".json")+".rust.out", recording, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(strings.TrimSuffix(path, ".json")+".rust.key", []byte(keyOf(kind)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return dir, compare.Case{Name: kind + "/one", Kind: kind, Path: path}
@@ -90,7 +101,7 @@ func TestARustRunIsReadWithItsWorkflowEffectsAndStatuses(t *testing.T) {
 	}
 }
 
-func TestARustResolveIsReadAsAnEffectWithItsEvidenceAndItsPrintingIsNotAFiling(t *testing.T) {
+func TestARustResolveIsReadWithItsEvidenceAndWhatItCloses(t *testing.T) {
 	side := rustSide(t, printed(
 		"RESOLVE key=run-1:0 target=task:brined-almanac item=Filed([])\nhost-state: gh-auth ok on mac\n"+
 			"FILE key=run-1:1 target=task:brined-almanac title=\"t\"\nbody\n",
@@ -104,6 +115,7 @@ func TestARustResolveIsReadAsAnEffectWithItsEvidenceAndItsPrintingIsNotAFiling(t
 		},
 		Recorded: []string{"applied", "applied"},
 		Filed:    []compare.Filed{{Key: "{run}:1", Body: compare.Body{"body"}}},
+		Resolved: []compare.Resolved{{Key: "{run}:0", Closes: "filed []"}},
 	}}
 	if !reflect.DeepEqual(side.Runs, want) {
 		t.Errorf("%+v", side.Runs)
@@ -243,12 +255,16 @@ func TestTheCommittedFixturesCompareAsPinned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kinds := map[string]bool{}
+	events, scans := map[string]bool{}, map[string]bool{}
 	for _, c := range cases {
-		kinds[c.Kind] = true
+		if c.Scan {
+			scans[c.Kind] = true
+		} else {
+			events[c.Kind] = true
+		}
 	}
-	if len(kinds) != 3 {
-		t.Errorf("cases over %v", kinds)
+	if len(events) != len(models) || len(scans) != len(models) {
+		t.Errorf("events of %v and scans of %v, for %d workflows", events, scans, len(models))
 	}
 	got := compare.Render(report) + "\n"
 	const golden = "testdata/compare.golden"
@@ -307,7 +323,8 @@ func TestARunsReasonAndWorkflowAreQuoted(t *testing.T) {
 	}
 }
 
-// fakeRust is a Rust binary that prints recording whatever it is asked.
+// fakeRust is a Rust binary that prints recording whatever it is asked, and its probe, which gives
+// stale's run key.
 func fakeRust(t *testing.T, recording []byte) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -317,6 +334,13 @@ func fakeRust(t *testing.T, recording []byte) string {
 	}
 	bin := filepath.Join(dir, "brined-almanac")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat '"+out+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(dir, "examples", "compare-probe")
+	if err := os.Mkdir(filepath.Dir(probe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(probe, []byte("#!/bin/sh\necho host-state=mac.stale\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return bin

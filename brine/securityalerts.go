@@ -153,16 +153,21 @@ func scanSecurityAlerts(ctx context.Context, scanner *workflow.Scanner) ([]workf
 	if err != nil {
 		return nil, err
 	}
+	return SecurityFindings(ctx, alerts.Client, watched.Watched(tiers.WatchedBySecurityAlerts), securityalerts.DayOf(time.Now()))
+}
+
+// SecurityFindings reads each repository's alerts and is one event per finding on day today.
+func SecurityFindings(ctx context.Context, client *securityalerts.Client, repos []string, today securityalerts.Day) ([]workflow.Found, error) {
 	var results []securityalerts.Result
-	for _, repo := range watched.Watched(tiers.WatchedBySecurityAlerts) {
-		read, err := securityalerts.ReadRepo(ctx, alerts.Client, repo)
+	for _, repo := range repos {
+		read, err := securityalerts.ReadRepo(ctx, client, repo)
 		results = append(results, securityalerts.Result{Repo: repo, Read: read, Err: err})
 	}
 	tick := securityalerts.NewTick(results)
 	for _, err := range tick.Failed {
 		logf("security-alerts: skipping %s", err)
 	}
-	findings, err := tick.Findings(securityalerts.DayOf(time.Now()))
+	findings, err := tick.Findings(today)
 	if err != nil {
 		return nil, err
 	}

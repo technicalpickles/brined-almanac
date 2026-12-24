@@ -1,0 +1,14 @@
+FILE key=run-1:0 target=technicalpickles/brineworks title="Brent: brineworks/triage_apply approval-timeout (5 events)"
+service: brineworks
+tool: triage_apply
+class: approval-timeout
+events: 5
+first seen: 2026-11-10T03:12:13.710632Z (Bugsink ingest time)
+last seen: 2026-11-10T03:12:13.710632Z (Bugsink ingest time)
+surfaces: telegram (5)
+sessions: 1
+bugsink: http://bugsink.example/issues/issue/aaaaaaaa-0000-4000-8000-000000000001/event/last/
+
+reason:
+MCP error -32001: Request timed out
+SCAN {"error":null,"found":[{"delivery_id":"bugsink:aaaaaaaa-0000-4000-8000-000000000001~0","key":"bugsink-issues=bugsink:aaaaaaaa-0000-4000-8000-000000000001:0","kind":"bugsink.issue.unaddressed","payload":{"class":"approval-timeout","count":5,"first_seen":"2026-11-10T03:12:13.710632Z","generation":0,"ingest_dated":true,"issue":"aaaaaaaa-0000-4000-8000-000000000001","last_seen":"2026-11-10T03:12:13.710632Z","link":"http://bugsink.example/issues/issue/aaaaaaaa-0000-4000-8000-000000000001/event/last/","reason":"MCP error -32001: Request timed out","service":"brineworks","sessions":1,"surfaces":[{"count":5,"name":"telegram"}],"tool":"triage_apply"}}],"outcomes":["Ran { run_id: \"run-1\", workflow: \"bugsink-issues\", effects: [File { title: Title(\"Brent: brineworks/triage_apply approval-timeout (5 events)\"), target: Slug(\"technicalpickles/brineworks\"), body: Untrusted(..) }], denied: [] } recorded as [Applied]"],"queued":1,"rejected":0,"unchanged":0}

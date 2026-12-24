@@ -68,6 +68,7 @@ func TestTheGoSidesDenialsAreComparedWithRusts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		side.Key = "host-state=mac.stale"
 		return side
 	}
 	if got := Compare(c, rustSaying(`ActionSummary { kind: Attest, attests: Some(Pending) }`), g).Differences; len(got) != 0 {

@@ -1,0 +1,11 @@
+{
+  "kind": "recovered",
+  "project": "brined-almanac",
+  "subject": "mac.gh-auth.ok.2026-11-10T16:05Z",
+  "outage": "mac.gh-auth",
+  "host": "mac",
+  "check": "gh-auth",
+  "status": "ok",
+  "since": "2026-11-10T16:05Z",
+  "body": ""
+}

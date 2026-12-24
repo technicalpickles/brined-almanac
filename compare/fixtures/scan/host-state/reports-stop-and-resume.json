@@ -1,0 +1,81 @@
+{
+  "about": "A host's reports stop for 45 minutes, then come back and stay current for over an hour.",
+  "hosts": "[[host]]\nname = \"box\"\nproject = \"homelab\"\n",
+  "scans": [
+    {
+      "now": "2026-11-11T12:00:00Z",
+      "reports": {
+        "box": {
+          "host": "box",
+          "generated_at": "2026-11-11T12:00:00Z",
+          "interval_seconds": 300,
+          "checks": []
+        }
+      }
+    },
+    {
+      "now": "2026-11-11T12:15:00Z"
+    },
+    {
+      "now": "2026-11-11T12:30:00Z"
+    },
+    {
+      "now": "2026-11-11T12:45:00Z"
+    },
+    {
+      "now": "2026-11-11T13:00:00Z",
+      "reports": {
+        "box": {
+          "host": "box",
+          "generated_at": "2026-11-11T13:00:00Z",
+          "interval_seconds": 300,
+          "checks": []
+        }
+      }
+    },
+    {
+      "now": "2026-11-11T13:30:00Z",
+      "reports": {
+        "box": {
+          "host": "box",
+          "generated_at": "2026-11-11T13:30:00Z",
+          "interval_seconds": 300,
+          "checks": []
+        }
+      }
+    },
+    {
+      "now": "2026-11-11T14:00:00Z",
+      "reports": {
+        "box": {
+          "host": "box",
+          "generated_at": "2026-11-11T14:00:00Z",
+          "interval_seconds": 300,
+          "checks": []
+        }
+      }
+    },
+    {
+      "now": "2026-11-11T14:15:00Z",
+      "reports": {
+        "box": {
+          "host": "box",
+          "generated_at": "2026-11-11T14:15:00Z",
+          "interval_seconds": 300,
+          "checks": []
+        }
+      }
+    },
+    {
+      "now": "2026-11-11T14:30:00Z",
+      "reports": {
+        "box": {
+          "host": "box",
+          "generated_at": "2026-11-11T14:30:00Z",
+          "interval_seconds": 300,
+          "checks": []
+        }
+      }
+    }
+  ]
+}
