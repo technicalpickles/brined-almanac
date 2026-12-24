@@ -11,8 +11,9 @@ Status at `go-port` `5c30769`:
 - `compare` compares filed bodies and tracker keys (`body-parity`, [#57](https://github.com/technicalpickles/brined-almanac/pull/57)). On every case where both sides file, key and body agree.
 - Every disagreement is listed in `docs/divergences.md`, and a test fails on an unlisted one (`divergences`, [#56](https://github.com/technicalpickles/brined-almanac/pull/56), hardened in [#58](https://github.com/technicalpickles/brined-almanac/pull/58)).
 - The 4 parse gaps are closed. brined's parsers refuse at parse what Rust's refuse ([#59](https://github.com/technicalpickles/brined-almanac/pull/59)).
-- `compare` is 0 of 22. Go uses Rust's workflow names, so nothing is normalised (2026-12-24). `docs/divergences.md` has no open entry.
-- Scans, write paths, the store and live traffic are not compared yet.
+- `compare` was 0 of 22 on events alone. Go uses Rust's workflow names, so nothing is normalised (2026-12-24).
+- `compare` now also covers run keys, what a resolve closes, and all three scans, and reports 10 of 33. Every difference belongs to one of three known gaps in `docs/divergences.md`: host-state recovery, the host-state run key, and security-alerts asking skift.
+- Write paths, the persistent store and live traffic are not compared yet. Neither is what a scan does besides find things: shipping transcripts, and settling Bugsink issues closed on GitHub.
 
 ## What "parity" means here
 
@@ -30,7 +31,7 @@ Each lane gets its own worktree and branch off `go-port` (`go-port-<lane>`), one
 | Lane slug | What it proves | Owns | Starts with | State |
 |---|---|---|---|---|
 | `body-parity` | Filed issue bodies match | `compare/` | A spike (below) | Done, [#57](https://github.com/technicalpickles/brined-almanac/pull/57) |
-| `scan-parity` | The scans that produce the events match | new `compare/scan*`, fixtures | A spike (below) | Not started |
+| `scan-parity` | The scans that produce the events match | `compare/scan.go`, `examples/compare-probe.rs`, fixtures | A spike (below) | Done, with the known gaps in `docs/divergences.md` |
 | `shadow-run` | Go and Rust agree on live inputs | new `shadow/`, a mise task | Nothing, runs after `body-parity` | Not started. Unblocked, since `body-parity` landed |
 | `write-sandbox` | The write paths do what Rust's do | new `sandbox/`, a runbook | A sandbox target | Not started. Waits on Josh's throwaway repo |
 | `store-parity` | Keys, dedupe, budgets and restarts line up | tests, new `compare/store*` | The outbox-key pin | Partly answered by the cutover investigation (below). Budgets and restart not compared |
@@ -51,7 +52,9 @@ Result ([#57](https://github.com/technicalpickles/brined-almanac/pull/57)). The 
 
 ### scan-parity
 
-Events are only half of it. The scans (`bugsink-issues`, `security-alerts`, `host-state`) read Bugsink, GitHub and host reports, and are not compared at all.
+Events are only half of it. The scans (`bugsink-issues`, `security-alerts`, `host-state`) read Bugsink, GitHub and host reports, and were not compared at all.
+
+Result (2026-12-24). All three are fakeable without a Rust change. `examples/compare-probe.rs` links the Rust library, so it can point each scan at a loopback API and give it a fixed time. `compare/fixtures/scan/` holds what the scans read. Each case is a list of scans that run in turn against one in-memory store, through `backfill` on both sides. Bugsink's scans agree. The rest of this section is the plan as written.
 
 1. Spike: which inputs can both sides point at a fake? Bugsink is reachable by DSN. `securityalerts` reads GitHub through a constant `https://api.github.com` in Rust (`providers.rs`), so a fake GitHub needs a Rust change or a proxy. Report which scans are fakeable and how.
 2. For the fakeable ones, run both sides' `backfill` against one shared fake and diff what each would file.

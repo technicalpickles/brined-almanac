@@ -12,6 +12,12 @@
 // them. A body carries the event's text, so a difference in one is shown as line numbers and
 // hashes.
 //
+// Two things simulate cannot show come from examples/compare-probe.rs, a second Rust program over
+// the same library: the event's run key, and a workflow's scans. A scan case holds what the scans
+// read (host reports, or Bugsink's or GitHub's answers) and the time of each. Both sides run them
+// in turn against one store, so a rescan, a recovery and the Resolve that closes an earlier filing
+// are all compared.
+//
 // Rust's `why` is not compared, because it is a fixed sentence per ingest, so the ingest
 // already carries it: a parse failure is rejected and an event no workflow takes is unrouted.
 package compare
@@ -27,8 +33,14 @@ import (
 // Side is what one implementation made of one event.
 type Side struct {
 	// Ingest is how the event was taken, such as queued or rejected.
-	Ingest string `json:"ingest"`
-	Runs   []Run  `json:"runs"`
+	Ingest string `json:"ingest,omitempty"`
+	// Key is the event's run key in each workflow that would run it, one "workflow=key" a line.
+	// Neither side runs two events with one key at once, and a Resolve closes what was filed
+	// under it.
+	Key  string `json:"key,omitempty"`
+	Runs []Run  `json:"runs,omitempty"`
+	// Scans are set for a scan case, which has no event of its own.
+	Scans []Scan `json:"scans,omitempty"`
 }
 
 // Run is one run the event started, as simulate reports it.
@@ -46,6 +58,8 @@ type Run struct {
 	Reason string `json:"reason,omitempty"`
 	// Filed is what the run's filings printed, in the order they were filed.
 	Filed []Filed `json:"filed,omitempty"`
+	// Resolved is what the run's resolves printed, in the order they were applied.
+	Resolved []Resolved `json:"resolved,omitempty"`
 }
 
 // Effect is the part of an effect both sides print.
@@ -63,20 +77,28 @@ func (e Effect) String() string {
 }
 
 // Case is one recorded event: a payload of a kind. Its kind is the name of the directory it is
-// in, so fixtures/host.state.finding/stale.json is a host.state.finding.
+// in, so fixtures/host.state.finding/stale.json is a host.state.finding. A case under scan is a
+// workflow's scans instead, and its kind is the workflow.
 type Case struct {
 	// Name is the kind and the file's name without .json, such as host.state.finding/stale.
 	Name string `json:"name"`
 	Kind string `json:"kind"`
 	Path string `json:"-"`
+	// Scan is whether the file holds the inputs of scans, not an event.
+	Scan bool `json:"scan"`
 }
 
 // recordingSuffix ends the file beside a case that holds what the Rust binary printed for it:
 // its LogTracker's filings, then simulate's JSON on the last line. It is not .json, so Cases
-// never reads a recording as an event.
+// never reads a recording as an event. For a scan case it is what examples/compare-probe.rs
+// printed.
 const recordingSuffix = ".rust.out"
 
-// Cases are the events under dir, one directory per kind, in name order.
+// keySuffix ends the file beside an event that holds its run key as the Rust side builds it.
+const keySuffix = ".rust.key"
+
+// Cases are the events under dir, one directory per kind, then the scans under dir/scan, one
+// directory per workflow, each in name order.
 func Cases(dir string) ([]Case, error) {
 	paths, err := filepath.Glob(filepath.Join(dir, "*", "*.json"))
 	if err != nil {
@@ -86,6 +108,13 @@ func Cases(dir string) ([]Case, error) {
 	for _, path := range paths {
 		kind := filepath.Base(filepath.Dir(path))
 		out = append(out, Case{Name: kind + "/" + strings.TrimSuffix(filepath.Base(path), ".json"), Kind: kind, Path: path})
+	}
+	if paths, err = filepath.Glob(filepath.Join(dir, scansDir, "*", "*.json")); err != nil {
+		return nil, err
+	}
+	for _, path := range paths {
+		name := filepath.Base(filepath.Dir(path))
+		out = append(out, Case{Name: scansDir + "/" + name + "/" + strings.TrimSuffix(filepath.Base(path), ".json"), Kind: name, Path: path, Scan: true})
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no events under %s: compare reads <kind>/<case>.json", dir)
@@ -98,7 +127,12 @@ func (c Case) Recording() string {
 	return strings.TrimSuffix(c.Path, ".json") + recordingSuffix
 }
 
-// Payload is the event's text.
+// KeyRecording is where the run key Rust gives c's event is kept.
+func (c Case) KeyRecording() string {
+	return strings.TrimSuffix(c.Path, ".json") + keySuffix
+}
+
+// Payload is the case's text.
 func (c Case) Payload() ([]byte, error) {
 	text, err := os.ReadFile(c.Path)
 	if err != nil {
@@ -155,12 +189,31 @@ func differences(rust, golang Side) []string {
 		}
 	}
 	differ("ingest", rust.Ingest, golang.Ingest)
-	if len(rust.Runs) != len(golang.Runs) {
-		out = append(out, fmt.Sprintf("runs: rust %s, go %s", runsOf(rust.Runs), runsOf(golang.Runs)))
-		return out
+	differ("run key", rust.Key, golang.Key)
+	out = append(out, runDifferences(rust.Runs, golang.Runs)...)
+	if len(rust.Scans) != len(golang.Scans) {
+		return append(out, fmt.Sprintf("scans: rust %d, go %d", len(rust.Scans), len(golang.Scans)))
 	}
-	for i := range rust.Runs {
-		r, g := rust.Runs[i], golang.Runs[i]
+	for i := range rust.Scans {
+		for _, d := range scanDifferences(rust.Scans[i], golang.Scans[i]) {
+			out = append(out, fmt.Sprintf("scan %d %s", i+1, d))
+		}
+	}
+	return out
+}
+
+func runDifferences(rust, golang []Run) []string {
+	if len(rust) != len(golang) {
+		return []string{fmt.Sprintf("runs: rust %s, go %s", runsOf(rust), runsOf(golang))}
+	}
+	var out []string
+	differ := func(what, r, g string) {
+		if r != g {
+			out = append(out, fmt.Sprintf("%s: rust %s, go %s", what, shown(r), shown(g)))
+		}
+	}
+	for i := range rust {
+		r, g := rust[i], golang[i]
 		at := fmt.Sprintf("run %d ", i+1)
 		differ(at+"workflow", r.Workflow, g.Workflow)
 		differ(at+"result", r.Result, g.Result)
@@ -169,6 +222,9 @@ func differences(rust, golang Side) []string {
 		differ(at+"recorded", strings.Join(r.Recorded, ", "), strings.Join(g.Recorded, ", "))
 		if !slices.Equal(r.Effects, g.Effects) {
 			out = append(out, fmt.Sprintf("%seffects: rust %s, go %s", at, effectsOf(r.Effects), effectsOf(g.Effects)))
+		}
+		if !slices.Equal(r.Resolved, g.Resolved) {
+			out = append(out, fmt.Sprintf("%sresolved: rust %s, go %s", at, resolvedOf(r.Resolved), resolvedOf(g.Resolved)))
 		}
 		if len(r.Filed) != len(g.Filed) {
 			out = append(out, fmt.Sprintf("%sfiled: rust %d, go %d", at, len(r.Filed), len(g.Filed)))
@@ -222,6 +278,9 @@ func Render(r Report) string {
 }
 
 func summary(s Side) string {
+	if len(s.Scans) > 0 {
+		return scansSummary(s.Scans)
+	}
 	if len(s.Runs) == 0 {
 		return s.Ingest
 	}

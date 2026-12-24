@@ -1,0 +1,3 @@
+RESOLVE key=run-1:0 target=task:brined-almanac item=Filed([])
+host-state: reports from mac current since 2026-11-10 16:05Z
+{"outcomes":["Ran { run_id: \"run-1\", workflow: \"host-state\", effects: [Resolve { target: Slug(\"task:brined-almanac\"), item: Filed { key: \"mac.stale\" }, evidence: Title(\"host-state: reports from mac current since 2026-11-10 16:05Z\") }], denied: [] } recorded as [Applied]"],"simulate":"Queued","why":null}

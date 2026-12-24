@@ -25,6 +25,8 @@ var (
 	oneRun    = regexp.MustCompile(`^(` + quoted + `) (ran|stopped|failed|budget-tripped)(?: \((` + quoted + `)\))?(?: \[((?:[^"\]]|` + quoted + `)*)\])?`)
 	oneEffect = regexp.MustCompile(`^([^ ;"]+)(?: ` + quoted + ` to (` + quoted + `))?`)
 
+	scanLine = regexp.MustCompile(`^(scan \d+ )(.+)$`)
+
 	effectList  = `\[((?:[^"\]]|` + quoted + `)*)\]`
 	reasonLine  = regexp.MustCompile(`^(run \d+ reason): rust (\(none\)|` + quoted + `), go (\(none\)|` + quoted + `)$`)
 	effectsLine = regexp.MustCompile(`^(run \d+ effects): rust (\(none\)|` + effectList + `), go (\(none\)|` + effectList + `)$`)
@@ -112,9 +114,16 @@ func effectsSide(side string) (string, bool) {
 // signatureOf reduces a difference line to what a divergence row names. Text that can carry
 // fixture content never reaches the doc: a runs line goes through runListSignature, a reason
 // line is hashed, an effects line keeps kind and target. A line of those kinds that does not
-// parse becomes "<kind>: unparsed <hash>", so it cannot match a listed row by accident. Every
-// other line holds only enums, counts and keys.
+// parse becomes "<kind>: unparsed <hash>", so it cannot match a listed row by accident. A line
+// about scan N is reduced as the rest of it would be, and a scan's error is hashed. Every other
+// line holds only enums, counts, field names, delivery ids and keys.
 func signatureOf(line string) string {
+	if m := scanLine.FindStringSubmatch(line); m != nil {
+		if strings.HasPrefix(m[2], "error:") {
+			return m[1] + "error: " + shortHash(m[2])
+		}
+		return m[1] + signatureOf(m[2])
+	}
 	if m := runsLine.FindStringSubmatch(line); m != nil {
 		// Both sides may hold ", go " inside a quoted string, so try each split.
 		whole := m[1] + ", go " + m[2]
@@ -309,6 +318,12 @@ func TestSignatureOfReducesFixtureText(t *testing.T) {
 		{"unreadable effects line is hashed whole",
 			`run 1 effects: rust [file ` + secret + `], go (none)`,
 			"effects line: unparsed " + shortHash(`run 1 effects: rust [file `+secret+`], go (none)`)},
+		{"a scan's runs line is reduced as any runs line",
+			`scan 2 runs: rust "w" ran [resolve "` + secret + `" to "t/r"], go (no run)`,
+			`scan 2 runs: rust "w" ran [resolve to "t/r"], go (no run)`},
+		{"a scan's error is hashed",
+			`scan 1 error: rust "` + secret + `", go (none)`,
+			"scan 1 error: " + shortHash(`error: rust "`+secret+`", go (none)`)},
 		{"other lines pass through",
 			`ingest: rust "rejected", go "queued"`,
 			`ingest: rust "rejected", go "queued"`},

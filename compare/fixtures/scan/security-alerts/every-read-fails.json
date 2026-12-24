@@ -1,0 +1,12 @@
+{
+  "about": "GitHub knows neither repository, so the scan fails rather than find nothing.",
+  "repositories": [
+    "example/one",
+    "example/two"
+  ],
+  "scans": [
+    {
+      "now": "2026-11-10T09:00:00Z"
+    }
+  ]
+}

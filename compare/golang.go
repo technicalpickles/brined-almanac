@@ -3,9 +3,11 @@ package compare
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 
 	"github.com/ivy/almanac/effect"
 	"github.com/ivy/almanac/engine"
@@ -54,15 +56,15 @@ func NewGolang(models []model.Workflow) (Golang, error) {
 // as simulate sends a file. Its LogTracker prints into a buffer of the case's own, which is the
 // tracker the binary builds with no token on either side of the router.
 func (g Golang) Side(ctx context.Context, c Case) (Side, error) {
+	if c.Scan {
+		return g.scanSide(ctx, c)
+	}
 	payload, err := c.Payload()
 	if err != nil {
 		return Side{}, err
 	}
-	var printed bytes.Buffer
-	logs := wiring.LogTracker{Out: &printed}
-	set := providers.Provide[effect.Tracker](g.providers.Clone(), routing.Router{Issues: logs, Tasks: logs})
-	rt := runtime.New(g.workflows, set, runtime.Switched(live), runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
-	if err := rt.Validate(); err != nil {
+	rt, printed, err := g.runtime(g.workflows)
+	if err != nil {
 		return Side{}, err
 	}
 	ingest, err := rt.Ingest(ctx, runtime.Envelope{
@@ -75,11 +77,43 @@ func (g Golang) Side(ctx context.Context, c Case) (Side, error) {
 	if err != nil {
 		return Side{}, err
 	}
-	outcomes, err := rt.Settle(ctx)
+	runs, err := settle(ctx, rt, printed)
 	if err != nil {
 		return Side{}, err
 	}
-	side := Side{Ingest: string(ingest), Runs: []Run{}}
+	return Side{Ingest: string(ingest), Key: g.key(c.Kind, payload), Runs: runs}, nil
+}
+
+// runtime is a fresh runtime over workflows, and where its LogTracker prints.
+func (g Golang) runtime(workflows []workflow.Registered) (*runtime.Runtime, *bytes.Buffer, error) {
+	printed := new(bytes.Buffer)
+	logs := wiring.LogTracker{Out: printed}
+	set := providers.Provide[effect.Tracker](g.providers.Clone(), routing.Router{Issues: logs, Tasks: logs})
+	rt := runtime.New(workflows, set, runtime.Switched(live), runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
+	return rt, printed, rt.Validate()
+}
+
+// key is an event's run key, as [Side.Key] writes one.
+func (g Golang) key(kind string, payload json.RawMessage) string {
+	var keys []string
+	for _, w := range g.workflows {
+		if !w.Handles(kind) {
+			continue
+		}
+		if identity, err := w.Identify(payload); err == nil && identity.Wanted {
+			keys = append(keys, w.Name()+"="+identity.Key)
+		}
+	}
+	return strings.Join(keys, "\n")
+}
+
+// settle runs everything queued in rt, and takes what its LogTracker printed for it.
+func settle(ctx context.Context, rt *runtime.Runtime, printed *bytes.Buffer) ([]Run, error) {
+	outcomes, err := rt.Settle(ctx)
+	if err != nil {
+		return nil, err
+	}
+	runs := []Run{}
 	var runIDs []string
 	for _, o := range outcomes {
 		runIDs = append(runIDs, o.RunID)
@@ -97,22 +131,23 @@ func (g Golang) Side(ctx context.Context, c Case) (Side, error) {
 		if o.Result == runtime.Ran {
 			entries, err := rt.EffectsOf(ctx, o.RunID)
 			if err != nil {
-				return Side{}, err
+				return nil, err
 			}
 			for _, entry := range entries {
 				run.Recorded = append(run.Recorded, string(entry.Status))
 			}
 		}
-		side.Runs = append(side.Runs, run)
+		runs = append(runs, run)
 	}
 	filings, err := parseFilings(printed.String())
+	printed.Reset()
 	if err != nil {
-		return Side{}, fmt.Errorf("the Go LogTracker %w", err)
+		return nil, fmt.Errorf("the Go LogTracker %w", err)
 	}
-	if err := fileUnder(side.Runs, runIDs, filings); err != nil {
-		return Side{}, fmt.Errorf("the Go LogTracker %w", err)
+	if err := fileUnder(runs, runIDs, filings); err != nil {
+		return nil, fmt.Errorf("the Go LogTracker %w", err)
 	}
-	return side, nil
+	return runs, nil
 }
 
 func effectOf(e effect.Effect) Effect {
@@ -122,6 +157,8 @@ func effectOf(e effect.Effect) Effect {
 		out.Title, out.Target = e.Title.String(), e.Target.String()
 	case effect.Ask:
 		out.Title, out.Target = e.Question.String(), e.Target.String()
+	case effect.Resolve:
+		out.Title, out.Target = e.Evidence.String(), e.Target.String()
 	}
 	return out
 }

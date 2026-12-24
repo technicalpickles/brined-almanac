@@ -1,0 +1,60 @@
+{
+  "about": "A check fails, is ok for over an hour, and later fails again.",
+  "hosts": "[[host]]\nname = \"box\"\nproject = \"homelab\"\n",
+  "scans": [
+    {
+      "now": "2026-11-11T12:00:00Z",
+      "reports": {
+        "box": {
+          "host": "box",
+          "generated_at": "2026-11-11T12:00:00Z",
+          "interval_seconds": 300,
+          "checks": [
+            {
+              "name": "timer",
+              "status": 2,
+              "since": "2026-11-11T11:00:00Z",
+              "output": "failed"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "now": "2026-11-11T13:45:00Z",
+      "reports": {
+        "box": {
+          "host": "box",
+          "generated_at": "2026-11-11T13:45:00Z",
+          "interval_seconds": 300,
+          "checks": [
+            {
+              "name": "timer",
+              "status": 0,
+              "since": "2026-11-11T12:30:00Z",
+              "output": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "now": "2026-11-11T16:00:00Z",
+      "reports": {
+        "box": {
+          "host": "box",
+          "generated_at": "2026-11-11T16:00:00Z",
+          "interval_seconds": 300,
+          "checks": [
+            {
+              "name": "timer",
+              "status": 2,
+              "since": "2026-11-11T14:30:00Z",
+              "output": "failed"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
