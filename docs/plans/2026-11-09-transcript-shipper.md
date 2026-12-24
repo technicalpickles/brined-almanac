@@ -1,10 +1,8 @@
 # transcript-shipper: implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** brined-almanac sends each failed tool call in Brent's transcripts to Bugsink's `brent-tool-failures` project exactly once, so Bugsink can take over grouping and issue state from the tool-failures filer.
 
-**Program plan:** `docs/superpowers/plans/2026-11-09-error-tracker.md` (PR #15), step `transcript-shipper`. Its spike results and local Bugsink recipe are in its Appendix A.
+**Program plan:** `docs/plans/2026-11-09-error-tracker.md` (PR #15), step `transcript-shipper`. Its spike results and local Bugsink recipe are in its Appendix A.
 
 **Architecture:** `src/transcript.rs` reads each failed call into a `ToolError` that now carries the transcript event id, the surface and a hashed session key. `src/bugsink.rs` turns one `ToolError` into one Sentry event (a pure function), keeps a cursor file, and posts to the project's store endpoint with an `X-Sentry-Auth` header. The tool-failures scan calls it once per scan with the errors it already read, before clustering. A Bugsink failure prints and never fails that scan.
 

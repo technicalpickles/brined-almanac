@@ -1,5 +1,5 @@
 //! Decides what a closed almanac issue means for its Bugsink issue, so that closing one never
-//! silences its failure. Plan: `docs/superpowers/plans/2026-11-10-resolve-on-close.md`.
+//! silences its failure. Plan: `docs/plans/2026-11-10-resolve-on-close.md`.
 
 use time::OffsetDateTime;
 

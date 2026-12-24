@@ -1,14 +1,12 @@
 # Taskwarrior Tracker Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** A workflow can file a finding to taskwarrior by naming a `task:<project>` target, and the running almanac delivers it as a task on Josh's list through a replica it syncs with picklelab's taskchampion server.
 
 **Architecture:** A `Project` newtype makes `task:<project>` slugs well-formed by construction. `Router<I, T>` implements almanac's `Tracker` trait and dispatches on the target's prefix. `Taskwarrior` implements `Tracker` over an in-process taskchampion `Replica`, syncing before it checks for the key and after it writes. `providers::all` wires the three with the same fallbacks the GitHub side has today.
 
 **Tech Stack:** Rust 2024, the `almanac` crate at ivy/almanac b8bdefa, `taskchampion` 3.1.0 (sqlite storage, sync and local servers), `tokio::sync::Mutex`, Docker Compose, 1Password `op run`.
 
-**Spec:** `docs/superpowers/specs/2026-11-08-taskwarrior-tracker-design.md`
+**Spec:** `docs/design/2026-11-08-taskwarrior-tracker-design.md`
 
 ## Global Constraints
 

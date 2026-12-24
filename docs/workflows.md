@@ -98,7 +98,7 @@ Almanac relies on every worker doing these things, whatever runs it.
 - **Writes its state before it lets go.** When it stops, it writes what it found and what is left onto the node, then releases the claim, so any worker can resume it. A stop that needs me names its reason from a fixed set: deploy, host, sign-in, decision, or stale. session-friction counts those reasons each week, and a common one becomes a node to give workers a safe way through that step.
 - **Stops when it should.** When the budget rule says stop, when a burst starts in the same repository, or when a step needs me.
 - **Runs local CI first.** When a repository has a local CI command, such as brineworks' `mise run ci`, the worker runs it before it pushes, so a pull request reaches the forge's CI only after local CI has passed.
-- **Never merges.** The repository's rules merge. It pushes with a GitHub App token narrowed to the one repository it works ([the design](superpowers/specs/2026-12-07-almanac-github-app-design.md)), so the App's name on a pull request says a worker wrote it.
+- **Never merges.** The repository's rules merge. It pushes with a GitHub App token narrowed to the one repository it works ([the design](design/2026-12-07-almanac-github-app-design.md)), so the App's name on a pull request says a worker wrote it.
 
 Parked handoffs are work like any other. When parked-handoffs sorts one as resumable, it files a node that points at it. The node is ready when its repository is fair game, its next steps are code a worker can do, and it has no `**Worker:** no` line. A worker runs the same validation as the `unpark` skill before it changes anything. A worker sees only the forge, so a handoff is ready only when its branch is pushed and nothing it needs is uncommitted or at an absolute Mac path. The `park` skill should push the branch, commit work in progress to it, and write repository-relative paths.
 
@@ -166,7 +166,7 @@ Parked handoffs are work like any other. When parked-handoffs sorts one as resum
     4. Close an old GitHub issue only after confirming its node exists: list the project's nodes (`skift node list -p brineworks --label almanac`) and find the one whose body links the same Bugsink issue, then close the issue with a link to that node. An old issue closed as completed with no newer node resolves its Bugsink issue. With the node open, the node is newer and the close resolves nothing.
     5. To go back to `github`, finish or drop the open nodes first. The default reads no nodes, so an open node would look absent and an old closed issue could resolve its Bugsink issue. The store has seen the GitHub id of every report filed before the switch, so the rollback files no GitHub issue again for those. It files one for a report that first crossed its threshold, or regressed, after the switch, because only the skift id was admitted for it.
 - **Model:** none.
-- **Design:** [the tracker consumer plan](superpowers/plans/2026-11-10-tracker-consumer.md). It replaced the per-day `tool-failures` filer of [the tool error scan design](superpowers/specs/2026-11-06-tool-error-scan-design.md).
+- **Design:** [the tracker consumer plan](plans/2026-11-10-tracker-consumer.md). It replaced the per-day `tool-failures` filer of [the tool error scan design](design/2026-11-06-tool-error-scan-design.md).
 
 ### task-reconciler
 
@@ -188,7 +188,7 @@ Parked handoffs are work like any other. When parked-handoffs sorts one as resum
 
 - **Status:** shipped 2026-11-09.
 - **Watches:** Dependabot and secret scanning alerts on deployed, active, and maintained repositories, through the GitHub API, with a read-only token. Code scanning is out of scope: nothing runs it on a watched repository.
-- **Reports:** a task on `task:<repository name>` for each repository with an overdue alert, listing every overdue alert by severity. An alert is overdue when it is still open after its window: secret 0 days, critical 2, high 14, medium 30, unknown 30, low 90. Renovate and Dependabot get that long to fix it, and an alert fixed inside its window never files. The delivery ID carries a digest of the overdue set. Without skift, a rescan files nothing new, and a change to the set files a fresh task. With skift, "One open node" below applies. A second task on `task:brined-almanac` lists the coverage gaps: scanned repositories with Dependabot alerts off, and public ones with secret scanning off. Nothing here files an issue. See the [design](superpowers/specs/2026-11-08-tiers-and-security-alerts-design.md).
+- **Reports:** a task on `task:<repository name>` for each repository with an overdue alert, listing every overdue alert by severity. An alert is overdue when it is still open after its window: secret 0 days, critical 2, high 14, medium 30, unknown 30, low 90. Renovate and Dependabot get that long to fix it, and an alert fixed inside its window never files. The delivery ID carries a digest of the overdue set. Without skift, a rescan files nothing new, and a change to the set files a fresh task. With skift, "One open node" below applies. A second task on `task:brined-almanac` lists the coverage gaps: scanned repositories with Dependabot alerts off, and public ones with secret scanning off. Nothing here files an issue. See the [design](design/2026-11-08-tiers-and-security-alerts-design.md).
 - **Model:** none.
 - **One open node:** when tasks go to skift, the scan first asks it for the project's open `almanac` nodes. A repository with an open overdue node files nothing. The node is matched by its title and never its body, so nodes imported from taskwarrior count. The coverage task follows the same rules with its own node.
   - **After a close:** the next scan files the set as it then stands. The exception is a set that was already filed earlier the same UTC day, which waits for the first scan of the next day. Alerts left open on purpose therefore come back at most once a day for each set. To stop them, dismiss the alerts on GitHub.
@@ -225,7 +225,7 @@ Parked handoffs are work like any other. When parked-handoffs sorts one as resum
 
   Orphaned handoffs matter most. Deciding what to do with one is my call, so the workflow files one task per repository per day.
 - **Model:** none.
-- **Needs:** read access to the checkouts, the vault, and `~/.claude/projects/*/memory/`. The compose stack in [the prod design](superpowers/specs/2026-11-06-prod-on-the-mac-design.md) mounts `~/github.com` and the vault read-only. Add the mounts to that design when this workflow is built.
+- **Needs:** read access to the checkouts, the vault, and `~/.claude/projects/*/memory/`. The compose stack in [the prod design](design/2026-11-06-prod-on-the-mac-design.md) mounts `~/github.com` and the vault read-only. Add the mounts to that design when this workflow is built.
 
 ### left-behind
 
@@ -280,7 +280,7 @@ Parked handoffs are work like any other. When parked-handoffs sorts one as resum
 - **Watches:** issues and pull requests from other people on maintained-tier repositories, through almanac's native GitHub source, and github-notifications for the threads on them that ask for me.
 - **Reports:** a pull request that needs my review, an issue that waits on my answer, or a thread that has gone quiet.
 - **Model:** none to start.
-- **Needs:** the GitHub App workers use ([the design](superpowers/specs/2026-12-07-almanac-github-app-design.md)), installed on maintained-tier repositories too.
+- **Needs:** the GitHub App workers use ([the design](design/2026-12-07-almanac-github-app-design.md)), installed on maintained-tier repositories too.
 
 ### oss-contributions
 

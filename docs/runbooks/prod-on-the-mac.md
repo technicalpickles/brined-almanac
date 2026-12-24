@@ -2,7 +2,7 @@
 
 How to set up, deploy, and operate the brined-almanac prod stack on the Mac.
 The design and its reasons are in
-`docs/superpowers/specs/2026-11-06-prod-on-the-mac-design.md`.
+`docs/design/2026-11-06-prod-on-the-mac-design.md`.
 
 The stack is the compose project `brined-almanac-prod`, defined in
 `compose.prod.yaml`, with four services:

@@ -2,7 +2,7 @@
 
 Goal: every failed tool call in prod lands in Bugsink, and every Bugsink issue nobody has addressed has a GitHub issue. Bugsink owns grouping and state; almanac files from it. This replaces the per-day `tool_failures` filer.
 
-Step of: `docs/superpowers/plans/2026-11-09-error-tracker.md`, section `tracker-consumer`. Taskwarrior 33316a7c, with 7c21d5e7 folded into the issue body.
+Step of: `docs/plans/2026-11-09-error-tracker.md`, section `tracker-consumer`. Taskwarrior 33316a7c, with 7c21d5e7 folded into the issue body.
 
 ## Changes from the parent plan
 

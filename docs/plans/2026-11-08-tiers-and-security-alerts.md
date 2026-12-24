@@ -1,14 +1,12 @@
 # Tiers in code, and security-alerts: implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Declare repository tiers in code, then add a security-alerts workflow that files one taskwarrior task per repository whose Dependabot or secret scanning alerts have outlived their severity's window, plus one task listing coverage gaps.
 
 **Architecture:** `src/tiers.rs` parses a compiled-in `tiers.toml` and an optional private `local/tiers.toml` into a typed registry. `src/workflows/security_alerts.rs` has a scan that reads GitHub with a read-only client and does every time-dependent decision, emitting one `SecurityFinding` event per finding with a digest-based delivery ID. The workflow only formats and files, so `simulate` dry-runs it with no token.
 
 **Tech Stack:** Rust 2024, almanac and github crates at rev `b8bdefa`, `toml`, `sha2`, `time`.
 
-**Spec:** `docs/superpowers/specs/2026-11-08-tiers-and-security-alerts-design.md`. Read it before any task.
+**Spec:** `docs/design/2026-11-08-tiers-and-security-alerts-design.md`. Read it before any task.
 
 ## Global Constraints
 

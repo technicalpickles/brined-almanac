@@ -1,14 +1,12 @@
 # Picklelab host state Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** A timer, unit, or site that breaks on picklelab files a task in the taskwarrior project `homelab` within about 30 minutes, and a rescan files nothing new.
 
 **Architecture:** picklehome gains `homelab/services/host-state/`: three Nagios-style checks, a `discover` step that writes one wrapper per discovered timer, unit, and site, a byte-for-byte copy of brined-almanac's `checks/collect`, and a systemd timer that writes `/var/lib/host-state/picklelab.json` every 5 minutes. A fenced SSH key whose forced command is `cat` of that file lets brined-almanac's puller container fetch it into `$STATE/host-state/`, where the existing host-state workflow reads it unchanged.
 
 **Tech Stack:** bash, jq, curl, systemd (picklelab, Ubuntu 24.04, bash 5.2, systemd 255); pytest for picklehome tests; bash tests and docker compose in brined-almanac.
 
-**Spec:** `docs/superpowers/specs/2026-11-10-picklelab-host-state-design.md` (this repository). Its decisions table is settled.
+**Spec:** `docs/design/2026-11-10-picklelab-host-state-design.md` (this repository). Its decisions table is settled.
 
 ## Global Constraints
 
