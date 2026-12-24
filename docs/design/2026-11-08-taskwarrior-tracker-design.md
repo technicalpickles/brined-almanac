@@ -8,7 +8,7 @@ is the M1 item.
 ## Goal
 
 A workflow can file a finding that no pull request closes, and it lands as a
-task on my taskwarrior list. The rule in [vision.md](../../vision.md) "Where
+task on my taskwarrior list. The rule in [vision.md](../vision.md) "Where
 output goes" decides between an issue and a task; this spec gives that rule a
 second destination and the piece that picks between them. security-alerts and
 service-down are the first workflows that need it, and so does every workflow

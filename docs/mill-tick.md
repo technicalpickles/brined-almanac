@@ -8,7 +8,7 @@ In the mill-runner VM, root starts it as `mill-tick@<repo>.service`, and `script
 
 ## Ordinary nodes
 
-A security finding goes first. When none is eligible, the tick looks at the open nodes labelled `mill-ready` and takes the one with the highest priority, then the oldest. It runs the `gated-quick-fix` workflow, which opens a pull request and waits at a gate. [The design](superpowers/plans/2026-12-15-mill-general-lane.md) has the reasons.
+A security finding goes first. When none is eligible, the tick looks at the open nodes labelled `mill-ready` and takes the one with the highest priority, then the oldest. It runs the `gated-quick-fix` workflow, which opens a pull request and waits at a gate. [The design](plans/2026-12-15-mill-general-lane.md) has the reasons.
 
 **To mark a node,** read its title and body first. They tell mill what to build, and they can end up in the pull request. Then set the label with `skift update <node> -l mill-ready`. That replaces the node's labels, so repeat `-l` for each one it already has. Only I set it, or a session I tell to. skift doesn't enforce that, and the tick can't see who set it or whether the text changed afterwards. Leave the label on until the node is done, because the tick needs it to finish the run after you answer the gate.
 

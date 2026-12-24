@@ -6,7 +6,7 @@
 
 The almanac-runner VM authenticates to GitHub as a GitHub App, using an installation token it
 mints at the start of each tick, instead of the fine-grained PAT it reads today. The same App
-grows into what M4 and M5 in the [roadmap](../../roadmap.md) need, one phase at a time.
+grows into what M4 and M5 in the [roadmap](../roadmap.md) need, one phase at a time.
 
 ## Why now
 
@@ -46,7 +46,7 @@ A second App would only help if its key lived in a different trust boundary. Bot
 in the same `almanac-runner` vault, read by the same `runner` user, so whoever gets one gets both.
 
 mill is that different boundary (2026-12-15). Its App, `technicalpickles-mill`, has its key in a vault
-of its own, read only by root in [a VM of its own](../../runbooks/mill-runner.md).
+of its own, read only by root in [a VM of its own](../runbooks/mill-runner.md).
 
 There's one case where that flips, and it's for M4 to decide. Upstream's broker
 acts on every repository its App is installed on, and its guide says going live "needs the
@@ -183,7 +183,7 @@ than the PAT it replaces, and the key itself never reaches it.
 
 ## One-time steps (runbook draft)
 
-This section moves into [the runner runbook](../../runbooks/almanac-runner.md) with the
+This section moves into [the runner runbook](../runbooks/almanac-runner.md) with the
 implementation. Every step works from a phone. GitHub's App settings are only on the web, so use
 the browser, and request the desktop site if the mobile layout hides a setting.
 

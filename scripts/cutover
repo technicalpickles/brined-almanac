@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Resolves history in prod Bugsink at the cutover (docs/superpowers/plans/2026-11-09-cutover.md).
+# Resolves history in prod Bugsink at the cutover (docs/plans/2026-11-09-cutover.md).
 # A dry run by default. `scripts/cutover --apply` resolves and comments.
 set -euo pipefail
 if [[ -z ${BRINED_ALMANAC_OP_TOKEN:-} ]]; then

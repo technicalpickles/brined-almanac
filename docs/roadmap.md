@@ -6,7 +6,7 @@ Milestones are named by what becomes possible, not by dates. [vision.md](vision.
 
 **Done 2026-11-08.** Went live at 19:53Z and filed the 10 previewed issues from transcripts the puller fetched. The [runbook](runbooks/prod-on-the-mac.md) records the first deploy.
 
-tool-failures runs all the time instead of when I remember to run it. [The prod design](superpowers/specs/2026-11-06-prod-on-the-mac-design.md) has the details.
+tool-failures runs all the time instead of when I remember to run it. [The prod design](design/2026-11-06-prod-on-the-mac-design.md) has the details.
 
 - A Docker Compose stack with the almanac, its Postgres store, and a puller that fetches fresh OpenClaw transcripts from picklelab
 - Prod secrets from a 1Password vault
@@ -18,16 +18,16 @@ tool-failures runs all the time instead of when I remember to run it. [The prod 
 
 A workflow can file a finding that no pull request closes. Every "next" workflow needs this, so it comes first. The first two workflows on it are the cheapest ones that catch the costliest problems: open security alerts, and services that stop. A service down for six days and a site returning 500 for seven weeks cost more than anything else in [vision.md](vision.md), and neither needs a model.
 
-- A taskwarrior `Tracker` in `src/taskwarrior.rs`. [Designed 2026-11-08](superpowers/specs/2026-11-08-taskwarrior-tracker-design.md)
+- A taskwarrior `Tracker` in `src/taskwarrior.rs`. [Designed 2026-11-08](design/2026-11-08-taskwarrior-tracker-design.md)
 - A router in `src/routing.rs` that sends a finding to a GitHub issue or to taskwarrior, by the rule in [vision.md](vision.md) "Where output goes"
 - The container as a second replica of my task history on the taskchampion sync server picklehome already runs on picklelab, which my Mac already syncs to. It keeps its own taskwarrior replica, so nothing shares the SQLite file. A `client_id` names a task history, not a device, so the container uses the same `client_id` and encryption secret as the Mac, read from the same 1Password item, and the server's allowlist does not change. Corrected 2026-11-08: an earlier version of this bullet said to allowlist a new client UUID, which would have started an empty second history
 - An `almanac_key` user-defined attribute on each task, holding its delivery key. The tracker checks its replica for the key before filing, so a rerun or a lost store doesn't file the same finding twice. The close effect and the daily list of closes find tasks by the same key. My `.taskrc` defines the attribute through dotfiles
-- Tier declarations, done in [`tiers.toml`](../tiers.toml) and [`src/tiers.rs`](../src/tiers.rs), with `local/tiers.toml` for private repositories nothing public names ([workflows.md](workflows.md) "Repository tiers"). security-alerts is the first workflow that reads them. [Designed 2026-11-08](superpowers/specs/2026-11-08-tiers-and-security-alerts-design.md)
-- security-alerts, for deployed, active, and maintained repositories: a task when an alert is still open past its severity's window. [Designed 2026-11-08](superpowers/specs/2026-11-08-tiers-and-security-alerts-design.md)
-- Checks in the Nagios plugin convention for units that should be running and for site status, collected into each host's host-state report over pull. Done for picklelab 2026-11-11 ([the design](superpowers/specs/2026-11-10-picklelab-host-state-design.md) records what was measured)
+- Tier declarations, done in [`tiers.toml`](../tiers.toml) and [`src/tiers.rs`](../src/tiers.rs), with `local/tiers.toml` for private repositories nothing public names ([workflows.md](workflows.md) "Repository tiers"). security-alerts is the first workflow that reads them. [Designed 2026-11-08](design/2026-11-08-tiers-and-security-alerts-design.md)
+- security-alerts, for deployed, active, and maintained repositories: a task when an alert is still open past its severity's window. [Designed 2026-11-08](design/2026-11-08-tiers-and-security-alerts-design.md)
+- Checks in the Nagios plugin convention for units that should be running and for site status, collected into each host's host-state report over pull. Done for picklelab 2026-11-11 ([the design](design/2026-11-10-picklelab-host-state-design.md) records what was measured)
 - The WordPress droplet on the tailnet, with a fenced key for its report
 - service-down, reading those reports. Folded into host-state on 2026-11-11, which already files every check a host reports ([workflows.md](workflows.md) "service-down")
-- A dead-man's-switch check, "age of last successful run", for the scheduled jobs on picklelab and the Mac, almanac's own puller and daemon included. Silent failures were the top pick when the pain points were ranked on 2026-11-08. Done for the Mac 2026-11-10 and for picklelab's timers 2026-11-11 ([the design](superpowers/specs/2026-11-10-host-state-design.md))
+- A dead-man's-switch check, "age of last successful run", for the scheduled jobs on picklelab and the Mac, almanac's own puller and daemon included. Silent failures were the top pick when the pain points were ranked on 2026-11-08. Done for the Mac 2026-11-10 and for picklelab's timers 2026-11-11 ([the design](design/2026-11-10-host-state-design.md))
 
 **Where it stands, 2026-11-11.** Everything above is live except the WordPress droplet. security-alerts has been filing since 2026-11-09, and host-state files for the Mac and picklelab. The droplet is what finishes M1.
 
@@ -37,7 +37,7 @@ A workflow can file a finding that no pull request closes. Every "next" workflow
 
 **Done 2026-11-10.** Deployed at `cddfe0a`. The first scan after the deploy found 26 Bugsink issues, left all 26 unchanged, and had no errors.
 
-This came out of M1 and isn't one of its bullets. tool-failures kept filing a duplicate issue per day, and fixing that inside the filer meant building fingerprints, first and last seen, and resolve and regress, with GitHub issue markers as the database. That is an error tracker, so [the program plan](superpowers/plans/2026-11-09-error-tracker.md) adopted Bugsink instead. Bugsink owns grouping and issue state, and almanac files and closes the loop.
+This came out of M1 and isn't one of its bullets. tool-failures kept filing a duplicate issue per day, and fixing that inside the filer meant building fingerprints, first and last seen, and resolve and regress, with GitHub issue markers as the database. That is an error tracker, so [the program plan](plans/2026-11-09-error-tracker.md) adopted Bugsink instead. Bugsink owns grouping and issue state, and almanac files and closes the loop.
 
 - Brent's failed tool calls ship to Bugsink as one event each ([#16](https://github.com/technicalpickles/brined-almanac/pull/16)), and a `cutover` verb resolved in Bugsink what GitHub had already closed ([#17](https://github.com/technicalpickles/brined-almanac/pull/17))
 - bugsink-issues, which files a GitHub issue for each unaddressed Bugsink issue ([#18](https://github.com/technicalpickles/brined-almanac/pull/18)) and dates it by event time, falling back to ingest time when retention has evicted the events ([#24](https://github.com/technicalpickles/brined-almanac/pull/24)). It replaced tool-failures
@@ -100,7 +100,7 @@ Work a burst left unfinished keeps going on capacity I'm not using. Almanac's pa
 
 Already in place:
 
-- The runner: farmhand on the isolated almanac-runner VM, one systemd timer per fair-game repository ([the design](superpowers/specs/2026-12-06-almanac-runner-vm-design.md), [#69](https://github.com/technicalpickles/brined-almanac/pull/69))
+- The runner: farmhand on the isolated almanac-runner VM, one systemd timer per fair-game repository ([the design](design/2026-12-06-almanac-runner-vm-design.md), [#69](https://github.com/technicalpickles/brined-almanac/pull/69))
 - The budget rule's idle windows in `budget.toml`, applied by `scripts/budget-check` with each decision logged to `ticks.jsonl` ([#70](https://github.com/technicalpickles/brined-almanac/pull/70))
 - A GitHub App, minting a one-hour token narrowed to the repository each tick works ([#72](https://github.com/technicalpickles/brined-almanac/pull/72), [#75](https://github.com/technicalpickles/brined-almanac/pull/75)). It is installed on fair-game repositories, and later on maintained-tier repositories for M5
 
@@ -147,7 +147,7 @@ Almanac reports problems in running services and deployed repositories.
 
 - More checks: container images, CA packages, releases past end of life, and site checksums
 - picklehome's watchdogs rewritten as checks one at a time, each retiring its timer and Telegram alert
-- merged-on-red, with CI queue time and runner count, deploy-drift, skill-drift, and credential-expiry as a scan of agent transcripts for authentication errors. Its host check was tried in M1 on 2026-11-10 and dropped: the broker approves by launcher, so a check launchd runs can't see what an agent session sees ([the host-state design](superpowers/specs/2026-11-10-host-state-design.md) has the measurement)
+- merged-on-red, with CI queue time and runner count, deploy-drift, skill-drift, and credential-expiry as a scan of agent transcripts for authentication errors. Its host check was tried in M1 on 2026-11-10 and dropped: the broker approves by launcher, so a check launchd runs can't see what an agent session sees ([the host-state design](design/2026-11-10-host-state-design.md) has the measurement)
 - deployed-upkeep: Renovate on deployed-tier repositories, then repairing what breaks under the budget rule, by mill taking a node per broken pull request once a worker meets the untrusted-input clause ([workflows.md](workflows.md#deployed-upkeep))
 - container-logs, once brineworks logs each call
 - eval-queue, running queued plugin evals in likely-free hours under the budget rule

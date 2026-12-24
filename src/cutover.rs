@@ -1,6 +1,6 @@
 //! The `cutover` verb: resolve in Bugsink every fingerprint whose almanac issues are all closed
 //! on GitHub, with a comment that links them. A dry run unless `--apply`.
-//! Plan: `docs/superpowers/plans/2026-11-09-cutover.md`.
+//! Plan: `docs/plans/2026-11-09-cutover.md`.
 
 use std::collections::{BTreeMap, BTreeSet};
 

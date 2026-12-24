@@ -1,7 +1,5 @@
 # Host State Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** When almanac's puller stops completing pulls, or a container in the prod stack stops or turns unhealthy, a task appears in the `brined-almanac` taskwarrior project within an hour, and a rescan files nothing new.
 
 **Revised 2026-11-10** after `launchd-spike`: the first checks are `puller-age` and `stack-health`, in place of `gh-auth`. The spec's "What this slice was first" says why. `report-and-rule` and `host-state-workflow` were built before the change and use `gh-auth` only as a check name in test data, which still stands.
@@ -10,7 +8,7 @@
 
 **Tech Stack:** bash, `jq`, `gtimeout` (coreutils), launchd, Rust 1.99 with the `almanac` crate at `b8bdefa`, `serde`, `time`, `toml`.
 
-**Spec:** [docs/superpowers/specs/2026-11-10-host-state-design.md](../specs/2026-11-10-host-state-design.md)
+**Spec:** [docs/design/2026-11-10-host-state-design.md](../design/2026-11-10-host-state-design.md)
 
 Tasks are named by slug. Commits and cross-references cite the slug. Each slug except `launchd-spike` is one pull request.
 
@@ -373,7 +371,7 @@ Expected: the output names one task that would be filed to `task:brined-almanac`
 - Create: `checks/launchd/com.technicalpickles.brined-almanac.host-state.plist.template`
 - Create: `scripts/install-host-state`, `scripts/install-host-state.test.sh`
 - Modify: `scripts/deploy` (create `$STATE/host-state`, call `scripts/install-host-state`), `compose.prod.yaml` (mount and variable), `scripts/compose-config-check` if it lists expected mounts
-- Modify: `docs/runbooks/prod-on-the-mac.md`, `docs/roadmap.md`, `docs/superpowers/specs/2026-11-10-host-state-design.md` (the wake measurement)
+- Modify: `docs/runbooks/prod-on-the-mac.md`, `docs/roadmap.md`, `docs/design/2026-11-10-host-state-design.md` (the wake measurement)
 
 **Interfaces:**
 - Consumes: `checks/collect <conf>` and `checks/hosts/mac.conf` from `checks-and-collector`, and `HOST_STATE_REPORTS` from `host-state-workflow`.

@@ -1,14 +1,12 @@
 # Prod on the Mac Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Run brined-almanac continuously on the Mac as a compose stack (Postgres, the `run` daemon, a transcript puller), deployed by `mise run deploy`, with secrets from a 1Password vault and no git checkout on the prod path.
 
 **Architecture:** A multi-stage Containerfile builds the almanac binary with sqlx offline; `compose.prod.yaml` runs `db`, `almanac`, and `puller` under the fixed project name `brined-almanac-prod`. The puller lists OpenClaw sessions on picklelab over ssh with its own key, fenced on picklelab by a forced command (`openclaw-ro-pull`, in pickleclaw), and appends each session's transcript since its cursor into a bind-mounted `transcripts/` dir the daemon scans. `op run` resolves the two secrets from `op://` references at deploy.
 
 **Tech Stack:** Rust 1.99.0 (existing crate, unchanged), Docker and Compose under OrbStack, postgres:17-alpine, bash + jq + openssh-client (alpine:3) for the puller, 1Password CLI 2.41.1, mise, hk 2.7.1.
 
-**Spec:** `docs/superpowers/specs/2026-11-06-prod-on-the-mac-design.md`
+**Spec:** `docs/design/2026-11-06-prod-on-the-mac-design.md`
 
 ## Global Constraints
 
@@ -265,7 +263,7 @@ Human steps are marked **(Josh)**. The implementer writes the runbook first, the
 
 **Files:**
 - Create: `docs/runbooks/prod-on-the-mac.md`
-- Modify: `docs/superpowers/specs/2026-11-06-prod-on-the-mac-design.md` (Open questions: record the MagicDNS and `from=` answers once known)
+- Modify: `docs/design/2026-11-06-prod-on-the-mac-design.md` (Open questions: record the MagicDNS and `from=` answers once known)
 
 **Interfaces:**
 - Consumes: everything above; `openclaw-ro-pull` deployed on picklelab (Task 1 merged and deployed via picklehome).
@@ -297,7 +295,7 @@ With the key in a temp file from `op read` (deleted right after): `ssh -i key te
 - [ ] **Step 7: Commit the runbook and spec note**
 
 ```bash
-git add docs/runbooks/prod-on-the-mac.md docs/superpowers/specs/2026-11-06-prod-on-the-mac-design.md
+git add docs/runbooks/prod-on-the-mac.md docs/design/2026-11-06-prod-on-the-mac-design.md
 git commit   # subject: Add the prod runbook and record the first deploy
 ```
 
@@ -310,7 +308,7 @@ Only after Task 5 step 4 succeeded (the interim store's rows live in prod).
 **Files:**
 - Modify: `mise.toml` (`db:down`: drop the `[ -f .git ]` refusal and its message)
 - Modify: `README.md` ("Running it" → "Dev" and "Prod" as the spec says)
-- Modify: `docs/superpowers/specs/2026-11-06-tool-error-scan-design.md` (Operations: the "v0 runs on the Mac, by hand" bullet now points at the prod spec)
+- Modify: `docs/design/2026-11-06-tool-error-scan-design.md` (Operations: the "v0 runs on the Mac, by hand" bullet now points at the prod spec)
 - Modify: `.portool.toml` comment (main no longer special)
 
 - [ ] **Step 1: Edit `db:down`** so it works in any checkout: delete the `[ -f .git ] || { ... }` line and the "interim store" wording in the description. Verify: `grep -c 'interim store' mise.toml README.md` prints 0 for both. Do NOT run `db:down` on main in this task; the old store stays until Josh removes it (`docker compose down -v` in the main checkout, after prod has run for a while).
@@ -324,7 +322,7 @@ Only after Task 5 step 4 succeeded (the interim store's rows live in prod).
 - [ ] **Step 4: Commit**
 
 ```bash
-git add mise.toml README.md .portool.toml docs/superpowers/specs/2026-11-06-tool-error-scan-design.md
+git add mise.toml README.md .portool.toml docs/design/2026-11-06-tool-error-scan-design.md
 git commit   # subject: Make the main checkout an ordinary dev checkout
 ```
 
@@ -333,7 +331,7 @@ git commit   # subject: Make the main checkout an ordinary dev checkout
 ### Task 7: Upstream issue on ivy/almanac
 
 **Files:**
-- Create: `docs/superpowers/plans/2026-11-06-upstream-issue-run-as-service.md` (the draft; deleted after posting, or kept as the record)
+- Create: `docs/plans/2026-11-06-upstream-issue-run-as-service.md` (the draft; deleted after posting, or kept as the record)
 
 - [ ] **Step 1: Draft** per the spec's Upstream section, in Josh's voice (`writing-voice` skill): title "A supported way to run an almanac as a service in a container", body with what worked (`SQLX_OFFLINE`, `run` on Postgres alone, `ALMANAC_LISTEN`, `sd_notify`), what was missing (no Containerfile or compose example beside `contrib/systemd`), and an offer to PR a generalized Containerfile once ours has run for a while. No private repo names beyond what's already public, no transcript text.
 - [ ] **Step 2 (Josh):** read the draft; post with `gh issue create -R ivy/almanac` only on Josh's go.

@@ -20,7 +20,7 @@ fail() { say "$*" >&2; exit 1; }
 skip() { say "skip: $*"; mark_ok; exit 0; }
 
 # GitHub App mode is on while the almanac-runner vault holds an item titled github-app: the tick
-# gets a one-hour token narrowed to the repo it works (docs/superpowers/specs/
+# gets a one-hour token narrowed to the repo it works (docs/design/
 # 2026-12-07-almanac-github-app-design.md). Without the item the long-lived PAT is read as before.
 # Once the App is on there is no PAT fallback, because one would hide a broken App until the PAT
 # lapsed too. Rolling back is renaming the item in 1Password.

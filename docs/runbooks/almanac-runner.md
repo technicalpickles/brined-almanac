@@ -1,7 +1,7 @@
 # Runbook: the almanac-runner VM
 
 farmhand runs unattended in an OrbStack VM on the Mac, as its own Linux user, with its own
-credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../superpowers/specs/2026-12-06-almanac-runner-vm-design.md).
+credentials. The design is [2026-12-06-almanac-runner-vm-design.md](../design/2026-12-06-almanac-runner-vm-design.md).
 
 ## What runs where
 

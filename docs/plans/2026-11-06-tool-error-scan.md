@@ -1,14 +1,12 @@
 # Tool error scan implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** A Rust almanac that reads Brent's OpenClaw transcripts, clusters failed tool calls by service, tool, error class, and day, and files one GitHub issue per cluster on the private repository that owns the tool.
 
 **Architecture:** One crate on ivy/almanac by git dependency. `transcript.rs` is the only code that knows the JSONL shape and returns validated types. `workflows/tool_failures.rs` holds the class and ownership tables, clusters, emits one `ToolFailed` event per cluster with a stable delivery id, and decides with a pure gather and a pure policy. `providers.rs` owns the environment and wraps the GitHub tracker in a privacy gate. Tests build synthetic transcripts at run time and never commit one.
 
 **Tech Stack:** Rust 1.99.0, almanac and github crates at `32c2866`, regex, serde, serde_json. Dev: tokio, tempfile.
 
-**Spec:** `docs/superpowers/specs/2026-11-06-tool-error-scan-design.md`. The type sketch came from an arena of four candidate designs on 2026-11-06; the decisions it changed are recorded in the spec's Shapes, Data flow, and Untrusted text sections.
+**Spec:** `docs/design/2026-11-06-tool-error-scan-design.md`. The type sketch came from an arena of four candidate designs on 2026-11-06; the decisions it changed are recorded in the spec's Shapes, Data flow, and Untrusted text sections.
 
 ## Global constraints
 

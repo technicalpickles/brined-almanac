@@ -1,14 +1,12 @@
 # almanac-work runner VM Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** almanac-work runs on systemd timers in an `almanac-runner` OrbStack VM with its own credentials, and a Mac host-state check turns a stalled runner into a task.
 
 **Architecture:** The existing wrapper `scripts/almanac-work-run` gains a tick marker, overridable paths, and a credential loader that reads a VM-only env file. A new check `checks/almanac-work-age` reads the marker from the Mac collector. `scripts/install-almanac-work --systemd` schedules it in the VM, and `scripts/runner-vm-bootstrap` builds the VM. Josh's steps are one batch in a new runbook.
 
 **Tech Stack:** bash, jq, systemd user units, OrbStack (`orb`), 1Password CLI (`op`) with a service account, Claude Code CLI, gh.
 
-**Spec:** `docs/superpowers/specs/2026-12-06-almanac-runner-vm-design.md`
+**Spec:** `docs/design/2026-12-06-almanac-runner-vm-design.md`
 
 Tasks are named by slug, and commits cite the slug. `wrapper-runner-mode` through `runner-vm-bootstrap` land as one PR. `josh-credentials` and `cutover` happen after it merges.
 
