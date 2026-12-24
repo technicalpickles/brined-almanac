@@ -60,7 +60,7 @@ Found by importing `go-rewrite` at `86122f2` from outside its module. Running `h
 
 ## Expected hostilevet findings
 
-`scripts/check-hostilevet` fails unless the findings are exactly the list in the script. **The list is temporary.** It holds 11 findings, matched by file and rule:
+`scripts/check-hostilevet` fails unless the findings are exactly the list in the script. **The list is temporary.** It holds 11 findings, matched by file, rule and source line:
 
 - **4 `hostile/reveal` imports** outside the boundary packages upstream hardcodes: `bugsink`, `securityalerts`, `taskwarrior` and `wiring`.
 - **7 tracker calls outside package `runtime`.** The pin added the rule that only the runtime calls `File`, `Ask` or `Resolve`. `routing.Router` (3) and `wiring.PrivateOnly` (3) wrap another tracker, and `LogTracker.Ask` calls its own `File` (1).
