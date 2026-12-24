@@ -1,0 +1,118 @@
+/* A field notebook with some brine in it: cream paper, dill ink, beet for me. */
+:root {
+  color-scheme: light dark;
+  --paper: #f4f0d9;
+  --ink: #1d3426;
+  --soft: #4b5e48;
+  --rule: #a9b08c;
+  --accent: #952b4c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #17271d;
+    --ink: #efeacd;
+    --soft: #b4c0a3;
+    --rule: #52684f;
+    --accent: #f09ab0;
+  }
+}
+
+* { box-sizing: border-box; }
+
+/* Elements given a display below still have to honor the attribute. */
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  padding: 3rem 1.25rem 4rem;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1.0625rem/1.65 "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  overflow-wrap: break-word;
+}
+
+main, footer { max-width: 40rem; margin-inline: auto; }
+
+h1, h2, h3 { line-height: 1.2; text-wrap: balance; }
+h1 { margin: 0 0 1.25rem; font-size: clamp(2rem, 7vw, 3.25rem); letter-spacing: -0.01em; }
+h2 { margin: 4rem 0 1rem; padding-top: 1.5rem; border-top: 3px double var(--rule); font-size: 1.75rem; }
+h3 { margin: 2.25rem 0 0.5rem; font-size: 1.2rem; }
+
+.lede { font-size: 1.3rem; line-height: 1.55; }
+.small, .left, footer { color: var(--soft); font-size: 0.95rem; }
+.aside { border-block: 1px solid var(--rule); padding-block: 0.75rem; color: var(--soft); font-style: italic; }
+footer { margin-top: 4rem; border-top: 1px solid var(--rule); }
+
+a { color: var(--accent); text-underline-offset: 0.18em; }
+a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+
+pre {
+  margin: 1rem 0;
+  padding: 0.5rem 0 0.5rem 1rem;
+  border-left: 3px solid var(--rule);
+  white-space: pre-wrap;
+  font: 0.9rem/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+/* The steps: one drawn line, with a mark on it for whoever acted. */
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin-top: 1.5rem; }
+button {
+  padding: 0.4rem 0.9rem;
+  border: 1.5px solid var(--ink);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+button[aria-disabled="true"] { border-style: dashed; border-color: var(--rule); color: var(--soft); cursor: default; }
+
+.loop { position: relative; }
+.loop::before {
+  content: "";
+  position: absolute;
+  inset-block: 0.5rem;
+  left: calc(0.75rem - 1px);
+  border-left: 2px solid var(--ink);
+}
+.loop h3, .loop .lap > p { margin-left: 3.25rem; }
+.loop ol { margin: 0; padding-left: 3.25rem; }
+.step { position: relative; padding-block: 0.75rem; }
+.step p { margin: 0 0 0.25rem; }
+
+.who { font-weight: bold; }
+.who::before {
+  content: "";
+  position: absolute;
+  left: -2.95rem;
+  top: 1.15rem;
+  width: 0.9rem;
+  height: 0.9rem;
+  background: currentColor;
+  box-shadow: 0 0 0 4px var(--paper);
+}
+.who-code { color: var(--ink); }
+.who-model { color: var(--soft); }
+.who-me { color: var(--accent); }
+.who-model::before { border-radius: 50%; }
+/* clip-path would cut off the paper halo, so the triangle goes without one. */
+.who-me::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); box-shadow: none; }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.95rem; line-height: 1.45; }
+th, td { padding: 0.6rem 0.75rem 0.6rem 0; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+thead th { border-bottom: 2px solid var(--ink); }
+tbody th { font-weight: normal; }
+.state { white-space: nowrap; color: var(--soft); }
+.state.on { color: var(--ink); font-weight: bold; }
+.checked { white-space: nowrap; }
+
+/* On a phone each row becomes a short entry. */
+@media (max-width: 36rem) {
+  table, tbody, tr, th, td { display: block; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  tr { padding-block: 0.75rem; border-bottom: 1px solid var(--rule); }
+  th, td { padding: 0; border: 0; }
+  tbody th { font-weight: bold; }
+  .checked::before { content: "Last checked "; }
+}

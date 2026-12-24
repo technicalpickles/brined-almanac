@@ -1,0 +1,93 @@
+{{define "title"}}work that keeps moving when I stop{{end}}
+
+{{define "main"}}
+<header>
+<h1>Work that keeps moving when I stop</h1>
+<p class="lede">I work in bursts. A burst usually lasts a day or two, and the quiet after it is usually about three days. Things go stale in between. <a href="{{doc "docs/reviews/2026-11-08-work-pattern-review.md"}}">I counted</a>.</p>
+<p>brinestead is my software factory, and its job is to keep my projects moving through the quiet.</p>
+</header>
+
+<section>
+<h2>One failure, twice around</h2>
+<p>Brent, my OpenClaw bot, kept getting calls to its scheduling tool rejected. That one case went around the loop twice, and the two laps ended differently. Three names show up along the way:</p>
+<ul>
+<li>Bugsink groups errors into issues, Brent's failed calls included.</li>
+<li>almanac watches things I care about and files what changed.</li>
+<li>farmhand is a Claude process on a timer that investigates one report at a time.</li>
+</ul>
+<p>Each step says who acted: code, a model, or me.</p>
+
+<div class="controls" hidden>
+<button type="button" data-step="previous">Previous</button>
+<button type="button" data-step="next">Next</button>
+<button type="button" data-step="all">Show all</button>
+<span role="status"></span>
+</div>
+
+<div class="loop">
+{{range $i, $lap := .Laps}}
+<section class="lap">
+<h3>{{$lap.Title}}</h3>
+{{if eq $i 1}}<p class="aside">This report waited 16 days, from November 21 to December 7. farmhand's VM was only designed on December 6. I'm leaving the wait in, since hiding it would make the loop look faster than it was.</p>{{end}}
+<ol start="{{$lap.Start}}">
+{{range $lap.Steps}}
+<li class="step">
+<p class="when"><span class="who who-{{.Who}}">{{.Who}}</span> <time datetime="{{day .Date}}">{{short .Date}}</time></p>
+<p>{{.What}}</p>
+<p class="left">Left behind: {{.Left}}</p>
+</li>
+{{end}}
+</ol>
+{{if eq $i 1}}<p>The worker's answer was that there was nothing to build, and it still left the close to me.</p>{{end}}
+</section>
+{{end}}
+</div>
+<p class="small">Dates are UTC, all in 2026. farmhand was still called almanac-work on December 7.</p>
+</section>
+
+<section>
+<h2>Three ideas worth taking</h2>
+
+<h3>Almanac files work, workers claim it, and neither calls the other</h3>
+<p>They meet at the backlog. If every part carried its own agent harness and sandbox, agent work would become the agent version of callback hell. One loop over one backlog is simple and still capable. <a href="{{doc "docs/adrs/0003-almanac-files-work-workers-claim-it.md"}}">Why I decided that</a>.</p>
+
+<h3>Workers wait for me to be idle</h3>
+<p>A worker draws on the same five-hour usage window I do, so before it takes anything it checks whether I'm busy. The exception is capacity that's about to expire unused. A real line from farmhand's log:</p>
+<pre><code>skip: a transcript was written 4m ago; window 07-24 needs 30m</code></pre>
+<p>The numbers live in <a href="{{doc "budget.toml"}}">budget.toml</a>.</p>
+
+<h3>A model's opinion never closes anything</h3>
+<p>A worker writes down what it found. Closing takes evidence that code checks, or a person. That's part of <a href="{{doc "docs/workflows.md#the-worker-contract"}}">the worker contract</a>.</p>
+</section>
+
+<section>
+<h2>What's real today</h2>
+<p>Some of this is running, some is built and switched off, and some is still a plan. Two more names first: skift holds the backlog, and mill runs a task through set steps to a pull request.</p>
+<table role="table">
+<thead role="rowgroup">
+<tr role="row"><th role="columnheader" scope="col">Piece</th><th role="columnheader" scope="col">State</th><th role="columnheader" scope="col">Last checked</th><th role="columnheader" scope="col">Based on</th></tr>
+</thead>
+<tbody role="rowgroup">
+{{range .Pieces}}
+<tr role="row">
+<th role="rowheader" scope="row">{{.Name}}</th>
+<td role="cell" class="state{{if eq .State "running"}} on{{end}}">{{.State}}</td>
+<td role="cell" class="checked"><time datetime="{{day .Checked}}">{{day .Checked}}</time></td>
+<td role="cell">{{if .Doc}}<a href="{{doc .Doc}}">{{.Basis}}</a>{{else}}{{.Basis}}{{end}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+<p>One gap I want to be plain about: farmhand reads text a stranger could have written, in a session that has the network and a GitHub token. It only comments, and a command allowlist narrows what it can run. The way to close it is written up in <a href="{{doc "docs/open-questions.md"}}">the open questions</a>, and it isn't built.</p>
+</section>
+
+<section>
+<h2>Go deeper</h2>
+<ul>
+<li><a href="{{doc "docs/vision.md"}}">The vision</a>: what brinestead is for</li>
+<li><a href="{{doc "docs/adrs"}}">The decision records</a>: why it's shaped this way</li>
+<li><a href="{{doc "docs/workflows.md"}}">The workflow catalog</a>: what it watches, or will</li>
+<li><a href="https://github.com/steading-ai/almanac">almanac</a>, <a href="https://github.com/steading-ai/skift">skift</a> and <a href="https://github.com/steading-ai/mill">mill</a>: the engines underneath</li>
+</ul>
+</section>
+{{end}}
