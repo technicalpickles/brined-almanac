@@ -2,6 +2,8 @@
 
 mill works on real repositories in an OrbStack VM on the Mac. The alerts it reads carry text from outside, so assume its model can be tricked. The VM and the Linux user `mill` are the boundary: a tricked model shouldn't reach the Mac, my GitHub login, the GitHub App's private key, or farmhand's credentials. [What this doesn't protect against](#what-this-doesnt-protect-against) is the rest of the story.
 
+How far to take this follows mill's own [threat model](https://github.com/steading-ai/mill/blob/main/SECURITY.md): contain a session that goes wrong (a mistake, a bad instruction, something it read and believed). Stopping someone who is deliberately steering it is out of scope, so prefer a cheap setting on the repository over a new gate that costs me a step every time.
+
 Why mill gets a VM and a GitHub App apart from farmhand's is [ADR 0004](../adrs/0004-run-stock-mill-behind-a-tick.md). mill doesn't run here yet. [Before mill can run](#before-mill-can-run) lists what's missing.
 
 ## What runs where
@@ -101,15 +103,30 @@ All of them work from a phone. For the ones on the Mac, use an SSH client: conne
 
    It prints a URL. Open it, approve, and paste the code back. Then `scripts/mill-vm-bootstrap --verify` should show no `FAIL`, and no `pending` but the three that wait for [skift](#skift): `tailnet node`, `skift address` and `reads skift`.
 
-**Stop here until skift node `sb#7` is settled.** It reviews what the App's permissions allow on `sb`, the one repository this is for. Don't install the App before that. After it:
+Don't install the App on a repository until it passes [Giving mill a repository](#giving-mill-a-repository).
 
-5. **Lock `main` and the version tags.** Only you may update `main` on `sb`, so the App's token can't merge its own pull request, and only you may create or move a version tag. `sb#7` has the settings. Required checks alone aren't enough, because the token can merge once they pass.
+5. **Lock the repository**, as that section says. `sb` was locked on 2026-12-24.
 6. **Install the App.** On github.com: Settings, Developer settings, GitHub Apps, `technicalpickles-mill`, Install App, technicalpickles, Only select repositories, `sb`.
 7. **Mint a real token once.** On the Mac. It should say `reaches: technicalpickles/sb` and `token removed`.
 
    ```bash
    scripts/mill-vm-bootstrap --try-app sb
    ```
+
+### Giving mill a repository
+
+mill is meant to merge its own pull requests, and upstream leaves it to the repository to say no ([mill ADR 9](https://github.com/steading-ai/mill/blob/main/docs/adrs/009-auto-merge-always.md)). Our workflows stop at a gate instead, but the model can read a token that can merge, so the repository still has to refuse it.
+
+Before the App goes on a repository:
+
+1. A branch ruleset on the default branch: restrict updates, bypass Repository admin.
+2. If it publishes or deploys from a release or a tag:
+   - a tag ruleset on `v*`: restrict creations, updates and deletions, bypass Repository admin
+   - the publishing environment limited to `v*` tags
+   - the registry's trusted publisher pinned to that environment, if it has that setting
+3. Its `SECURITY.md` says who can merge, tag and publish, and what's left open. [sb's](https://github.com/technicalpickles/sb/blob/main/SECURITY.md) is the one to copy.
+
+What it costs: every merge into the default branch needs the admin bypass (the box on the web, or `gh pr merge --admin`), and Renovate can't automerge there.
 
 ### Making the App again
 
@@ -246,7 +263,7 @@ In this order. The ones marked **Josh** need his accounts. An agent can do the r
    Check: `mill's store: ok`, `workflows in mill's store: ok` and `no admin rights in Postgres: ok`, and no `FAIL`. Then run `orb restart mill-runner` and `--verify` again, which should say the same.
 2. **Josh:** [one-time steps](#one-time-steps) 1 to 4, the 1Password token and the Claude login. Check: `--check-app` says `App permissions: ok`, and `--verify` has no `pending` but the ones for skift.
 3. **[skift](#skift):** give the VM a tailnet node and an `agent` principal. It needs mill 0.4.0 and skift 0.6.0, and steps 5 to 7 wait for it. Check: `--verify` has no `pending`, and says `can't answer skift's gates: ok`.
-4. **Josh:** settle `sb#7`, then [one-time steps](#one-time-steps) 5 to 7, which lock `main` and install the App. Check: `--try-app sb` says `reaches: technicalpickles/sb` and `token removed`.
+4. **Josh:** [one-time steps](#one-time-steps) 5 to 7, which lock the repository and install the App. Check: `--try-app sb` says `reaches: technicalpickles/sb` and `token removed`.
 5. **Josh decides, an agent can open the pull request:** opt `sb` in, with `fair_game = ["mill"]` in `tiers.toml`, and `untrusted_input = ["mill"]` too if mill may take security findings. [What that accepts](../mill-tick.md#what-it-doesnt-protect-against) comes first. Once it's merged, run `scripts/mill-vm-bootstrap`, because the tick reads the VM's checkout. Check: this prints `sb`'s entry with `fair_game`.
 
    ```bash
@@ -343,7 +360,8 @@ There's no sandbox inside the VM, by choice. Everything `mill` can do, a tricked
 **With the token, while a run lasts:**
 
 - It can read the token and use it directly, for up to an hour each, for anything the App's permissions allow on that one repository. A tick running on a second repository would put its token in reach too. Pull requests write covers opening, commenting on, closing and merging them. Contents write covers more than pushing a branch: tags and releases too. GitHub has no narrower permission for a push.
-- So before you install the App on any repository, check what a push, a tag, a release and a merge set off there, and what asks a person first. Step 5 covers the merge and version tags and nothing else.
+- So before you install the App on any repository, check what a push, a tag, a release and a merge set off there, and what asks a person first. [Giving mill a repository](#giving-mill-a-repository) covers the merge, version tags and publishing.
+- It can push to any open pull request branch, a release pull request included, and retitle it. Check a release pull request's title and files before you merge it.
 - It can open a pull request that lies. The branch's code also runs in that repository's CI, with whatever secrets its workflows give a branch. It can't change the workflows themselves.
 - A copy of the token sent elsewhere works until the run ends, or for an hour at most if the unit crashed.
 
