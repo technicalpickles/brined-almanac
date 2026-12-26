@@ -14,6 +14,10 @@ A security finding goes first. When none is eligible, the tick looks at the open
 
 **Marking a node in `sb` puts it in line.** `sb` declares `fair_game`, so the next tick there may take it. Marked nodes in every other repository are passed over.
 
+**Tests run before the pull request.** After the commit, the `test` step runs `npm ci`, the repository's `build` script if it has one, and `npm test`. If any of them fails, the output goes back to the `implement` step, which gets one more try. If it fails again, mill [parks the run](#time-limits), and there is no pull request.
+
+**The `test` step only knows npm.** In a repository with no `package.json` at the root it fails, so the run parks. Passing would open a pull request that looks tested and isn't. `sb` is the only repository opted in and it is Node, so nothing else is supported yet. Before you opt in one that isn't, teach `mill/workflows/gated-quick-fix/scripts/test` how to test it.
+
 **What it leaves:**
 
 - A node in a repository that doesn't declare `fair_game = ["mill"]`. `untrusted_input` isn't needed here.

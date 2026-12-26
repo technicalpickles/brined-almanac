@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Install what the committed change needs, build it, and run the repository's tests.
+#
+# mill hands a failed check's stderr to the session as its next prompt and drops stdout, so all output
+# goes to stderr. The install is here because mill skips the toolchain step on its local workspace.
+#
+# Only npm is known, because the one repository opted in is Node. Anything else fails instead of
+# passing untested. docs/mill-tick.md says what to do before opting such a repository in.
+set -euo pipefail
+exec >&2
+
+if [ ! -f package.json ]; then
+  echo "Nothing was tested: there is no package.json here, and this step only knows npm."
+  echo "The change can't fix that, so don't add one. Say so in the summary, for a person to read."
+  exit 1
+fi
+
+npm ci --no-audit --no-fund
+npm run build --if-present
+npm test
