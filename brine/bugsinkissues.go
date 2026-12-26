@@ -172,7 +172,7 @@ var (
 		"the Bugsink issue came back after being resolved", isRegression)
 	ScanBugsinkIssues = vocab.Scan(Vocabulary, "brine.bugsink_issues",
 		"Bugsink issues of failed tool calls that nobody has resolved or muted, after settling those whose almanac issue was closed",
-		scanBugsinkIssues, needsTranscripts, needsBugsinkClient, needsBugsinkReader)
+		timed("bugsink-issues", scanBugsinkIssues), needsTranscripts, needsBugsinkClient, needsBugsinkReader)
 )
 
 var classTable = classes.Default()
@@ -332,6 +332,9 @@ func scanBugsinkIssues(ctx context.Context, scanner *workflow.Scanner) ([]workfl
 	}
 	if read.Skipped.Undated > 0 {
 		logf("%s: skipped %d lines with no usable timestamp", transcripts.Dir, read.Skipped.Undated)
+	}
+	if read.Skipped.NoID > 0 {
+		logf("%s: skipped %d failed results with no id", transcripts.Dir, read.Skipped.NoID)
 	}
 	if err := shipFrom(ctx, scanner, read.Errors); err != nil {
 		return nil, err
