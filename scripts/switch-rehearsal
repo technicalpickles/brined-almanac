@@ -2,7 +2,8 @@
 # Rehearse scripts/switch, both ways, on throwaway copies of the Rust and Go stacks that file into a
 # throwaway skift. It checks what matters about a switch: each side closes what the other filed,
 # nothing is filed twice, new findings are filed once, and a run killed at any step and run again
-# ends in the same place. Then it removes everything it made.
+# ends in the same place. It also restores each side after a switch, and checks that the side that
+# stopped cannot come back live by itself. Then it removes everything it made.
 #
 #   mise run switch:rehearse                  every scenario on made-up data, about 5 minutes
 #   mise run switch:rehearse -- --kills       also kills the switch at and inside each step, about 25
@@ -44,13 +45,8 @@ rust=$name-rust go=$name-go
 work=$(cd "$(mktemp -d)" && pwd -P)
 skift_image=ghcr.io/steading-ai/skift:0.5.5
 relay_image=alpine/socat:1.8.0.3
-free_port() {
-  local port=$1
-  while nc -z 127.0.0.1 "$port" 2>/dev/null; do port=$((port + 1)); done
-  echo "$port"
-}
-rust_port=$(free_port 18790)
-skift_port=$(free_port 18990)
+rust_port=$(reserve_port 18790)
+skift_port=$(reserve_port 18990)
 
 export BRINED_ALMANAC_SWITCH_RUST_PROJECT=$rust BRINED_ALMANAC_SWITCH_RUST_FILE=$work/rust.yaml BRINED_ALMANAC_SWITCH_RUST_PORT=$rust_port
 export BRINED_ALMANAC_SWITCH_GO_PROJECT=$go BRINED_ALMANAC_SWITCH_GO_FILE=$work/go.yaml
@@ -109,8 +105,10 @@ cleanup() {
   docker rm -fv "$name-skift" "$name-skift-tcp" "$name-skift-db" >/dev/null
   docker volume rm "$name-skift" >/dev/null
   docker network rm "$name-skift" >/dev/null
-  docker rmi "brined-almanac:$rust-old" "brined-almanac-puller:$rust-old" "brined-almanac-go:$go-old" >/dev/null
+  docker rmi "brined-almanac:$rust-old" "brined-almanac-puller:$rust-old" "brined-almanac-puller:$rust-kept" "brined-almanac-go:$go-old" >/dev/null 2>&1
   rm -rf "${work:?}"
+  release_port "$rust_port"
+  release_port "$skift_port"
   left=$(ours)
   if [[ -n $left ]]; then
     echo "rehearsal: teardown left these behind: $left" >&2
@@ -246,6 +244,31 @@ deploy_side() {
       scripts/deploy --go --rollback "$go-old" >"$work/deploy.out" 2>&1
   fi || { cat "$work/deploy.out" >&2; fail "deploying the $side stack"; }
 }
+# restore_side SIDE DUMP WANT-RC PATTERN: the volume was lost just now, so any dump is old enough.
+restore_side() {
+  local side=$1 dump_file=$2 want=$3 pattern=$4 rc=0 flag=
+  [[ $side == rust ]] || flag=--go
+  sleep 2
+  env BRINED_ALMANAC_COMPOSE_PROJECT="$(project_of "$side")" BRINED_ALMANAC_COMPOSE_FILE="$work/$side.yaml" BRINED_ALMANAC_PORT="$rust_port" \
+    scripts/restore lost-volume ${flag:+"$flag"} --lost-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$dump_file" >"$work/switch.out" 2>&1 || rc=$?
+  if [[ $rc != "$want" ]] || ! grep -qF -- "$pattern" "$work/switch.out"; then
+    fail "restore $side from $dump_file: exit $rc, want $want with \"$pattern\""
+  fi
+  log "ok: restore $side from ${dump_file##*/}: exit $rc"
+}
+# restores_after_switch SIDE OLD-DUMP: the side was just made live, and OLD-DUMP is its own from before.
+restores_after_switch() {
+  local side=$1 old=$2 id fresh
+  id=$(cut -d ' ' -f 2 "$work/rust/live-stack")
+  fresh=$work/$side/backups/almanac-switch-$id.sql
+  restore_side "$side" "$old" 1 "is from before the switch that made $side the live stack ($id)"
+  grep -qF "restore:   $fresh" "$work/switch.out" || fail "the refusal does not name $fresh"
+  check "a refused restore stopped nothing" 1 "$(running "$side" | tr ' ' '\n' | grep -c '^almanac$')"
+  facts "$side" >"$work/before.facts"
+  restore_side "$side" "$fresh" 0 "bring the stack back"
+  deploy_side "$side"
+  check "restored $side has every row it had" 0 "$(missing "$work/before.facts" <(facts "$side"))"
+}
 running() { compose "$1" ps --status running --services | sort | xargs; }
 health() {
   local rc=0 out
@@ -284,9 +307,9 @@ switch_to() {
 arrived() {
   local from=$1 to=$2 what="$1 to $2${3:+, $3}" expected='almanac backup db skift'
   [[ $to == go ]] || expected='almanac backup db puller skift'
-  check "$what: live-stack" "$to" "$(cat "$work/rust/live-stack")"
+  check "$what: live-stack" "$to" "$(live_stack "$work/rust")"
   check "$what: what runs on $to" "$expected" "$(running "$to")"
-  check "$what: $from's almanac does not run" 0 "$(running "$from" | tr ' ' '\n' | grep -c almanac || true)"
+  check "$what: $from has no almanac container left to start" "" "$(compose "$from" ps -aq almanac)"
   facts "$from" >"$work/from.facts"
   facts "$to" >"$work/to.facts"
   check "$what: of $from's $(wc -l <"$work/from.facts" | tr -d ' ') rows, missing or different on $to" 0 "$(missing "$work/from.facts" "$work/to.facts")"
@@ -335,6 +358,16 @@ wait_for "Rust to file" node_is reh-lab "1 open"
 wait_for "Go's read-only scan" sql_is go t "SELECT count(*) > 0 FROM outbox WHERE status = 'would-apply'"
 check "a read-only Go almanac is not a live one" "" "$(live_go "$go")"
 check "stack-health before the switch" "0 STACK OK - 4 services healthy" "$(health)"
+# backup made today's dumps as the stacks came up, before the daemons wrote anything. These hold a
+# working store, and stay each side's newest of its own until tomorrow.
+daily_of() { find "$work/$1/backups" -name 'almanac-2*.sql'; }
+dumped() { [[ -n $(daily_of "$1") ]]; }
+for side in rust go; do
+  rm "$(daily_of $side)"
+  compose $side restart backup
+  wait_for "$side's daily dump" dumped $side
+done
+rust_daily=$(daily_of rust) go_daily=$(daily_of go)
 
 # What a year of prod leaves behind: other workflows, a filing that gave up, a dry run's rows, a row
 # with no run, and text that a careless copy would mangle.
@@ -371,20 +404,29 @@ set_check mac reh-late 2
 scan rust
 wait_for "an undelivered filing" sql_is rust t "SELECT count(*) > 0 FROM outbox WHERE status = 'pending'"
 switch_to go 1 "Nothing was copied, and rust is live and running as before" --apply
-check "Rust is still the live side, and running" "rust almanac" "$(cat "$work/rust/live-stack") $(running rust | tr ' ' '\n' | grep almanac)"
+check "Rust is still the live side, and running" "rust almanac" "$(live_stack "$work/rust") $(running rust | tr ' ' '\n' | grep almanac)"
 unset BRINED_ALMANAC_SWITCH_DRAIN_SECONDS
 compose rust start skift
 wait_for "the late filing" node_is reh-late "1 open"
 
 log "== cut over to Go"
 rust_cursor=$(volume rust 'cat /v/bugsink/cursor' </dev/null)
-# The other one-off way to write: a shell on the store.
-compose rust exec -T db psql -U almanac -d almanac -c 'SELECT pg_sleep(20)' </dev/null >/dev/null &
+# The other one-off way to write: a shell on the store, open until the switch has answered.
+compose rust exec -T db psql -U almanac -d almanac -c 'SELECT pg_sleep(600)' </dev/null >/dev/null 2>&1 &
+wait_for "the shell to connect" sql_is rust 1 "SELECT count(*) FROM pg_stat_activity WHERE query = 'SELECT pg_sleep(600)'"
 switch_to go 1 "still connected to the rust server" --apply
+sql rust "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query = 'SELECT pg_sleep(600)'" >/dev/null
 wait $! || true
 check "a switch in progress is not an alarm" "0 STACK OK - switching-to-go, puller healthy" "$(health)"
-switch_to go 0 "done: go is live" --apply
+# Go crashes and restarts on a tiers.toml it cannot read, so docker counts it as running now and then.
+cp "$work/go/tiers.toml" "$work/tiers.good"
+echo 'not toml [' >"$work/go/tiers.toml"
+switch_to go 1 "its almanac did not come up" --apply
 sed 's/^/    /' "$work/switch.out"
+check "a live side that crashes is an alarm" 2 "$(health | cut -d ' ' -f 1)"
+switch_to go 1 "its almanac did not come up" --apply
+cat "$work/tiers.good" >"$work/go/tiers.toml"
+switch_to go 0 "done: go is live" --apply
 arrived rust go
 check "the cursor crossed" "$rust_cursor" "$(volume go 'cat /v/bugsink/cursor' </dev/null)"
 check "Go knows Rust's open outages" "$(episodes rust | jq -c '.outages | keys')" "$(episodes go | jq -c '.outages | keys')"
@@ -394,6 +436,8 @@ check "the read-only week's database is kept, and is not the live one" 1 "$(psql
 check "Go files for real, which is what Rust's deploy looks for" 1 "$(live_go "$go" | wc -l | tr -d ' ')"
 check "stack-health follows Go" "0 STACK OK - 4 services healthy" "$(health)"
 switch_to go 0 "nothing to do" --apply
+log "== restore Go after the switch, on a day whose dump is from before it"
+restores_after_switch go "$go_daily"
 
 log "== case 4: a new finding is filed once by Go"
 last=$(sequence rust)
@@ -411,10 +455,35 @@ compose go stop -t 60 almanac
 check "Go going down is an alarm" "2 STACK CRITICAL - go almanac exited" "$(health)"
 compose go start almanac
 
-log "== roll back to Rust"
+log "== roll back to Rust, whose puller image of that build is gone, with failed runs on Go"
+# Go would try the first again. The second has a later run, so nothing about it is lost.
+sql go "INSERT INTO runs (almanac, workflow, key, payload, origin, depth, status, started_at, finished_at, failed)
+  SELECT 'brined-almanac', 'host-state', k, '{}', 'scan', 0, 'finished', now(), now(), f
+  FROM (VALUES (1, 'made-up.lost', true), (2, 'made-up.retried', true), (3, 'made-up.retried', false)) AS v (i, k, f) ORDER BY i"
+puller=$(compose rust ps -q puller)
+docker tag "brined-almanac-puller:$rust-old" "brined-almanac-puller:$rust-kept"
+docker rmi "brined-almanac-puller:$rust-old" >/dev/null
 switch_to rust 0 "done: rust is live" --apply
 arrived go rust
+check "the puller is the one that ran all along" "$puller" "$(compose rust ps -q puller)"
+docker tag "brined-almanac-puller:$rust-kept" "brined-almanac-puller:$rust-old"
+check "the run that failed on Go for good is listed" "run failed made-up.lost" \
+  "$(awk -F '\t' '/made-up/ { print $1, $4 }' "$(find "$work/rust/switches" -path '*-to-rust/left-behind.tsv')")"
 check "stack-health follows Rust" "0 STACK OK - 4 services healthy" "$(health)"
+log "== Go cannot come back live beside Rust unnoticed"
+compose go start almanac >/dev/null 2>&1 || true
+check "starting Go by hand starts no almanac" "" "$(compose go ps -aq almanac)"
+deploy_side go
+check "one that was brought up live anyway is an alarm" "2 STACK CRITICAL - go almanac running live beside rust" "$(health)"
+cp "$work/go/prod.env" "$work/go-live.env"
+echo ALMANAC_READ_ONLY=1 >>"$work/go/prod.env"
+deploy_side go
+compose go stop -t 60 almanac
+compose go start almanac
+check "a read-only one can be stopped and started, and is no alarm" "almanac 0 STACK OK - 4 services healthy" "$(running go | tr ' ' '\n' | grep '^almanac$') $(health)"
+cat "$work/go-live.env" >"$work/go/prod.env"
+log "== restore Rust after the switch back, on a day whose dump is from before both"
+restores_after_switch rust "$rust_daily"
 log "== case 4: a new finding is filed once by Rust"
 last=$(sequence go)
 set_check mac reh-back 2
@@ -480,7 +549,7 @@ if ((kills)); then
   check "killed as files starts" 137 "$rc"
   facts rust >"$work/before.facts"
   switch_to rust 0 "rust is live again" --apply
-  check "Rust runs, with every row it had" "rust 0" "$(cat "$work/rust/live-stack") $(missing "$work/before.facts" <(facts rust))"
+  check "Rust runs, with every row it had" "rust 0" "$(live_stack "$work/rust") $(missing "$work/before.facts" <(facts rust))"
   set_check mac reh-cancel 2
   scan rust
   wait_for "Rust to file after the cancel" node_is reh-cancel "1 open"

@@ -13,6 +13,8 @@
 #      transaction statement of its own, and it is this stack's: the Rust and Go stores have the
 #      same table names and different columns. A pinned-<name> with other bytes is never overwritten.
 #      lost-volume: the dump's mtime is before --lost-at.
+#      When scripts/switch made this stack the live one, the dump is from after that switch. An
+#      older one does not hold what the other side filed.
 #   2. Stop almanac and backup (backup dumps as soon as it starts, if today has no dump).
 #   3. db is running. After a lost volume it may be gone; `mise run deploy -- --db-only` starts it alone.
 #   4. Copy the dump to $STATE/backups/pinned-<name>, outside backup's 14-day prune.
@@ -131,14 +133,15 @@ if awk '
   die "$dump holds its own transaction statement (BEGIN, COMMIT, ROLLBACK, ABORT or START TRANSACTION), so a failed restore could keep part of it; use a pg_dump file. Nothing was stopped or dropped"
 fi
 
-# creates_table NAME: the dump creates it. COPY data is skipped, since a row can hold any text.
-creates_table() {
-  awk -v want="CREATE TABLE public.$1 (" '
+# has_line LINE [DUMP]: the dump has it. COPY data is skipped, since a row can hold any text.
+has_line() {
+  awk -v want="$1" '
     copy { if ($0 == "\\.") copy = 0; next }
     /^COPY / { copy = 1; next }
     $0 == want { found = 1; exit }
-    END { exit !found }' "$dump"
+    END { exit !found }' "${2:-$dump}"
 }
+creates_table() { has_line "CREATE TABLE public.$1 ("; }
 if [[ $stack == go ]]; then
   ! creates_table _sqlx_migrations || die "$dump is the Rust stack's; restore it without --go. Nothing was stopped or dropped"
   creates_table store_schema_version || die "$dump has no store_schema_version table, so it is not a dump of the Go store. Nothing was stopped or dropped"
@@ -188,6 +191,30 @@ else
 fi
 if [[ $stack == go ]] && shares_rust_state "$STATE" "${rust_dirs[@]}"; then
   die "$STATE, or its backups dir, is the Rust stack's state dir or inside it; the Go stack needs its own, see $stack_runbook. Nothing was stopped or dropped"
+fi
+
+# scripts/switch writes its id on the runs table of the store it makes live, so every dump since then
+# carries it. live-stack names that switch, and mid-switch the one before. A throwaway with only its
+# own state dir set never looks at the Rust stack's default one.
+rust_state=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}
+((!override)) || rust_state=${BRINED_ALMANAC_STATE:-$STATE}
+live='' switched='' before=''
+[[ ! -e $rust_state/live-stack ]] || read -r live switched before <"$rust_state/live-stack" || true
+case $live in
+  "$stack") ;;
+  "switching-to-$stack") switched='' ;;
+  switching-to-*) switched=$before ;;
+  *) switched='' ;;
+esac
+if [[ -n $switched ]]; then
+  switch_line="COMMENT ON TABLE public.runs IS 'scripts/switch $switched';"
+  if ! has_line "$switch_line"; then
+    echo "restore: $dump is from before the switch that made $stack the live stack ($switched), so it does not hold what the other stack filed, and starting on it files all of that again. Nothing was stopped or dropped. The dumps in $STATE/backups from after it:" >&2
+    for f in "$STATE"/backups/*.sql; do
+      [[ ! -f $f ]] || ! has_line "$switch_line" "$f" || echo "restore:   $f" >&2
+    done
+    exit 1
+  fi
 fi
 
 [[ -d $STATE/backups ]] || die "no $STATE/backups; set $stack_state_var to the state dir the stack deploys with"

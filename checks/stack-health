@@ -4,9 +4,11 @@ set -euo pipefail
 # Checks the stack that is meant to file for real, which scripts/switch records in the Rust state
 # dir's live-stack: rust (also when there is no file), go, or switching-to-<one> while neither runs.
 # Once Go is live, Rust's puller still fills what Go reads, so it is the one Rust service checked,
-# and Rust's almanac must not run at all.
+# and Rust's almanac must not run at all. While Rust is, Go's may, as a read-only dry run.
 rust_project=${STACK_PROJECT:-brined-almanac-prod}
 go_project=${STACK_GO_PROJECT:-brined-almanac-go-prod}
+# shellcheck source=scripts/stacks.sh
+source "${BASH_SOURCE[0]%/*}/../scripts/stacks.sh"
 live_file=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}/live-stack
 
 if ! command -v docker >/dev/null 2>&1; then
@@ -49,15 +51,19 @@ if [ -e "$live_file" ]; then
   read -r live _ <"$live_file" || true
 fi
 
-go_out=""
-if ! rust_out=$(containers "$rust_project") || { [ "$live" = go ] && ! go_out=$(containers "$go_project"); }; then
+go_out="" go_live=""
+if ! rust_out=$(containers "$rust_project") || { [ "$live" = go ] && ! go_out=$(containers "$go_project"); } ||
+  { [ "$live" = rust ] && ! go_live=$(live_go "$go_project" 2>/dev/null); }; then
   echo "STACK UNKNOWN - docker not reachable"
   exit 3
 fi
 
 ok="4 services healthy"
 case $live in
-  rust) expect "" "$rust_out" db almanac puller backup ;;
+  rust)
+    expect "" "$rust_out" db almanac puller backup
+    [ -z "$go_live" ] || bad="${bad:+$bad, }go almanac running live beside rust"
+    ;;
   go)
     expect "" "$rust_out" puller
     expect "go " "$go_out" db almanac backup

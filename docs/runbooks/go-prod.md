@@ -110,7 +110,8 @@ normal.
 
 `checks/stack-health` and the dead-man ping watch the stack that is meant to be
 live. Until the switch that is the Rust one, so nothing alerts when a read-only
-Go stack is down. After it, they watch this one and Rust's puller.
+Go stack is down, but a Go almanac that files for real beside Rust is critical.
+After it, they watch this one and Rust's puller.
 
 ## When it breaks
 
@@ -171,6 +172,12 @@ scripts/restore lost-volume --go --lost-at 2026-12-28T08:00:00 "$GO_STATE/backup
 scripts/restore bad-migration --go --want-migration <n> --rollback <older sha> "$GO_STATE/backups/almanac-<date>.sql"
 ```
 
+While Go is live, the dump has to be from after the switch to it. An older one
+doesn't hold what Rust filed, so starting on it would file all of that again. The
+script refuses it, and lists the dumps that are new enough. The switch itself
+leaves the first of them, `almanac-switch-<time>.sql`, since that day's own dump
+is usually from before it.
+
 It refuses a dump of the Rust store, and the Rust restore refuses a dump of this
 one, before either stops anything. It stops `almanac` and `backup`, never
 starts them, and prints the command that does. Before it drops the database it
@@ -204,18 +211,31 @@ mise run go:prod -- stop            # everything
 ```
 
 A run under way gets 30 seconds to finish. `mise run go:prod -- start` brings
-the same build back. Stopping keeps every volume. `down --volumes` deletes the
+the same build back. While Go isn't the live side, `start`, `restart` and
+`unpause` refuse if the container there would file for real. A read-only one
+starts as usual. Stopping keeps every volume. `down --volumes` deletes the
 store.
 
 ## Switch
 
 `scripts/switch` moves the filing from Rust to Go, and back. It stops both
-almanacs, copies what the new side needs, compares the two, and starts the new
-side. Nothing files for the few minutes that takes.
+almanacs, copies what the new side needs, compares the two, dumps the new side,
+and starts it. Nothing files for the few minutes that takes.
+
+The old side's `almanac` container is removed, so nothing can start it by hand
+and have both file. Its log goes to `logs/` in its state dir, and its build to
+`build-rust` or `build-go` in the Rust state dir, where the way back finds it.
+Keep that image: with no container on it, a `docker image prune -a` takes it. If
+it's gone, the switch back says so before it stops anything, and how to build it.
 
 Which side is live is in `live-stack` in the Rust state dir: `rust`, `go`, or
-`switching-to-` one of them. No file means `rust`. Only the script writes it,
-and both deploys and `stack-health` read it.
+`switching-to-` one of them, and then the time of the switch. No file means
+`rust`. Only the script writes it, and both deploys, `scripts/restore`, `go:prod`
+and `stack-health` read it.
+
+One switch runs at a time, and no live deploy brings a stack up during it. The
+second one refuses and names the process it would have to wait for. A killed
+run's lock doesn't block the next one.
 
 ### To Go
 
@@ -257,6 +277,9 @@ mise run switch -- --to rust --apply
 ```
 
 It carries back what Go filed, so Rust can close it and doesn't file it again.
+Rust's `almanac` comes back on the build it had. The puller, which ran all along,
+stays on the build it has now.
+
 Then delete the two lines from `$GO_STATE/prod.env`, and `mise run deploy -- --go`
 brings the read-only dry run back if you want it.
 
@@ -272,7 +295,8 @@ While a switch is unfinished nothing files. `stack-health` allows that for 30
 minutes and then goes critical.
 
 If it says that the new side did not come up, the state is already there. Fix
-what deploy complained about and run it again, or switch back.
+what deploy complained about and run it again, or switch back. It's done once the
+new `almanac` is healthy. One that crashes and restarts is started again.
 
 ### When it will not drain
 
@@ -299,11 +323,12 @@ as one it never got.
 | `pending` events, `running` runs, `pending` filings | The switch waits for them, or doesn't happen |
 | `failed` filings | Stay behind, and nothing files them again by itself. The switch lists them in `left-behind.tsv`, unless their finding ran again later. File what still matters by hand |
 | `would-apply` filings, and everything else under `brined-almanac.dry-run` | Stay behind. A dry run did them, so there is nothing to finish |
-| `ledger`, `tripped`, `run_subjects`, `run_log` | Stay behind. The hourly budget starts again from zero |
+| Runs that failed on Go before they filed anything | The run crosses, but not that it failed, so Rust doesn't try it again. The switch lists them in `left-behind.tsv` as `run failed`, unless their finding ran again later |
+| `ledger`, `tripped`, `run_subjects`, `run_log` | Stay behind. The hourly budget doesn't start over: both sides count it from `runs`, which crosses. Only the note that a workflow already tripped is lost, so a trip can be reported once more |
 | The `taskchampion` volume | Stays behind. Both sides file into skift |
 
-Go tries a finding again when its filing failed. Rust doesn't, so after a switch
-back `left-behind.tsv` is the only place those show.
+Go tries a finding again when its filing or its run failed. Rust doesn't, so
+after a switch back `left-behind.tsv` is the only place those show.
 
 ### What it leaves
 
@@ -311,6 +336,10 @@ back `left-behind.tsv` is the only place those show.
 both sides' state files, the copied rows and `left-behind.tsv`. They hold issue
 bodies and nothing deletes them, so remove the directory once the new side has
 run well for a couple of weeks.
+
+`backups/almanac-switch-<time>.sql` in the new side's state dir is the oldest
+dump that side can be [restored](#restore) from. `backup` prunes it after 14
+days, like its own.
 
 A switch to Go also keeps the Go database that was there, as
 `brined_almanac_go_before_<time>`:
@@ -348,9 +377,10 @@ mise run switch:rehearse -- --kills
 
 It builds throwaway copies of both stacks and a throwaway skift, switches both
 ways, checks that each side closes what the other filed and that nothing is
-filed twice, and with `--kills` kills the switch at and inside every step. Run
-it after you change `scripts/switch`, `scripts/deploy` or either prod compose
-file.
+filed twice, and restores each side after its switch. With `--kills` it also
+kills the switch at and inside every step. Several can run at once. Run it after
+you change `scripts/switch`, `scripts/deploy`, `scripts/restore` or either prod
+compose file.
 
 Before the real cutover, run it on prod's own rows. This reads the dump that
 `backup` wrote last night. It doesn't touch the prod stack, and removes its copy

@@ -214,6 +214,39 @@ for c in '-p brined-almanac-prod stop' '--project-name=brined-almanac-prod stop'
   check "go-prod [$c]: refused" 2 "$(PATH="$tmp/bin:$PATH" scripts/go-prod $c >/dev/null 2>&1; echo $?)"
 done
 check "go-prod: a refusal calls no docker" "0" "$(wc -l <"$tmp/docker-refused.log" | tr -d ' ')"
+# It starts no almanac that files for real while Go is not the live stack. The fake docker has one Go
+# almanac, whose settings are in $tmp/go-runs, and lets a start through to the log.
+mkdir -p "$tmp/fake"
+cat >"$tmp/fake/docker" <<FAKE
+#!/bin/sh
+case "\$*" in
+  "ps -q -a "*project=brined-almanac-go-prod*) [ ! -e "$tmp/ps-fails" ] || exit 1; [ ! -e "$tmp/go-runs" ] || echo go123 ;;
+  "inspect "*" go123") ! grep -q live "$tmp/go-runs" || echo xx ;;
+  *) echo "docker \$*" >>"$tmp/started" ;;
+esac
+FAKE
+chmod +x "$tmp/fake/docker"
+# go_start COMMAND LIVE-STACK RUNS: prints the exit code and how many commands reached compose.
+go_start() {
+  local rc=0
+  rm -f "$tmp/started" "$tmp/state/live-stack" "$tmp/go-runs"
+  [ -z "$2" ] || echo "$2" >"$tmp/state/live-stack"
+  [ -z "$3" ] || echo "$3" >"$tmp/go-runs"
+  # shellcheck disable=SC2086
+  PATH="$tmp/fake:$PATH" BRINED_ALMANAC_STATE="$tmp/state" scripts/go-prod $1 >/dev/null 2>&1 || rc=$?
+  echo "$rc $([ ! -e "$tmp/started" ] || wc -l <"$tmp/started" | tr -d ' ')"
+}
+for c in start 'start almanac' 'restart almanac' unpause; do
+  for live in '' 'rust 20261228t010203z' 'switching-to-rust 20261228t010203z'; do
+    check "go-prod $c, a live almanac, live-stack [$live]: refused" "1 " "$(go_start "$c" "$live" live)"
+    check "go-prod $c, a read-only almanac, live-stack [$live]: goes on" "0 1" "$(go_start "$c" "$live" read-only)"
+  done
+  check "go-prod $c, a live almanac, and go is live: goes on" "0 1" "$(go_start "$c" 'go 20261228t010203z' live)"
+done
+check "go-prod stop, a live almanac beside a live Rust: goes on" "0 1" "$(go_start stop rust live)"
+touch "$tmp/ps-fails"
+check "go-prod start when docker cannot say: refused" "1 " "$(go_start start rust live)"
+
 # An env file that compose reads by itself, as it reads .env.
 printf 'COMPOSE_PROJECT_NAME=brined-almanac-prod\n' >"$tmp/dotenv"
 check "go-prod: renders Go's project, whatever compose's env file says" brined-almanac-go-prod \

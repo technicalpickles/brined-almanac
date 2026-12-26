@@ -74,8 +74,16 @@ case "\$*" in
   "build "*)
     [ -z "\${BUILD_ADDS:-}" ] || printf '%s\n' "\$BUILD_ADDS" >>"\$BRINED_ALMANAC_GO_STATE/prod.env"
     [ -z "\${RUST_STARTS:-}" ] || : >"$TMP/rust-started"
+    [ -z "\${BUILD_RUNS:-}" ] || eval "\$BUILD_RUNS"
     exit "\${BUILD_EXIT:-0}" ;;
-  *" up -d --wait"*) [ -z "\${UP_FAIL:-}" ] || exit 1 ;;
+  *" up -d --wait"*)
+    # The deploy that runs this holds the lock, or took it over from the switch that called it.
+    lock=\$(readlink "\$BRINED_ALMANAC_STATE/switch.lock")
+    if [ -z "\$lock" ]; then echo free
+    elif [ "\$lock" = "\${BRINED_ALMANAC_SWITCH_LOCK:-}" ]; then echo "still the caller's"
+    elif [ -n "\${BRINED_ALMANAC_SWITCH_LOCK:-}" ]; then echo taken over
+    else echo held; fi >"$TMP/lock-at-up"
+    [ -z "\${UP_FAIL:-}" ] || exit 1 ;;
   "image inspect --format {{.Id}} brined-almanac:prod") [ -n "\${PROD_ID:-}" ] || exit 1; echo "\$PROD_ID" ;;
   "image inspect --format {{.Id}} brined-almanac-puller:"*)
     if [ -n "\${PULLER_IDS:-}" ]; then
@@ -235,12 +243,61 @@ for live in go switching-to-go switching-to-rust golang; do
   run_deploy
   check "live-stack [$live]: refused before a build, and names the way back" "1 0 1" "$rc $(called '^docker build') $(grep -c 'scripts/switch --to rust' "$TMP/err" || true)"
 done
+state
+: >"$STATE_DIR/live-stack"
+run_deploy
+check "live-stack []: an empty one is not taken for rust" "1 0 1" "$rc $(called '^docker build') $(grep -c 'live-stack says unreadable' "$TMP/err" || true)"
+state
+echo golang >"$STATE_DIR/live-stack"
 run_deploy --db-only
 check "live-stack [golang]: the db alone still comes up, since it files nothing" "0" "$rc"
 state
 echo rust >"$STATE_DIR/live-stack"
 run_deploy
 check "live-stack [rust]: deploys" "0" "$rc"
+# A switch to Go that commits while the image builds.
+state
+export BUILD_RUNS="echo go 20261228t010203z >'$STATE_DIR/live-stack'"
+run_deploy
+check "a switch to go during the build: refused before up" "1 1 0" "$rc $(called '^docker build.*puller') $(called ' up -d')"
+unset BUILD_RUNS
+
+# The switch lock, from the last look at the other side until the stack is up. Until then a switch
+# may run, and after it none may.
+# shellcheck source=scripts/stacks.sh
+source "$here/stacks.sh"
+held_during_up() { cat "$TMP/lock-at-up" 2>/dev/null; rm -f "$TMP/lock-at-up"; }
+state
+run_deploy
+check "lock: held while up waits on op, and gone afterwards" "0 held no" "$rc $(held_during_up) $([ -L "$STATE_DIR/switch.lock" ] && echo yes || echo no)"
+state
+export UP_FAIL=1
+run_deploy
+check "lock: gone after a deploy that failed" "1 no" "$rc $([ -L "$STATE_DIR/switch.lock" ] && echo yes || echo no)"
+unset UP_FAIL
+state
+ln -s "$(process_id $$)" "$STATE_DIR/switch.lock"
+run_deploy
+check "lock: a switch is running: refused before up, and its lock stays" "1 0 1 yes" \
+  "$rc $(called ' up -d') $(grep -c "is running, as process $$, so nothing was started" "$TMP/err" || true) $([ -L "$STATE_DIR/switch.lock" ] && echo yes || echo no)"
+run_deploy --db-only
+check "lock: a switch is running: the db alone still comes up" "0" "$rc"
+BRINED_ALMANAC_SWITCH_LOCK=$(process_id $$)
+export BRINED_ALMANAC_SWITCH_LOCK
+run_deploy --rollback abc1234
+check "lock: the switch's own deploy takes it over, so a killed switch does not free it under this one" "0 taken over no" \
+  "$rc $(held_during_up) $([ -L "$STATE_DIR/switch.lock" ] && echo yes || echo no)"
+state
+ln -s "1 Sat Dec 26 00:00:00 2020" "$STATE_DIR/switch.lock"
+run_deploy
+check "lock: a killed run's does not block, and neither does an old BRINED_ALMANAC_SWITCH_LOCK" "0" "$rc"
+ln -s "$(process_id $$)" "$STATE_DIR/switch.lock"
+BRINED_ALMANAC_SWITCH_LOCK="1 Sat Dec 26 00:00:00 2020"
+run_deploy
+check "lock: only the caller's own is taken over" "1 0" "$rc $(called ' up -d')"
+rm "$STATE_DIR/switch.lock"
+unset BRINED_ALMANAC_SWITCH_LOCK
+rm -f "$TMP/lock-at-up"
 
 # deploy-promote-after-healthy
 state
@@ -407,6 +464,20 @@ check "rollback: up runs on the old tag" "1" "$(called '^docker compose.* up -d 
 check "rollback: sync-check runs on the old tag" "1" "$(called '^docker compose.* exec -T almanac brined-almanac sync-check \[tag=abc1234\]')"
 check "rollback: :prod moves to the old tag, after healthz" "1 1" \
   "$(called '^docker tag brined-almanac:abc1234 brined-almanac:prod') $(called '^docker tag brined-almanac-puller:abc1234 brined-almanac-puller:prod')"
+
+# As scripts/switch calls it.
+state
+export MISSING_IMAGE=brined-almanac-puller:abc1234
+run_deploy --rollback abc1234 --keep-puller
+check "rollback --keep-puller: ups all but the puller, and needs no puller image of that tag" "0 1" \
+  "$rc $(called '^docker compose.* up -d --wait db almanac backup \[tag=abc1234\]')"
+check "rollback --keep-puller: the puller's :prod stays" "1 0" "$(called '^docker tag brined-almanac:abc1234 brined-almanac:prod') $(called '^docker tag brined-almanac-puller')"
+unset MISSING_IMAGE
+for args in '--keep-puller' '--go --rollback abc1234 --keep-puller'; do
+  # shellcheck disable=SC2086
+  run_deploy $args
+  check "[$args]: rejected before anything runs" "2 0" "$rc $(wc -l <"$LOG" | tr -d ' ')"
+done
 
 state
 export SYNC_CHECK_FAIL=1
@@ -707,8 +778,9 @@ for live in '' rust switching-to-go switching-to-rust; do
 done
 go_state
 echo rust >"$RUST_STATE/live-stack"
+rm -f "$TMP/lock-at-up"
 run_deploy --go
-check "go read-only, live-stack [rust]: deploys" "0" "$rc"
+check "go read-only, live-stack [rust]: deploys, with no lock, since it files nothing" "0 free" "$rc $(held_during_up)"
 
 go_state 'ALMANAC_MODE=live' 'ALMANAC_READ_ONLY=0'
 echo go >"$RUST_STATE/live-stack"
@@ -716,6 +788,11 @@ run_deploy --go
 check "go: live needs both settings, and says so" "0 1 0" "$rc $(grep -c 'deploy: LIVE' "$TMP/out" || true) $(grep -c 'read-only dry run' "$TMP/out" || true)"
 check "go live: asked whether Rust's almanac runs, before the build and before up" "2" \
   "$(called '^docker ps -q --filter label=com.docker.compose.project=brined-almanac-prod --filter label=com.docker.compose.service=almanac ')"
+check "go live: holds the switch lock while up runs, and drops it" "held no" "$(held_during_up) $([ -L "$RUST_STATE/switch.lock" ] && echo yes || echo no)"
+ln -s "$(process_id $$)" "$RUST_STATE/switch.lock"
+run_deploy --go
+check "go live while a switch runs: refused before up" "1 0" "$rc $(called ' up -d')"
+rm "$RUST_STATE/switch.lock"
 export RUST_RUNNING=1
 run_deploy --go
 check "go live beside a running Rust almanac: refused before a build" "1 0 1" "$rc $(called '^docker build') $(grep -c 'file everything twice' "$TMP/err" || true)"

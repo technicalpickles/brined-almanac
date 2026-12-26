@@ -888,6 +888,8 @@ unknown.
 `stack-health` checks the stack that is meant to be live. After
 [a switch to Go](go-prod.md#switch) that is Go's three services and this
 stack's puller, and it goes critical if this stack's `almanac` runs beside them.
+While this stack is live, it goes critical if Go's runs live beside it. A
+read-only one is fine.
 
 Run the collector by hand:
 
@@ -1114,6 +1116,10 @@ with exit 1 and a line that says what to do next.
   else the newest `almanac-<date>.sql` written before the bad deploy. A dump
   written after it holds the migrated store.
 
+After [a switch back from Go](go-prod.md#switch), neither case can use a dump
+from before it: that one doesn't hold what Go filed, so all of it would be filed
+again. The switch leaves `almanac-switch-<time>.sql` as the first good one.
+
 Go by the time each file was written, which `ls -l "$STATE/backups"` shows in
 local time. The date in an `almanac-<date>.sql` name is in UTC. A dump written
 on the evening of December 11 in New York is `almanac-2026-12-12.sql`.
@@ -1151,6 +1157,8 @@ It refuses before it stops or drops anything when:
 
 - the dump is the Go store's (it creates `store_schema_version`). `--go`
   restores that one;
+- this stack was made live by a switch, and the dump is from before it. It
+  lists the dumps that are new enough;
 - the dump is missing or empty;
 - the dump does not end with `-- PostgreSQL database dump complete`. A dump
   cut short before its post-data section restores without an error but with

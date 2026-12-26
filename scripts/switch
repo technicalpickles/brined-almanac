@@ -15,6 +15,9 @@
 # Rows of outbox that are pending, would-apply or failed stay behind. See docs/runbooks/go-prod.md,
 # section Switch, for what becomes of them.
 #
+# The side that stops loses its almanac container, so nothing can start it by hand. Its build is
+# noted in build-<side> in the Rust state dir, which is where the way back finds it.
+#
 # Steps with --apply. Every one can be stopped and the same command run again:
 #   begin       live-stack in the Rust state dir says switching-to-<side>, and neither may deploy live
 #   drain       wait until the live side has no unfinished work, then stop its almanac
@@ -24,9 +27,11 @@
 #   load        going to Go, into a new database that then takes the live name; going to Rust, into
 #               its store in one transaction
 #   files       copy the episodes file and the cursor
-#   verify      read the other side back and compare it with the live side, row by row
+#   verify      read the other side back and compare it with the live side, row by row, and dump it
+#               into its backups/, since every dump there is from before the switch
 #   commit      live-stack says <side>. From here the copy never runs again for this switch
-#   start       scripts/deploy --rollback, on the build the side already has
+#   start       remove the old side's almanac container, then scripts/deploy --rollback, on the
+#               build the new side already has. Rust's puller keeps running as it is
 #
 # Up to commit nothing was started, so asking for the side that was live puts it back.
 #
@@ -83,7 +88,7 @@ unset COMPOSE_PROJECT_NAME
 # What differs between the sides, as rust_* and go_* variables, and `of SIDE NAME` to read one.
 for side in rust go; do
   select_stack "$side"
-  for name in project file db image flag; do
+  for name in project file db image containerfile; do
     from_var=stack_$name
     printf -v "${side}_$name" '%s' "${!from_var}"
   done
@@ -154,6 +159,20 @@ containers() {
   docker ps -a --no-trunc --filter "label=com.docker.compose.project=$(of "$1" project)" --filter label=com.docker.compose.service=almanac \
     --format '{{.State}} {{.Image}} {{.ID}}'
 }
+# healthy SIDE: its almanac is up and answers. One that crashes and restarts is running too.
+healthy() {
+  docker ps -q --filter "label=com.docker.compose.project=$(of "$1" project)" --filter label=com.docker.compose.service=almanac \
+    --filter label=com.docker.compose.oneoff=False --filter health=healthy
+}
+# build_of SIDE: the image its almanac container was made from, not a one-off run's, or the one noted
+# when a switch removed that container.
+build_of() {
+  local image
+  image=$(docker ps -a --filter "label=com.docker.compose.project=$(of "$1" project)" --filter label=com.docker.compose.service=almanac \
+    --filter label=com.docker.compose.oneoff=False --format '{{.Image}}') || return 1
+  [[ -n $image || ! -e $rust_state/build-$1 ]] || image=$(<"$rust_state/build-$1")
+  echo "$image"
+}
 running() {
   local all
   all=$(containers "$1") || return 1
@@ -198,22 +217,30 @@ helper() {
   docker run --rm -i --network none $mounts postgres:17-alpine "$@" </dev/null
 }
 # The daemons write beside a file and rename over it, so what is not a whole file is left out.
-state_sums() { helper "$(volumes "$1" ro)" sh -c "cd /$1 && for f in episodes/episodes.json bugsink/cursor; do [ ! -e \$f ] || sha256sum \$f; done"; }
+state_sums() { helper "$(volumes "$1" ro)" sh -ec "cd /$1; for f in episodes/episodes.json bugsink/cursor; do [ ! -e \$f ] || sha256sum \$f; done"; }
 
 live_file=$rust_state/live-stack
-# mark LINE: replaces live-stack in one rename.
-mark() {
-  printf '%s\n' "$1" >"$live_file.tmp.$$"
-  mv "$live_file.tmp.$$" "$live_file"
+# replace FILE LINE: writes it in one rename.
+replace() {
+  printf '%s\n' "$2" >"$1.tmp.$$"
+  mv "$1.tmp.$$" "$1"
 }
 
 # --- Where a run starts from ---
 
+umask 077
+# One at a time, and from before live-stack is read, so what follows is about how things are now.
+if ((apply)); then
+  take_switch_lock "$rust_state" || die "$(switch_lock_refusal), so nothing was changed; run this again once that is sorted out"
+fi
+
+# id is this switch's, and last the one that made the live side live, which its dumps carry.
+id='' last=''
 live=$(live_stack "$rust_state")
 case $live in
-  rust | go) id='' ;;
+  rust | go) [[ ! -e $live_file ]] || read -r _ last <"$live_file" || true ;;
   switching-to-rust | switching-to-go)
-    read -r _ id <"$live_file"
+    read -r _ id last <"$live_file" || true
     [[ $id =~ ^[0-9]{8}t[0-9]{6}z$ ]] || die "$live_file names no switch id; see docs/runbooks/go-prod.md, section Switch"
     ;;
   *) die "$live_file says $live, which is neither rust, go nor switching; see docs/runbooks/go-prod.md, section Switch" ;;
@@ -225,21 +252,22 @@ problem() { problems+=("$*"); }
 running_from=$(running "$from") || die "docker did not answer"
 running_to=$(running "$to") || die "docker did not answer"
 go_live=$(live_go "$go_project") || die "docker did not answer"
-# The build a side has is the one its almanac container was made from, not a one-off run's.
-to_image=$(docker ps -a --filter "label=com.docker.compose.project=$(of "$to" project)" --filter label=com.docker.compose.service=almanac \
-  --filter label=com.docker.compose.oneoff=False --format '{{.Image}}') || die "docker did not answer"
+to_healthy=$(healthy "$to") || die "docker did not answer"
+to_image=$(build_of "$to") || die "docker did not answer"
 to_tag=${to_image##*:}
 
 # action: switch, resume (a switch that stopped before commit), cancel (back to the side that was
-# live), start (a switch that stopped after commit, or a live side that is down), or none.
+# live), start (a switch that stopped after commit, or a live side that is down or unhealthy), or none.
 case $live in
   "$from") action=switch ;;
   "switching-to-$to") action=resume ;;
   "switching-to-$from") action=cancel ;;
-  "$to") if [[ -n $running_to ]]; then action=none; else action=start; fi ;;
+  "$to") if [[ -n $to_healthy ]]; then action=none; else action=start; fi ;;
 esac
 
-[[ $action != none && $action != start ]] || [[ -z $running_from ]] ||
+# A read-only Go almanac may run beside a live Rust one.
+if [[ $from == go ]]; then filing_from=$go_live; else filing_from=$running_from; fi
+[[ $action != none && $action != start ]] || [[ -z $filing_from ]] ||
   die "$to is meant to be live and the $from almanac is running, so each may be filing what the other files; stop the $from one first"
 if [[ $action == none ]]; then
   if [[ $to == go && -z $go_live ]]; then
@@ -258,7 +286,8 @@ preflight() {
   local side address
   [[ -n $to_image ]] || problem "the $to stack has no almanac container, so there is no build to start; deploy it once first"
   [[ -z $to_image || ($to_image == "$(of "$to" image)":* && $to_tag != prod) ]] || problem "the $to almanac was made from $to_image, not a $(of "$to" image) build with a tag of its own"
-  [[ -z $to_image ]] || docker image inspect "$to_image" >/dev/null 2>&1 || problem "there is no image $to_image on this Mac"
+  [[ -z $to_image ]] || docker image inspect "$to_image" >/dev/null 2>&1 ||
+    problem "there is no image $to_image on this Mac; build it from that commit, with docker build -f $(of "$to" containerfile) -t $to_image ."
 
   [[ $(setting "$to" ALMANAC_MODE) == live ]] || problem "$(of "$to" state)/prod.env does not set ALMANAC_MODE=live, so the $to almanac would file nothing"
   if [[ $to == go ]]; then
@@ -270,7 +299,6 @@ preflight() {
 
   [[ $action != start ]] || return 0
 
-  [[ -n $(containers "$from") ]] || problem "the $from stack has no almanac container"
   if [[ $to == rust ]]; then
     [[ -z $running_to ]] || problem "the Rust almanac is running, and it is always live, so both may be filing; stop it first"
   else
@@ -295,15 +323,17 @@ preflight() {
 }
 
 report() {
-  local counts status n
-  log "$from has $(ask "$from" "$(of "$from" db)" "$unfinished_sql")"
+  local unfinished counts behind status n
+  unfinished=$(ask "$from" "$(of "$from" db)" "$unfinished_sql")
+  log "$from has $unfinished"
   counts=$(ask "$from" "$(of "$from" db)" "SELECT (SELECT count(*) FROM runs WHERE almanac = '$scope') || ' runs, '
     || (SELECT count(*) FROM outbox WHERE almanac = '$scope' AND status = 'applied') || ' applied outbox rows and '
     || (SELECT count(*) FROM seen WHERE almanac = '$scope') || ' seen rows; run_seq is at ' || (SELECT last_value FROM run_seq)")
   log "to carry to $to: $counts"
+  behind=$(ask "$from" "$(of "$from" db)" "SELECT status, count(*) FROM outbox WHERE almanac = '$scope' AND status <> 'applied' GROUP BY 1 ORDER BY 1")
   while IFS='|' read -r status n; do
     [[ -z $status ]] || log "stays on $from: $n $status outbox row(s)"
-  done < <(ask "$from" "$(of "$from" db)" "SELECT status, count(*) FROM outbox WHERE almanac = '$scope' AND status <> 'applied' GROUP BY 1 ORDER BY 1")
+  done <<<"$behind"
 }
 
 if [[ $action != cancel ]]; then
@@ -344,15 +374,6 @@ fi
 
 # --- Changes ---
 
-umask 077
-# One switch at a time. The link's target is the holder's pid, so a killed run's lock is stale.
-lock=$rust_state/switch.lock
-while ! ln -s $$ "$lock" 2>/dev/null; do
-  holder=$(readlink "$lock" || true)
-  [[ -z $holder ]] || ! kill -0 "$holder" 2>/dev/null || die "another switch is running, as process $holder"
-  rm -f "$lock"
-done
-trap 'rm -f "$lock"' EXIT
 # OrbStack pauses its VM when the Mac sleeps.
 if ((!throwaway)) && command -v caffeinate >/dev/null; then caffeinate -di -w $$ & fi
 
@@ -366,7 +387,7 @@ step() {
 
 if [[ $action == cancel ]]; then
   [[ -z $running_from ]] || compose "$from" stop -t 60 almanac
-  mark "$to"
+  replace "$live_file" "$to${last:+ $last}"
   compose "$to" start almanac
   log "$to is live again. The $from almanac and backup may be stopped; deploy $from when you want it back"
   exit 0
@@ -375,16 +396,9 @@ fi
 if [[ $action == switch || $action == resume ]]; then
   step begin "neither side may deploy live until this is done"
   [[ -n $id ]] || id=$(date -u +%Y%m%dt%H%M%Sz)
-  mark "switching-to-$to $id"
+  replace "$live_file" "switching-to-$to $id${last:+ $last}"
   dir=$rust_state/switches/$id-to-$to
   mkdir -p "$dir"
-
-  # undo WHY: nothing was copied yet, so the live side goes back to work.
-  undo() {
-    compose "$from" start almanac
-    mark "$from"
-    die "$*. Nothing was copied, and $from is live and running as before"
-  }
 
   step drain "waiting for $from to finish its work, for up to ${drain_seconds}s, then stopping it"
   unfinished=$(ask "$from" "$(of "$from" db)" "$unfinished_sql")
@@ -392,7 +406,7 @@ if [[ $action == switch || $action == resume ]]; then
   # On a first run a stopped $from is down for a reason of its own, so it is left alone.
   if [[ -z $running_from && $unfinished != "$finished" ]]; then
     if [[ $action == switch ]]; then
-      mark "$from"
+      replace "$live_file" "$from${last:+ $last}"
       die "the $from almanac is not running and has $unfinished. That work would be lost or done twice, so $from has to finish it first; see docs/runbooks/go-prod.md, section When it will not drain. Nothing was changed"
     fi
     compose "$from" start almanac
@@ -409,7 +423,11 @@ if [[ $action == switch || $action == resume ]]; then
         [[ $unfinished != "$finished" ]] || break
         compose "$from" start almanac
       fi
-      ((waited < drain_seconds)) || undo "$from still has $unfinished after ${drain_seconds}s"
+      if ((waited >= drain_seconds)); then
+        # Nothing was copied, and $from is running, so it goes on as the live side.
+        replace "$live_file" "$from${last:+ $last}"
+        die "$from still has $unfinished after ${drain_seconds}s. Nothing was copied, and $from is live and running as before"
+      fi
       sleep 2
       waited=$((waited + 2))
     done
@@ -433,14 +451,16 @@ if [[ $action == switch || $action == resume ]]; then
   check_stopped
   log "both almanacs are stopped and nothing else is connected"
 
+  # dump_store SIDE FILE: a whole dump or none.
+  dump_store() {
+    compose "$1" exec -T db pg_dump -U "$(of "$1" db)" "$(of "$1" db)" </dev/null >"$2.tmp.$$"
+    grep -qx -- '-- PostgreSQL database dump complete' < <(tail -n 8 "$2.tmp.$$") || die "the dump of the $1 store is cut short"
+    mv "$2.tmp.$$" "$2"
+  }
   step backup "dumping both sides into $dir"
   for side in rust go; do
     # Only a first run dumps: a later one would replace the store as it was with one half switched.
-    if [[ ! -e $dir/$side.sql ]]; then
-      compose "$side" exec -T db pg_dump -U "$(of "$side" db)" "$(of "$side" db)" </dev/null >"$dir/.$side.sql.$$"
-      grep -qx -- '-- PostgreSQL database dump complete' < <(tail -n 8 "$dir/.$side.sql.$$") || die "the dump of the $side store is cut short"
-      mv "$dir/.$side.sql.$$" "$dir/$side.sql"
-    fi
+    [[ -e $dir/$side.sql ]] || dump_store "$side" "$dir/$side.sql"
     if [[ ! -e $dir/$side-files.tar ]]; then
       helper "$(volumes "$side" ro)" tar -C "/$side" -cf - episodes bugsink >"$dir/.$side-files.tar.$$"
       mv "$dir/.$side-files.tar.$$" "$dir/$side-files.tar"
@@ -453,12 +473,18 @@ if [[ $action == switch || $action == resume ]]; then
     mv "$dir/.$table.$$" "$dir/$table.copy"
   done
   from_seq=$(ask "$from" "$(of "$from" db)" 'SELECT last_value FROM run_seq')
-  # A filing that gave up. Its finding stays seen, so neither side files it by itself again.
+  # Findings that were never filed: a filing that gave up, and on Go a run that failed before it
+  # decided on one. They stay seen, so the other side does not file them by itself. Rust does not
+  # record that a run failed.
+  not_later="NOT EXISTS (
+      SELECT 1 FROM runs later WHERE later.almanac = r.almanac AND later.workflow = r.workflow AND later.key = r.key AND later.seq > r.seq)"
+  failed_runs="UNION ALL SELECT 'run failed', r.id, r.workflow, r.key, NULL, r.started_at, NULL FROM runs r
+    WHERE r.almanac = '$scope' AND r.failed AND $not_later"
+  [[ $from == go ]] || failed_runs=
   ask_copy "$from" "$(of "$from" db)" "SELECT o.status, o.key, r.workflow, r.key, (SELECT jsonb_object_keys(o.effect) LIMIT 1), o.created_at, o.last_error
     FROM outbox o LEFT JOIN runs r ON r.id = o.run_id
-    WHERE o.almanac = '$scope' AND o.status <> 'applied' AND NOT EXISTS (
-      SELECT 1 FROM runs later WHERE later.almanac = r.almanac AND later.workflow = r.workflow AND later.key = r.key AND later.seq > r.seq)
-    ORDER BY o.created_at" >"$dir/left-behind.tsv"
+    WHERE o.almanac = '$scope' AND o.status <> 'applied' AND $not_later
+    $failed_runs ORDER BY 6" >"$dir/left-behind.tsv"
 
   # load_into DATABASE: the exported rows, all of them or none. Rows that came from there on an
   # earlier switch are there already. One with the same key and other contents stops it.
@@ -483,13 +509,13 @@ DO \$\$ BEGIN
   IF EXISTS (TABLE outbox_in EXCEPT $(rows_sql outbox)) THEN RAISE EXCEPTION 'an outbox row is on both sides with different contents'; END IF;
 END \$\$;
 SELECT setval('run_seq', GREATEST((SELECT last_value FROM run_seq), $from_seq + 1000, (SELECT coalesce(max(seq), 0) + 1000 FROM runs_in)));
+-- Every dump of this store has it from now on. scripts/restore looks for it.
+COMMENT ON TABLE runs IS 'scripts/switch $id';
 COMMIT;
 EOF
     } | psql_in "$to" "$1" >/dev/null
   }
 
-  # Again right before each write, and before the commit: something may have been started since.
-  check_stopped
   if [[ $to == go ]]; then
     step load "building a new Go database from $from's rows"
     # Never the database that is there: a read-only week leaves runs with ids that Rust also gave
@@ -497,13 +523,16 @@ EOF
     next=${go_db}_next kept=${go_db}_before_$id
     ask go postgres "DROP DATABASE IF EXISTS $next WITH (FORCE)"
     ask go postgres "CREATE DATABASE $next"
-    network=$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$(compose go ps -q db)" | awk '{ print $1 }')
+    db_id=$(compose go ps -q db)
+    network=$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$db_id" | awk '{ print $1 }')
     # A verb that opens the store migrates it first, and check does nothing else.
     docker run --rm --network "$network" -e "DATABASE_URL=postgres://$go_db@db:5432/$next" "$to_image" check >/dev/null
     [[ $(ask go "$next" "$schema_sql") == "$go_schema" ]] ||
       die "the build $to_tag made runs, outbox or seen with columns this script does not know; update scripts/switch first"
     load_into "$next"
-    if [[ $(ask go postgres "SELECT count(*) FROM pg_database WHERE datname = '$kept'") == 0 ]]; then
+    # Asked outside the test, which would take an unanswered question for a yes and drop the database.
+    kept_count=$(ask go postgres "SELECT count(*) FROM pg_database WHERE datname = '$kept'")
+    if [[ $kept_count == 0 ]]; then
       psql_in go postgres -1 -c "ALTER DATABASE $go_db RENAME TO $kept" -c "ALTER DATABASE $next RENAME TO $go_db" </dev/null
     else
       # An earlier run of this switch got this far, so what has the live name is its own copy.
@@ -517,7 +546,6 @@ EOF
   fi
 
   step files "copying the episodes file and the Bugsink cursor"
-  check_stopped
   helper "$(volumes "$from" ro)$(volumes "$to" rw)" sh -ec "
     for f in episodes/episodes.json bugsink/cursor; do
       rm -f /$to/\$f
@@ -532,7 +560,10 @@ EOF
     extra=$(LC_ALL=C comm -13 "$dir/$table.copy" "$dir/.$table.to.$$" | wc -l | tr -d ' ')
     # Rust may have seen a finding before Go did, and keeps its own time for it.
     if [[ $table == seen ]]; then
-      missing=$(LC_ALL=C comm -23 <(cut -f 1-3 "$dir/$table.copy" | LC_ALL=C sort) <(cut -f 1-3 "$dir/.$table.to.$$" | LC_ALL=C sort) | wc -l | tr -d ' ')
+      cut -f 1-3 "$dir/$table.copy" | LC_ALL=C sort >"$dir/.seen.from.$$"
+      cut -f 1-3 "$dir/.$table.to.$$" | LC_ALL=C sort >"$dir/.seen.keys.$$"
+      missing=$(LC_ALL=C comm -23 "$dir/.seen.from.$$" "$dir/.seen.keys.$$" | wc -l | tr -d ' ')
+      rm -f "$dir/.seen.from.$$" "$dir/.seen.keys.$$"
     fi
     rm -f "$dir/.$table.to.$$"
     [[ $missing == 0 ]] || die "$missing $table row(s) of $from's are missing or different on $to"
@@ -545,24 +576,47 @@ EOF
   sums=$(state_sums "$from")
   [[ $sums == "$(state_sums "$to")" ]] || die "the episodes file or the Bugsink cursor differs between the sides"
   grep -q ' bugsink/cursor$' <<<"$sums" || log "$from has no Bugsink cursor, so $to sends the transcripts' history again, which Bugsink drops"
+  # In a file of its own: backup makes one dump a day, so today's can be from before the switch, and
+  # the next is a day away. The name is one that backup prunes after 14 days and its healthcheck counts.
+  backups=$(of "$to" state)/backups
+  fresh=$backups/almanac-switch-$id.sql
+  mkdir -p "$backups"
+  dump_store "$to" "$fresh"
+  log "dumped the $to store as it is now to $fresh"
+  # Whatever ran during the copy either shows up in the comparison above or is running now.
   check_stopped
 
   step commit "$to is the live side now"
-  mark "$to"
+  replace "$live_file" "$to $id"
 fi
 
 # --- Start ---
 
 step start "bringing the $to stack up on its build $to_tag, with scripts/deploy --rollback, which builds nothing"
-running_from=$(running "$from") || die "docker did not answer"
-[[ -z $running_from ]] || die "the $from almanac is running, so starting $to would have both filing; stop it and run this again"
+# The old side's containers that would file if started, one-off runs included. A read-only Go one
+# may stay. docker refuses to remove a running one.
+if [[ $from == go ]]; then old=$(live_go "$go_project" -a); else old=$(containers rust | awk '{ print $3 }'); fi
+if [[ -n $old ]]; then
+  old_image=$(build_of "$from")
+  [[ -z $old_image ]] || replace "$rust_state/build-$from" "$old_image"
+  logs=$(of "$from" state)/logs
+  mkdir -p "$logs"
+  compose "$from" logs --no-color --timestamps almanac >"$logs/$(date -u +%Y%m%dT%H%M%SZ)-before-switch-to-$to.log" 2>&1 ||
+    log "warning: could not save the $from almanac's logs, which go with its container"
+  # shellcheck disable=SC2086
+  docker rm $old >/dev/null || die "could not remove the $from almanac's container, and if it runs, starting $to would have both filing; stop it and run this again"
+fi
+# One that crashes and restarts may be waiting out a long pause between tries.
+[[ $action != start || -z $running_to ]] || compose "$to" stop -t 60 almanac
 if ((throwaway)); then
   export BRINED_ALMANAC_COMPOSE_PROJECT BRINED_ALMANAC_COMPOSE_FILE
   BRINED_ALMANAC_COMPOSE_PROJECT=$(of "$to" project) BRINED_ALMANAC_COMPOSE_FILE=$(of "$to" file)
   [[ $to != rust ]] || export BRINED_ALMANAC_PORT=$rust_port
 fi
-flag=$(of "$to" flag)
-scripts/deploy ${flag:+"$flag"} --rollback "$to_tag" ||
+# Go has no puller. Rust's ran all along, and its image may be newer than this build, or gone.
+if [[ $to == go ]]; then flag=--go; else flag=--keep-puller; fi
+export BRINED_ALMANAC_SWITCH_LOCK=$lock_id
+scripts/deploy "$flag" --rollback "$to_tag" ||
   die "the state is on $to, but its almanac did not come up, so nothing files. Fix what deploy said and run this again, or go back with scripts/switch --to $from --apply"
 [[ -n $(running "$to") ]] || die "deploy finished, but no $to almanac is running"
 
@@ -570,7 +624,7 @@ log "done: $to is live"
 if [[ -n ${dir:-} ]]; then
   log "backups and the copied rows are in $dir. They hold issue bodies; delete the directory once $to has run well for a while"
   if [[ -s $dir/left-behind.tsv ]]; then
-    log "$(wc -l <"$dir/left-behind.tsv" | tr -d ' ') filing(s) that $from gave up on are not on $to, and nothing files them again; read $dir/left-behind.tsv"
+    log "$(wc -l <"$dir/left-behind.tsv" | tr -d ' ') finding(s) that $from failed to file are not on $to, and nothing files them again; read $dir/left-behind.tsv"
   fi
 fi
 [[ $to != go ]] || log "leave the Rust puller running, since Go reads what it writes"
