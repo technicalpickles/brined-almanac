@@ -74,7 +74,8 @@ Found by importing `go-rewrite` at `86122f2` from outside its module. Running `h
 
 ## Gaps this port introduces on its own
 
-- **Lone-surrogate JSON escapes.** serde_json rejects `\ud800`, Go's decoder accepts it (`transcript`).
+- **Lone-surrogate JSON escapes.** serde_json rejects `\ud800`, Go's decoder reads it as U+FFFD. `transcript` refuses it as Rust does, on each line and on `details` that hold JSON (`decode` in `transcript/transcript.go`). Go's other decoders of outside JSON still accept it.
+- **Deeply nested JSON.** serde_json stops at 127 levels of arrays and objects, Go's decoder at 10000, so Go reads a transcript line that Rust counts as not JSON (measured 2026-12-26).
 - **Required JSON fields.** serde rejects a response missing a field, Go leaves it zero (`bugsinkapi`).
 - **Error text.** Messages that came from the OS or the decoder differ in wording, with the same prefixes.
 - **The first malformed pointer, when several fields are bad.** Rust's `host_state` decodes `/check`, `/status` and `/since` as optional slugs before it checks presence, so an event missing `/check` with a non-slug `/since` is malformed at `/since` in Rust and at `/check` in Go. Both refuse it. Inferred from reading both parsers, not run. `compare` records only the ingest status, so it cannot see this.
