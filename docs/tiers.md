@@ -17,7 +17,7 @@ Two optional keys on an entry say which workers may claim that repository's node
 
 Declare these on one repository only for now: [the VM mill runs in](runbooks/mill-runner.md#what-this-doesnt-protect-against) doesn't keep one repository's token from a model working on another.
 
-Every security finding counts as untrusted input, so mill needs both keys before it takes one. No repository declares either today.
+Every security finding counts as untrusted input, so mill needs both keys before it takes one. `sb` declares `fair_game` since 2026-12-25, so mill may take its ordinary nodes. No repository declares `untrusted_input`.
 
 Only [`scripts/mill-tick`](../scripts/mill-tick) acts on them. Almanac's own loaders just check that they're valid. farmhand doesn't use these keys: its two repositories, brineworks and pickleclaw, are written into its own scripts.
 

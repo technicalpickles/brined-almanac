@@ -8,7 +8,7 @@
 #   fair_game = ["mill"]      # optional: workers that may claim nodes for this repository
 #   untrusted_input = ["mill"] # optional: those of them that may also take untrusted-input nodes
 #
-# fair_game is read by scripts/mill-tick, and no repository declares it today. untrusted_input needs
+# fair_game is read by scripts/mill-tick, and only sb declares it today. untrusted_input needs
 # fair_game. Every security finding counts as untrusted input, so mill takes none without both. mill
 # does not meet the untrusted-input clause of the worker contract in docs/workflows.md: its agent has
 # the network and can read the token. docs/mill-tick.md says what declaring it accepts.
@@ -79,6 +79,7 @@ name = "technicalpickles/sb"
 tiers = ["deployed", "maintained"]
 signal = "sb invocations in transcripts; home, possibly work"
 note = "my shell and Claude sessions; no commits since 08-16, used daily by devlog"
+fair_game = ["mill"]
 
 [[repo]]
 name = "technicalpickles/cq"

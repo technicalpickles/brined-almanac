@@ -308,8 +308,10 @@ stopped() { # stopped NAME REASON: --run is an error that started nothing, and i
   check "$1-starts-no-mill" "no" "$(there "$TMP/worker-argv")"
 }
 
-# The committed tiers.toml declares no repository fair game, and parses.
-check "committed-declares-no-fair-game" "0" "$(grep -c '^[[:space:]]*fair_game' "$repo_root/tiers.toml" || true)"
+# The committed tiers.toml declares only sb fair game, takes no untrusted input, and parses.
+check "committed-declares-only-sb-fair-game" "technicalpickles/sb" \
+  "$(awk -F'"' '/^name = /{n=$2} /^[[:space:]]*fair_game/{print n}' "$repo_root/tiers.toml")"
+check "committed-declares-no-untrusted-input" "0" "$(grep -c '^[[:space:]]*untrusted_input' "$repo_root/tiers.toml" || true)"
 reset
 alpha
 cp "$repo_root/tiers.toml" "$R/tiers.toml"
