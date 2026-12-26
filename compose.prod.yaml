@@ -10,7 +10,8 @@ services:
       POSTGRES_DB: almanac
       POSTGRES_HOST_AUTH_METHOD: trust
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "almanac"]
+      # Over TCP: on a new volume a temporary server answers on the socket, then shuts down.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "almanac"]
       interval: 5s
       timeout: 3s
       retries: 10
