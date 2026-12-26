@@ -695,3 +695,78 @@ func TestASuccessfulResultWithNoIDIsNotCounted(t *testing.T) {
 		t.Errorf("no id: got %d, want 0", got)
 	}
 }
+
+// escapeLine is a failed result with inside written, unescaped, into a string of its content, and
+// extra written before its message.
+func escapeLine(extra, inside string) string {
+	return `{"type":"message","id":"evt-e","timestamp":"` + defaultTime + `",` + extra +
+		`"message":{"` + roleKey + `":"` + resultRole + `","isError":true,"content":[{"type":"text","text":"` + inside + `"}]}}`
+}
+
+// serde_json, which Rust reads transcripts with, refuses a whole line holding half a surrogate
+// pair anywhere in it, where encoding/json reads it as U+FFFD.
+func TestALineWithALoneSurrogateEscapeIsSkippedAndCounted(t *testing.T) {
+	for name, line := range map[string]string{
+		"high at the end":                 escapeLine("", `cut mid emoji \ud83d`),
+		"low":                             escapeLine("", `\udc00`),
+		"reversed pair":                   escapeLine("", `\udc00\ud800`),
+		"high before an ordinary escape":  escapeLine("", `\ud83d\u0041`),
+		"high before a short escape":      escapeLine("", `\ud83d\n`),
+		"high before text":                escapeLine("", `\ud83dabcdef`),
+		"high before a pair":              escapeLine("", `\ud83d\ud83d\ude00`),
+		"high before an escaped u":        escapeLine("", `\ud83d\\ude00`),
+		"after an escaped backslash":      escapeLine("", `\\\ud83d`),
+		"upper case":                      escapeLine("", `\uDFFF`),
+		"in a key":                        escapeLine(`"\ud800":1,`, "x"),
+		"in a nested key":                 escapeLine(`"a":[{"b\udc00":1}],`, "x"),
+		"in a value a later key replaces": escapeLine(`"a":"\ud800","a":1,`, "x"),
+	} {
+		result := readLines(t, line)
+
+		if result.Skipped.NotJSON != 1 || len(result.Errors) != 0 {
+			t.Errorf("%s: not json %d and %d errors, want 1 and none", name, result.Skipped.NotJSON, len(result.Errors))
+		}
+	}
+}
+
+func TestALineWhoseSurrogateEscapesArePairedIsRead(t *testing.T) {
+	for name, line := range map[string]string{
+		"a pair":                     escapeLine("", `\ud83d\ude00`),
+		"a mixed case pair":          escapeLine("", `\uD83D\uDe00`),
+		"a pair in a key":            escapeLine(`"\ud83d\ude00":1,`, "x"),
+		"an escaped backslash":       escapeLine("", `\\ud83d`),
+		"two escaped backslashes":    escapeLine("", `\\\\ud83d`),
+		"the code units around them": escapeLine("", `\ud7ff\ue000`),
+		"U+0000":                     escapeLine("", `\u0000`),
+	} {
+		result := readLines(t, line)
+
+		if result.Skipped.NotJSON != 0 || len(result.Errors) != 1 {
+			t.Errorf("%s: not json %d and %d errors, want 0 and 1", name, result.Skipped.NotJSON, len(result.Errors))
+		}
+	}
+}
+
+func startsAsAnObject(s string) bool { return strings.HasPrefix(s, "{") }
+
+// details can be a string holding JSON, which is decoded a second time. serde_json refuses a lone
+// surrogate there too, so the string is kept whole instead of giving up its error.
+func TestDetailsHoldingALoneSurrogateAreNotUnwrapped(t *testing.T) {
+	for inner, whole := range map[string]bool{`\ud83d`: true, `\ud83d\ude00`: false} {
+		details, err := json.Marshal(`{"error":"boom ` + inner + `"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := `{"type":"message","id":"evt-d","timestamp":"` + defaultTime + `","message":{"` +
+			roleKey + `":"` + resultRole + `","isError":true,"details":` + string(details) + `}}`
+
+		result := readLines(t, line)
+
+		if len(result.Errors) != 1 {
+			t.Fatalf("%s: got %d errors, want 1", inner, len(result.Errors))
+		}
+		if got := hostile.Narrow(result.Errors[0].Text.Hostile(), startsAsAnObject); got != whole {
+			t.Errorf("%s: kept whole %v, want %v", inner, got, whole)
+		}
+	}
+}

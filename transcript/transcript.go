@@ -268,8 +268,8 @@ func ReadDir(dir string) (Read, error) {
 			if len(line) == 0 {
 				continue
 			}
-			var ev any
-			if !utf8.Valid(line) || json.Unmarshal(line, &ev) != nil {
+			ev, ok := decode(line)
+			if !ok {
 				skipped.NotJSON++
 				continue
 			}
@@ -323,6 +323,48 @@ func ReadDir(dir string) (Read, error) {
 		return cmp.Or(a.At.Compare(b.At), strings.Compare(a.ID, b.ID))
 	})
 	return Read{Errors: found, Skipped: skipped}, nil
+}
+
+// decode reads one JSON value, refusing what Rust's serde_json refuses and encoding/json would
+// repair: bytes that are not UTF-8, and a \u escape of half a surrogate pair.
+func decode(data []byte) (any, bool) {
+	var v any
+	if !utf8.Valid(data) || json.Unmarshal(data, &v) != nil || hasLoneSurrogate(data) {
+		return nil, false
+	}
+	return v, true
+}
+
+// hasLoneSurrogate reports whether valid JSON escapes a surrogate that is not half of a pair. A
+// backslash in valid JSON always starts a whole escape inside a string.
+func hasLoneSurrogate(data []byte) bool {
+	// unit is the code unit of the \u escape at i, or 0 when there is none there.
+	unit := func(i int) uint64 {
+		if i+6 > len(data) || data[i] != '\\' || data[i+1] != 'u' {
+			return 0
+		}
+		n, _ := strconv.ParseUint(string(data[i+2:i+6]), 16, 16)
+		return n
+	}
+	isLow := func(u uint64) bool { return u >= 0xDC00 && u <= 0xDFFF }
+	for i := 0; i < len(data); i++ {
+		if data[i] != '\\' {
+			continue
+		}
+		switch u := unit(i); {
+		case isLow(u):
+			return true
+		case u >= 0xD800 && u <= 0xDBFF:
+			if !isLow(unit(i + 6)) {
+				return true
+			}
+			i += 11
+		default:
+			// Step over the escaped character, which may itself be a backslash.
+			i++
+		}
+	}
+	return false
 }
 
 // unwrapPath drops the operation and path an *fs.PathError repeats, since ReadError names the path.
@@ -419,8 +461,7 @@ func compact(v any) string {
 // error, and JSON escapes the quotes a pattern looks for.
 func unwrap(raw string) string {
 	text := raw
-	var parsed any
-	if json.Unmarshal([]byte(raw), &parsed) == nil {
+	if parsed, ok := decode([]byte(raw)); ok {
 		if fields, ok := parsed.(map[string]any); ok {
 			if e, ok := fields["error"].(string); ok {
 				text = e
