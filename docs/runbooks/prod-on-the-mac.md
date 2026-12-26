@@ -1174,6 +1174,8 @@ Then it restores the pinned copy with `ON_ERROR_STOP` in one transaction. A
 psql error leaves a partial or empty store and exits 1, with psql's error on
 stderr. That failure, and any later one, prints the three commands that load the
 `before-restore-` file back. They put back what was there and check nothing.
+After more than one failed try, load the file from the first, since each later
+one holds what the try before it left behind.
 
 Next it moves `run_seq` to the current Unix time, so new run ids look like
 `run-1796871621`. That is above every id the lost store issued, as long as

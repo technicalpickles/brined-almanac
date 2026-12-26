@@ -194,6 +194,11 @@ for fail in DUMP_FAIL DUMP_CUT LOOKUP_FAIL; do
     "$rc $(called dropdb) $(find "$STATE/backups" -name '*before-restore*' | wc -l | tr -d ' ') $(said 'nothing was dropped' err)"
   unset "$fail"
 done
+export DUMP_FAIL=1
+lost "$GOOD"
+check "saved: a store that cannot be dumped: says how to go on without it" "1" \
+  "$(said 'docker exec brined-almanac-prod-db-1 dropdb -U almanac almanac, and run this again' err)"
+unset DUMP_FAIL
 export NO_DB=1
 lost "$GOOD"
 check "saved: no database yet: nothing to save, and it restores" "0 0 0 1" \
@@ -207,6 +212,7 @@ check "saved, the load fails: prints how to load it" "1 1 1 1" "$rc \
 $(said '^  docker exec brined-almanac-prod-db-1 dropdb -U almanac --if-exists almanac$' err) \
 $(said '^  docker exec brined-almanac-prod-db-1 createdb -U almanac almanac$' err) \
 $(said "^  docker exec -i brined-almanac-prod-db-1 psql -U almanac -d almanac -v ON_ERROR_STOP=1 -q -1 <$(saved) >/dev/null\$" err)"
+check "saved, the load fails: a retry's file is not the store from before the first try" "1" "$(said 'If an earlier try failed too, use its file' err)"
 unset PSQL_FAIL
 export RUNS=0
 lost "$GOOD"

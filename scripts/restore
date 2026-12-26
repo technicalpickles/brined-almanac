@@ -232,7 +232,7 @@ if [[ -n $exists ]]; then
   if ! compose exec -T db pg_dump -U "$stack_db" "$stack_db" >"$STATE/backups/.before-restore.tmp" ||
     ! grep -qx -- '-- PostgreSQL database dump complete' < <(tail -n 8 "$STATE/backups/.before-restore.tmp"); then
     rm -f "$STATE/backups/.before-restore.tmp"
-    die "could not dump what the store holds now (see above), so nothing was dropped; almanac and backup stay stopped"
+    die "could not dump what the store holds now (see above), so nothing was dropped; almanac and backup stay stopped. If that store is past reading, drop it yourself with docker exec $compose_project-db-1 dropdb -U $stack_db $stack_db, and run this again"
   fi
   mv "$STATE/backups/.before-restore.tmp" "$saved"
   echo "restore: saved the store as it is now to $saved"
@@ -249,6 +249,7 @@ restore: what the store held before this run is in $saved. To put it back, unche
   docker exec $compose_project-db-1 dropdb -U $stack_db --if-exists $stack_db
   docker exec $compose_project-db-1 createdb -U $stack_db $stack_db
   docker exec -i $compose_project-db-1 psql -U $stack_db -d $stack_db -v ON_ERROR_STOP=1 -q -1 <$(printf %q "$saved") >/dev/null
+If an earlier try failed too, use its file: this one holds only what that try left behind.
 EOF
   fi
   exit 1
