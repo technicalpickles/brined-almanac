@@ -322,7 +322,7 @@ var (
 		"the finding says when it started", hasSince)
 	ScanHostState = vocab.Scan(Vocabulary, "brine.host_state",
 		"host checks failing long enough to file, hosts whose reports stopped, and the recovery of either",
-		scanHostState, needsHosts, needsHostReports)
+		timed("host-state", scanHostState), needsHosts, needsHostReports)
 )
 
 func scanHostState(_ context.Context, scanner *workflow.Scanner) ([]workflow.Found, error) {
