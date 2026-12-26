@@ -2,7 +2,9 @@
 
 How to set up, deploy, and operate the brined-almanac prod stack on the Mac.
 The design and its reasons are in
-`docs/design/2026-11-06-prod-on-the-mac-design.md`.
+`docs/design/2026-11-06-prod-on-the-mac-design.md`. The Go port has a stack of
+its own, covered in [go-prod.md](go-prod.md). It reads what this stack's
+`puller` writes.
 
 The stack is the compose project `brined-almanac-prod`, defined in
 `compose.prod.yaml`, with four services:
@@ -437,7 +439,8 @@ It refuses while prod's `pending` table holds events: a binary with a different 
 delivery ids stay seen, so they never run
 ([steading-ai/almanac#10](https://github.com/steading-ai/almanac/issues/10)). Let them run on
 the current binary first, or pass `--allow-pending` when you know the payload
-shape did not change. It then builds both images under the short commit SHA
+shape did not change. It also refuses an empty store once a `prod` image
+exists, because the store was lost: restore a dump first. It then builds both images under the short commit SHA
 only, runs `docker compose up -d --wait` under one `op run` with the stack on
 that SHA, checks `/healthz`, and runs `brined-almanac sync-check` in the
 almanac container. Only after all three pass does it move the `prod` tag of
@@ -587,7 +590,8 @@ line:
 
 If any of the first three is set, even to an empty value, the run is a
 throwaway, and deploy refuses unless all four are set and none is prod's.
-`scripts/restore` reads the same project, file and state dir.
+`scripts/restore` reads the same project, file and state dir. It refuses one of
+the first two without the other, and either prod stack's project or file.
 
 The state dir needs `prod.env`, `known_hosts`, `transcripts/` and
 `tiers.toml`. Write them new, because deploy refuses a symlink there. Set `ALMANAC_MODE=live` and `SKIFT_ADDRESS=http://skift:8080` in
@@ -606,8 +610,9 @@ A throwaway run differs from a prod deploy in these ways:
 - No `prod` tag moves. `--rollback` still works, with any tag on the Mac.
 - It skips `checks/collect` and the LaunchAgent install.
 
-The check compares against `~/.local/share/brined-almanac`. If prod's state
-dir ever moves, change `prod_state` in `scripts/deploy` too.
+The check compares against `~/.local/share/brined-almanac` and
+`~/.local/share/brined-almanac-go`. If either prod's state dir ever moves,
+change that list in `scripts/deploy` too.
 
 ## Rotation
 
@@ -1140,6 +1145,8 @@ That command builds the images and starts `db` alone. Run it, then run
 
 It refuses before it stops or drops anything when:
 
+- the dump is the Go store's (it creates `store_schema_version`). `--go`
+  restores that one;
 - the dump is missing or empty;
 - the dump does not end with `-- PostgreSQL database dump complete`. A dump
   cut short before its post-data section restores without an error but with
@@ -1157,8 +1164,19 @@ It refuses before it stops or drops anything when:
 
 Then it stops `almanac` and `backup`, because `backup` dumps as soon as it
 finds no dump for today. It copies the dump to `pinned-<name>`, which the 14-day prune does
-not match, and restores that copy with `ON_ERROR_STOP` in one transaction. A
-psql error leaves a partial or empty store and exits 1, with psql's error on stderr.
+not match.
+
+Before it drops the database, it dumps what is in it now to
+`before-restore-<UTC time>.sql` in the same directory, which the prune does not
+match either. If that dump fails, it stops there and drops nothing. After a lost
+volume that file may hold an empty store.
+
+Then it restores the pinned copy with `ON_ERROR_STOP` in one transaction. A
+psql error leaves a partial or empty store and exits 1, with psql's error on
+stderr. That failure, and any later one, prints the three commands that load the
+`before-restore-` file back. They put back what was there and check nothing.
+After more than one failed try, load the file from the first, since each later
+one holds what the try before it left behind.
 
 Next it moves `run_seq` to the current Unix time, so new run ids look like
 `run-1796871621`. That is above every id the lost store issued, as long as
@@ -1236,8 +1254,9 @@ almanac -d almanac -tAc '<sql>'`, with the prefix from
 [the gotchas](#gotchas-for-hand-typed-compose-commands). Each item filed
 since the dump whose key is not in the list is an orphan, duplicated or not.
 Close it, or keep it open by hand if the finding still holds. Once the stack
-is healthy, delete the `pinned-` copy the script names. If it stays, the next
-restore of a dump with the same name refuses.
+is healthy, delete the `pinned-` copy and the `before-restore-` file the script
+names. If the `pinned-` one stays, the next restore of a dump with the same name
+refuses.
 
 #### Rehearse it
 
@@ -1253,6 +1272,10 @@ takes a few minutes and needs a clean tree. It checks these things:
 - The gate stops a store with no runs, and a store past `--want-migration`.
 - A finding filed after the dump files again under a new run id.
 - The older build runs an event that was pending in the dump.
+- A build that will not start fails its rollback, and the good one comes back.
+- A load that fails halfway leaves a `before-restore-` file, and the commands
+  it prints bring the store back.
+- A deploy works on a database that no almanac has migrated yet.
 
 The bad migration is simulated: the drill adds a migration row and renames a
 column. Run the drill after you change `scripts/deploy`, `scripts/restore` or

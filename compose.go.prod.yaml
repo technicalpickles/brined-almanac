@@ -1,0 +1,115 @@
+# The Go port's prod stack, beside compose.prod.yaml's Rust one. Deploy with
+# `mise run deploy -- --go`; see docs/runbooks/go-prod.md. A read-only dry run until told otherwise
+# (go-prod.defaults.env).
+#
+# Its own state (prod.env, tiers.toml, backups) lives in BRINED_ALMANAC_GO_STATE. Nothing here pulls:
+# the Rust stack's puller fills BRINED_ALMANAC_STATE, and this stack mounts what it wrote read-only.
+name: brined-almanac-go-prod
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: brined_almanac_go
+      POSTGRES_DB: brined_almanac_go
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      # Over TCP: on a new volume a temporary server answers on the socket, then shuts down.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "brined_almanac_go"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  almanac:
+    image: brined-almanac-go:${BRINED_ALMANAC_TAG:-prod}
+    restart: unless-stopped
+    # The daemon gives a run under way 30s to finish, then closes. Docker's default kills it at 10s.
+    stop_grace_period: 45s
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - go-prod.defaults.env
+      - ${BRINED_ALMANAC_GO_STATE:-${HOME}/.local/share/brined-almanac-go}/prod.env
+    environment:
+      DATABASE_URL: postgres://brined_almanac_go@db:5432/brined_almanac_go
+      BRENT_TRANSCRIPTS: /transcripts
+      HOST_STATE_REPORTS: /host-state
+      LOCAL_TIERS: /etc/brined-almanac/tiers.toml
+      # Never read; its value changes with the file so compose recreates the container on an edit.
+      LOCAL_TIERS_SHA256: "${BRINED_ALMANAC_TIERS_SHA256:?run `mise run deploy -- --go`, which fetches tiers.toml}"
+      # The daemon refuses any address but loopback, so nothing is published and health is asked inside.
+      ALMANAC_LISTEN: 127.0.0.1:8790
+      GITHUB_TOKEN: "${BRINED_ALMANAC_GITHUB_TOKEN:?run `mise run deploy -- --go`, which resolves it through op run}"
+      GITHUB_ALERTS_TOKEN: "${BRINED_ALMANAC_GITHUB_ALERTS_TOKEN:?run `mise run deploy -- --go`, which resolves it through op run}"
+      # Ignored while SKIFT_ADDRESS is set.
+      TASKCHAMPION_CLIENT_ID: "${BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID:?run `mise run deploy -- --go`, which resolves it through op run}"
+      TASKCHAMPION_ENCRYPTION_SECRET: "${BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET:?run `mise run deploy -- --go`, which resolves it through op run}"
+      BUGSINK_DSN: "${BRINED_ALMANAC_BUGSINK_DSN:?run `mise run deploy -- --go`, which resolves it through op run}"
+      BUGSINK_API_TOKEN: "${BRINED_ALMANAC_BUGSINK_API_TOKEN:?run `mise run deploy -- --go`, which resolves it through op run}"
+    volumes:
+      - "${BRINED_ALMANAC_STATE:-${HOME}/.local/share/brined-almanac}/transcripts:/transcripts:ro"
+      - "${BRINED_ALMANAC_STATE:-${HOME}/.local/share/brined-almanac}/host-state:/host-state:ro"
+      - "${BRINED_ALMANAC_GO_STATE:-${HOME}/.local/share/brined-almanac-go}/tiers.toml:/etc/brined-almanac/tiers.toml:ro"
+      - taskchampion:/var/lib/brined-almanac/taskchampion
+      - bugsink:/var/lib/brined-almanac/bugsink
+      - episodes:/var/lib/brined-almanac/host-state
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8790/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # After a crash the daemon waits 15s for the dead one's lease before it answers.
+      start_period: 30s
+
+  backup:
+    # compose.prod.yaml explains this loop. scripts/compose-config-check fails when the two differ.
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: brined_almanac_go
+      PGDATABASE: brined_almanac_go
+    volumes:
+      - "${BRINED_ALMANAC_GO_STATE:-${HOME}/.local/share/brined-almanac-go}/backups:/backups"
+    command:
+      - sh
+      - -ec
+      - |
+        # Due means no dump for today's date (UTC): the file name is the date, so one file a
+        # day, and a restart the same day finds today's dump and leaves it. It wakes every minute
+        # and asks the wall clock instead of sleeping a day: OrbStack pauses this VM while the Mac
+        # sleeps and the pause doesn't count toward a sleep, so a long sleep drifts later each day.
+        # After a long sleep the dump lands within a minute of waking, inside the healthcheck's
+        # three 5 minute retries. A failed pg_dump exits the shell (-e), so compose restarts it.
+        while :; do
+          name=almanac-$$(date +%F).sql
+          if [ ! -e "/backups/$$name" ]; then
+            pg_dump > "/backups/.$$name.tmp"
+            mv "/backups/.$$name.tmp" "/backups/$$name"
+            find /backups -name 'almanac-*.sql' -mtime +14 -delete
+            echo "backup: wrote $$name"
+          fi
+          sleep 60
+        done
+    healthcheck:
+      # Unhealthy when no dump is younger than 25 hours.
+      test: ["CMD-SHELL", "test -n \"$$(find /backups -name 'almanac-*.sql' -mmin -1500)\""]
+      interval: 5m
+      timeout: 5s
+      retries: 3
+      start_period: 2m
+
+# Project-scoped, so none of these is the Rust stack's.
+volumes:
+  pgdata:
+  taskchampion:
+  # The shipper's cursor. Losing it resends history, which Bugsink digests once.
+  bugsink:
+  # The host-state outages (HOST_STATE_EPISODES). Losing it files each open outage once more.
+  episodes:

@@ -18,12 +18,28 @@ LOG=$TMP/calls.log
 # every puller tag has PROD_ID, so the pairs match), and UP_FAIL, SYNC_CHECK_FAIL, TAG_FAIL (a substring of
 # the failing `docker tag` call), MISSING_IMAGE and BUILD_EXIT (the status `docker build` exits with)
 # make a call fail. LOGS is what `compose logs` prints, LOGS_FAIL fails it and LOGS_HANG stops it
-# answering; AV_ASKS makes av ask a question on stderr and read the answer from stdin. `compose config` reads
+# answering. NO_PENDING_TABLE is a database no daemon has migrated, PSQL_FAIL makes every query fail,
+# BUILD_ADDS is lines that turn up in the Go prod.env while the image builds, and RUST_STARTS starts
+# the Rust almanac during that build. AV_ASKS makes av ask a question on stderr and read the answer from stdin. `compose config` reads
 # prod.env naively, last line wins; scripts/deploy-compose.test.sh checks compose's own dialect.
 cat >"$TMP/bin/docker" <<STUB
 #!/usr/bin/env bash
 printf 'docker %s [tag=%s]\n' "\$*" "\${BRINED_ALMANAC_TAG:-}" >>"$LOG"
 case "\$*" in
+  # The Go stack: its prod.env over go-prod.defaults.env, and a throwaway that publishes no port.
+  *"compose.go."*" config --format json almanac")
+    { printf 'ALMANAC_MODE=dry-run\nALMANAC_READ_ONLY=1\n'; grep -E '^[A-Z_]+=' "\$BRINED_ALMANAC_GO_STATE/prod.env"; } |
+      jq -Rn '[inputs | capture("^(?<k>[A-Z_]+)=(?<v>.*)\$") | {(.k): .v}] | add | {services: {almanac: {environment: .}}}' ;;
+  *"compose.go."*" config --format json")
+    args=" \$*"
+    project=\${args##* -p }
+    jq -n --arg p "\${project%% *}" --arg s "\$BRINED_ALMANAC_STATE" '{
+      name: \$p,
+      services: {skift: {}, almanac: {environment: {SKIFT_ADDRESS: "http://skift:8080"}, volumes: [{type: "bind", source: (\$s + "/transcripts")}]}},
+      volumes: {pgdata: {name: (\$p + "_pgdata")}}}' ;;
+  *" exec -T almanac curl "*) [ -z "\${HEALTHZ_FAIL:-}" ] || exit 22; echo ok ;;
+  "ps -q --filter "*) [ -z "\${PS_FAIL:-}" ] || exit 1; if [ -n "\${RUST_RUNNING:-}" ] || [ -e "$TMP/rust-started" ]; then echo rust123; fi ;;
+  "image inspect --format {{.Id}} brined-almanac-go:prod") [ -n "\${PROD_ID:-}" ] || exit 1; echo "\$PROD_ID" ;;
   *" config --format json almanac")
     grep -E '^[A-Z_]+=' "\$BRINED_ALMANAC_STATE/prod.env" |
       jq -Rn '[inputs | capture("^(?<k>[A-Z_]+)=(?<v>.*)\$") | {(.k): .v}] | add // {} | {services: {almanac: {environment: .}}}' ;;
@@ -42,13 +58,20 @@ case "\$*" in
           volumes: [{type: "bind", source: (\$s + "/transcripts")}]}},
       volumes: {pgdata: {name: (\$p + "_pgdata")}}}' ;;
   *" ps -q --status running db") [ -z "\${DB_ID:-}" ] || echo "\$DB_ID" ;;
-  *" exec -T db psql "*) echo "\${PENDING:-0}" ;;
+  *" exec -T db psql "*)
+    [ -z "\${PSQL_FAIL:-}" ] || { echo "psql: error: stub cannot connect" >&2; exit 2; }
+    if [ -z "\${NO_PENDING_TABLE:-}" ]; then echo "\${PENDING:-0}"
+    elif grep -q "to_regclass('pending')"; then echo none
+    else echo 'ERROR:  relation "pending" does not exist' >&2; exit 1; fi ;;
   *" exec -T almanac brined-almanac sync-check") [ -z "\${SYNC_CHECK_FAIL:-}" ] || exit 1 ;;
   *" logs --no-color --timestamps")
     [ -z "\${LOGS_HANG:-}" ] || exec sleep 30
     [ -z "\${LOGS:-}" ] || printf '%s\n' "\$LOGS"
     [ -z "\${LOGS_FAIL:-}" ] || exit 1 ;;
-  "build "*) exit "\${BUILD_EXIT:-0}" ;;
+  "build "*)
+    [ -z "\${BUILD_ADDS:-}" ] || printf '%s\n' "\$BUILD_ADDS" >>"\$BRINED_ALMANAC_GO_STATE/prod.env"
+    [ -z "\${RUST_STARTS:-}" ] || : >"$TMP/rust-started"
+    exit "\${BUILD_EXIT:-0}" ;;
   *" up -d --wait"*) [ -z "\${UP_FAIL:-}" ] || exit 1 ;;
   "image inspect --format {{.Id}} brined-almanac:prod") [ -n "\${PROD_ID:-}" ] || exit 1; echo "\$PROD_ID" ;;
   "image inspect --format {{.Id}} brined-almanac-puller:"*)
@@ -109,7 +132,7 @@ chmod +x "$TMP/bin"/*
 # never asks for a signature.
 REPO=$TMP/repo
 mkdir -p "$REPO/scripts" "$REPO/checks/hosts" "$REPO/puller"
-cp "$here/deploy" "$REPO/scripts/deploy"
+cp "$here/deploy" "$here/stacks.sh" "$REPO/scripts/"
 printf '#!/bin/sh\nprintf "collect %%s\\n" "$*" >>"%s"\n' "$LOG" >"$REPO/checks/collect"
 printf '#!/bin/sh\nprintf "install-host-state\\n" >>"%s"\n' "$LOG" >"$REPO/scripts/install-host-state"
 chmod +x "$REPO/checks/collect" "$REPO/scripts/install-host-state"
@@ -160,6 +183,7 @@ run_deploy() {
   : >"$LOG"
   rc=0
   (cd "$cwd" && "$REPO/scripts/deploy" "$@") >"$TMP/out" 2>"$TMP/err" || rc=$?
+  cat "$TMP/out" "$TMP/err" >>"$TMP/all-said"
 }
 called() { grep -c -- "$1" "$LOG" || true; }
 
@@ -180,12 +204,14 @@ check "mode missing: refused, says missing" "1 0 1" "$rc $(acted) $(grep -c 'is 
 
 state
 run_deploy
-check "mode: deploy asks compose for the almanac's environment" "1" "$(called '^docker compose -f compose.prod.yaml config --format json almanac ')"
+check "mode: deploy asks compose for the almanac's environment" "1" "$(called '^docker compose -f compose.prod.yaml -p brined-almanac-prod config --format json almanac ')"
 
 # deploy-promote-after-healthy
 state
 run_deploy
 check "healthy: exits 0" "0" "$rc"
+check "healthy: every compose call names the project, so a .env cannot move it" "0" \
+  "$(grep '^docker compose ' "$LOG" | grep -vc '^docker compose -f compose.prod.yaml -p brined-almanac-prod ' || true)"
 check "healthy: builds under the sha only, never :prod" "2 0" "$(called "^docker build.* -t brined-almanac[a-z-]*:$SHA ") $(called '^docker build.*:prod')"
 check "healthy: up runs on the sha" "1" "$(called "^docker compose.* up -d --wait.*\[tag=$SHA\]")"
 check "healthy: sync-check runs on the sha" "1" "$(called "^docker compose.* exec -T almanac brined-almanac sync-check \[tag=$SHA\]")"
@@ -294,7 +320,48 @@ check "pending: rollback --allow-pending rolls back" "0 1" "$rc $(called '^docke
 export PENDING=0
 run_deploy --rollback abc1234
 check "pending: none pending, rollback queries and proceeds" "0 1" "$rc $(called 'exec -T db psql')"
-unset DB_ID PENDING
+
+# A first deploy that never got to migrate leaves a db with no pending table: nothing is pending.
+saved_prod_id=${PROD_ID:-}
+unset PROD_ID
+export NO_PENDING_TABLE=1
+for args in '' --allow-pending '--rollback abc1234'; do
+  state
+  # shellcheck disable=SC2086
+  run_deploy $args
+  check "pending [$args]: no table yet counts as none, and deploys" "0 1" "$rc $(grep -c 'deploy: 0 pending event(s)' "$TMP/out" || true)"
+done
+
+# With a :prod build the stack ran before, so an empty store is a lost one.
+export PROD_ID=sha256:old
+for args in '' '--rollback abc1234'; do
+  state
+  # shellcheck disable=SC2086
+  run_deploy $args
+  check "lost store [$args]: refuses before build and up, and names restore" "1 0 0 1" \
+    "$rc $(called '^docker build') $(called ' up -d') $(grep -c 'store is empty.*scripts/restore lost-volume --lost-at <time> <dump>,' "$TMP/err" || true)"
+done
+for args in --allow-pending --db-only; do
+  state
+  run_deploy "$args"
+  check "lost store [$args]: goes on" "0" "$rc"
+done
+unset PROD_ID NO_PENDING_TABLE
+[[ -z $saved_prod_id ]] || export PROD_ID=$saved_prod_id
+
+# A dir that cannot be entered must be refused, not looped over.
+# shellcheck disable=SC2016
+check "shared state: a dir that cannot be entered counts as shared" "0" \
+  "$(timeout 10 bash -c 'source "$1/stacks.sh"; cd() { return 1; }; shares_rust_state "$2" /nonexistent' _ "$here" "$TMP" >/dev/null 2>&1; echo $?)"
+export PSQL_FAIL=1
+for args in '' --allow-pending; do
+  state
+  # shellcheck disable=SC2086
+  run_deploy $args
+  check "pending [$args]: any other psql error stops before building, and shows" "yes 0 1" \
+    "$([ "$rc" -ne 0 ] && echo yes) $(called '^docker build') $(grep -c 'stub cannot connect' "$TMP/err" || true)"
+done
+unset PSQL_FAIL DB_ID PENDING
 
 # --rollback
 state
@@ -552,5 +619,268 @@ state
 throwaway --
 check "throwaway: a state dir without tiers.toml is refused before docker" "1 0 1" \
   "$rc $(wc -l <"$LOG" | tr -d ' ') $(grep -c 'missing in .*: tiers.toml' "$TMP/err" || true)"
+
+# The Go stack: `--go`. The same steps, with one image, health asked inside the container, a state
+# dir of its own, and nothing that belongs to the Rust stack touched.
+: >"$REPO/go.Containerfile"
+: >"$REPO/compose.go.prod.yaml"
+: >"$REPO/compose.go.throwaway.yaml"
+git -C "$REPO" add -A
+git -C "$REPO" commit -q -m go
+SHA=$(git -C "$REPO" rev-parse --short HEAD)
+export BRINED_ALMANAC_OP_TOKEN=stub-token
+GO_STATE=$TMP/go-state
+RUST_STATE=$TMP/rust-state
+# go_state [line...]: the Go state dir with these prod.env lines after the skift address, and the
+# Rust one holding what its puller writes.
+go_state() {
+  rm -rf "$GO_STATE" "$RUST_STATE"
+  mkdir -p "$GO_STATE" "$RUST_STATE/transcripts" "$RUST_STATE/host-state"
+  printf '%s\n' 'SKIFT_ADDRESS=http://skift.invalid' "$@" >"$GO_STATE/prod.env"
+  export BRINED_ALMANAC_STATE=$RUST_STATE BRINED_ALMANAC_GO_STATE=$GO_STATE
+}
+
+go_state
+before=$(find "$RUST_STATE" | sort)
+run_deploy --go
+check "go: a prod.env with no mode deploys, as a read-only dry run, and says so" "0 1" \
+  "$rc $(grep -c 'read-only dry run' "$TMP/out" || true)"
+check "go: builds one image, from go.Containerfile, under the sha only" "1 1" \
+  "$(called '^docker build') $(called "^docker build -f go.Containerfile -t brined-almanac-go:$SHA \. ")"
+check "go: every compose call names its own file and project" "0" \
+  "$(grep '^docker compose ' "$LOG" | grep -vc '^docker compose -f compose.go.prod.yaml -p brined-almanac-go-prod ' || true)"
+check "go: healthz is asked inside the container, never from the host" "1 0" \
+  "$(called '^docker compose .* exec -T almanac curl -fsS http://127.0.0.1:8790/healthz ') $(called '^curl ')"
+order=$(sed -n -e 's/^docker compose.* up -d --wait.*/up/p' -e 's/^docker compose.* curl .*healthz.*/healthz/p' -e 's/^docker compose.* sync-check.*/sync-check/p' -e 's/^docker tag .*/tag/p' "$LOG" | tr '\n' ' ')
+check "go: up, healthz, sync-check, then the tag" "up healthz sync-check tag " "$order"
+check "go: only brined-almanac-go:prod moves" "1 1" "$(called '^docker tag ') $(called "^docker tag brined-almanac-go:$SHA brined-almanac-go:prod ")"
+check "go: no collector, puller run or LaunchAgent" "0 0 0" "$(called '^collect ') $(called ' run --rm') $(called '^install-host-state')"
+check "go: tiers.toml lands in its own state dir, and Rust's gains nothing" "yes $before" \
+  "$([ -s "$GO_STATE/tiers.toml" ] && echo yes) $(find "$RUST_STATE" | sort)"
+
+go_state 'ALMANAC_MODE=live'
+run_deploy --go
+check "go: a mode copied from Rust's prod.env stays read-only" "0 1" "$rc $(grep -c 'read-only dry run' "$TMP/out" || true)"
+
+go_state 'ALMANAC_MODE=live' 'ALMANAC_READ_ONLY=0'
+run_deploy --go
+check "go: live needs both settings, and says so" "0 1 0" "$rc $(grep -c 'deploy: LIVE' "$TMP/out" || true) $(grep -c 'read-only dry run' "$TMP/out" || true)"
+check "go live: asked whether Rust's almanac runs, before the build and before up" "2" \
+  "$(called '^docker ps -q --filter label=com.docker.compose.project=brined-almanac-prod --filter label=com.docker.compose.service=almanac ')"
+export RUST_RUNNING=1
+run_deploy --go
+check "go live beside a running Rust almanac: refused before a build" "1 0 1" "$rc $(called '^docker build') $(grep -c 'file everything twice' "$TMP/err" || true)"
+run_deploy --go --rollback abc1234
+check "go live rollback beside a running Rust almanac: refused before up" "1 0" "$rc $(called ' up -d')"
+unset RUST_RUNNING
+export PS_FAIL=1
+run_deploy --go
+check "go live when docker cannot say: refused" "1 0" "$rc $(called '^docker build')"
+unset PS_FAIL
+export RUST_RUNNING=1
+go_state
+run_deploy --go
+check "go read-only beside a running Rust almanac: deploys" "0" "$rc"
+unset RUST_RUNNING
+
+# The build takes minutes, so what prod.env says and whether Rust runs are asked again before up.
+go_state
+export BUILD_ADDS=$'ALMANAC_MODE=live\nALMANAC_READ_ONLY=0'
+run_deploy --go
+check "go, prod.env goes live during the build: says LIVE after the build" "0 1" \
+  "$rc $(sed -n '/^deploy: built/,$p' "$TMP/out" | grep -c 'deploy: LIVE' || true)"
+order=$(grep -v '^op ' "$LOG" | grep -B1 ' up -d --wait' | head -n 1 | cut -c1-12)
+check "go, prod.env goes live during the build: Rust is asked about right before up" "docker ps -q" "$order"
+go_state
+export RUST_RUNNING=1
+run_deploy --go
+check "go, prod.env goes live during the build beside Rust: refused before up" "1 0 0 1" \
+  "$rc $(called ' up -d') $(called '^docker tag ') $(grep -c 'file everything twice' "$TMP/err" || true)"
+unset RUST_RUNNING
+go_state
+export BUILD_ADDS='ALMANAC_READ_ONLY=0'
+run_deploy --go
+check "go, prod.env goes half live during the build: refused before up" "1 0 1" \
+  "$rc $(called ' up -d') $(grep -c 'neither read-only' "$TMP/err" || true)"
+unset BUILD_ADDS
+go_state 'ALMANAC_MODE=live' 'ALMANAC_READ_ONLY=0'
+export RUST_STARTS=1
+run_deploy --go
+check "go live, Rust starts during the build: refused before up" "1 1 0" "$rc $(called '^docker build') $(called ' up -d')"
+unset RUST_STARTS
+rm -f "$TMP/rust-started"
+
+for bad in 'ALMANAC_MODE=Live|ALMANAC_READ_ONLY=0' 'ALMANAC_MODE=dry-run|ALMANAC_READ_ONLY=0' 'ALMANAC_MODE=live|ALMANAC_READ_ONLY=' 'ALMANAC_MODE=live|ALMANAC_READ_ONLY=false'; do
+  go_state "${bad%|*}" "${bad#*|}"
+  run_deploy --go
+  check "go mode [$bad]: refused before docker, op and collect" "1 0 1" "$rc $(acted) $(grep -c 'neither read-only' "$TMP/err" || true)"
+done
+
+go_state
+printf 'TASKCHAMPION_SYNC_URL=https://tc.invalid\n' >"$GO_STATE/prod.env"
+run_deploy --go
+check "go address: taskchampion alone is refused, since the image has no task" "1 0 1" "$rc $(acted) $(grep -c 'SKIFT_ADDRESS' "$TMP/err" || true)"
+go_state 'TASKCHAMPION_SYNC_URL=https://tc.invalid'
+run_deploy --go
+check "go address: both are refused, as the daemon does" "1 0" "$rc $(acted)"
+
+go_state
+rm "$GO_STATE/prod.env"
+run_deploy --go
+check "go: no prod.env is refused before docker" "1 0 1" "$rc $(wc -l <"$LOG" | tr -d ' ') $(grep -c "missing in $GO_STATE: prod.env" "$TMP/err" || true)"
+go_state
+rm -r "$RUST_STATE/transcripts"
+run_deploy --go
+check "go: no transcripts from the puller is refused before docker, and not created" "1 0 1 no" \
+  "$rc $(wc -l <"$LOG" | tr -d ' ') $(grep -c "missing in $RUST_STATE: transcripts" "$TMP/err" || true) $([ -e "$RUST_STATE/transcripts" ] && echo yes || echo no)"
+go_state
+rmdir "$RUST_STATE/host-state"
+run_deploy --go
+check "go: no host-state from the puller is refused before docker, and not created" "1 0 1 no" \
+  "$rc $(wc -l <"$LOG" | tr -d ' ') $(grep -c "missing in $RUST_STATE: host-state" "$TMP/err" || true) $([ -e "$RUST_STATE/host-state" ] && echo yes || echo no)"
+
+go_state
+export BRINED_ALMANAC_GO_STATE=$RUST_STATE
+run_deploy --go
+check "go: Rust's state dir as its own is refused before docker" "1 0 1" "$rc $(wc -l <"$LOG" | tr -d ' ') $(grep -c "is the Rust stack's state dir" "$TMP/err" || true)"
+mkdir "$RUST_STATE/inside"
+export BRINED_ALMANAC_GO_STATE=$RUST_STATE/inside
+run_deploy --go
+check "go: a dir inside Rust's state dir is refused before docker" "1 0" "$rc $(wc -l <"$LOG" | tr -d ' ')"
+
+# Rust's default dir is Rust's too, whatever BRINED_ALMANAC_STATE says, and a symlink hides neither.
+go_refused_state() {
+  run_deploy --go
+  check "go: $1 is refused before docker" "1 0 1" "$rc $(wc -l <"$LOG" | tr -d ' ') $(grep -c "the Go stack needs its own" "$TMP/err" || true)"
+}
+go_state
+cp "$GO_STATE/prod.env" "$PROD_STATE/prod.env"
+export BRINED_ALMANAC_GO_STATE=$PROD_STATE
+go_refused_state "Rust's default state dir, with BRINED_ALMANAC_STATE set elsewhere"
+rm "$PROD_STATE/prod.env"
+go_state
+mkdir "$RUST_STATE/backups"
+ln -s "$RUST_STATE/backups" "$GO_STATE/backups"
+go_refused_state "a backups dir that is a symlink to Rust's"
+mkdir -p "$PROD_STATE/backups"
+ln -sfn "$PROD_STATE/backups" "$GO_STATE/backups"
+go_refused_state "a backups dir that is a symlink to the one in Rust's default dir"
+mkdir -p "$TMP/disk"
+rmdir "$RUST_STATE/backups"
+ln -s "$TMP/disk" "$RUST_STATE/backups"
+ln -sfn "$TMP/disk" "$GO_STATE/backups"
+go_refused_state "a backups dir that Rust's also links to"
+go_state
+mkdir "$RUST_STATE/backups" "$TMP/go-disk"
+ln -s "$TMP/go-disk" "$GO_STATE/backups"
+run_deploy --go
+check "go: a backups dir linked somewhere of its own deploys" "0" "$rc"
+
+# With no BRINED_ALMANAC_GO_STATE it uses its own default dir, beside Rust's.
+go_state
+GO_DEFAULT=$HOME/.local/share/brined-almanac-go
+mkdir -p "$GO_DEFAULT"
+cp "$GO_STATE/prod.env" "$GO_DEFAULT/prod.env"
+unset BRINED_ALMANAC_GO_STATE
+run_deploy --go
+check "go: its default state dir is its own" "0 yes no" \
+  "$rc $([ -s "$GO_DEFAULT/tiers.toml" ] && echo yes || echo no) $([ -e "$PROD_STATE/tiers.toml" ] && echo yes || echo no)"
+rm -r "$GO_DEFAULT"
+go_state
+
+# A build that fails to come up, and the way back.
+export PROD_ID=sha256:old IMAGES=$'prod sha256:old\nabc1234 sha256:old\nzzz9999 sha256:other'
+for fail in UP_FAIL HEALTHZ_FAIL SYNC_CHECK_FAIL; do
+  go_state
+  export "$fail=1"
+  run_deploy --go
+  check "go, $fail: exit 1, no tag moves, and it prints the way back with --go" "1 0 1" \
+    "$rc $(called '^docker tag ') $(grep -c -e 'scripts/deploy --go --rollback abc1234' "$TMP/err" || true)"
+  unset "$fail"
+done
+unset PROD_ID IMAGES
+go_state
+run_deploy --go --rollback abc1234
+check "go rollback: no build, up on the old tag, and it alone moves" "0 0 1 1 1" \
+  "$rc $(called '^docker build') $(called '^docker compose.* up -d --wait.*\[tag=abc1234\]') $(called '^docker tag ') $(called '^docker tag brined-almanac-go:abc1234 brined-almanac-go:prod')"
+export MISSING_IMAGE=brined-almanac-go:abc1234
+run_deploy --go --rollback abc1234
+check "go rollback: a missing image refuses before up" "1 0" "$rc $(called ' up -d')"
+unset MISSING_IMAGE
+
+export DB_ID=db123 PENDING=2
+run_deploy --go
+check "go pending: asks its own database, and refuses before building" "1 0 1" \
+  "$rc $(called '^docker build') $(called 'exec -T db psql -U brined_almanac_go -d brined_almanac_go ')"
+export NO_PENDING_TABLE=1 PROD_ID=sha256:old
+run_deploy --go
+check "go lost store: refuses, and names the Go restore" "1 0 1" \
+  "$rc $(called '^docker build') $(grep -c 'scripts/restore lost-volume --go --lost-at <time> <dump>,' "$TMP/err" || true)"
+unset PROD_ID
+run_deploy --go
+check "go pending: a db no daemon has migrated deploys" "0 1" "$rc $(grep -c 'deploy: 0 pending event(s)' "$TMP/out" || true)"
+unset DB_ID PENDING NO_PENDING_TABLE
+
+run_deploy --go --db-only
+check "go --db-only: starts db alone" "0 1 0" "$rc $(called '^docker compose -f compose.go.prod.yaml -p brined-almanac-go-prod up -d --wait db ') $(called 'sync-check')"
+
+unset BRINED_ALMANAC_OP_TOKEN
+run_deploy --go
+check "go, no token: av re-execs it with --go" "0 1 1" "$rc $(called '^av inject .*--go') $(called '^docker tag brined-almanac-go')"
+
+# Go throwaways. No port to give, and one state dir for everything.
+go_throwaway() {
+  export BRINED_ALMANAC_COMPOSE_PROJECT=drill BRINED_ALMANAC_COMPOSE_FILE=compose.go.throwaway.yaml
+  while [ "$1" != -- ]; do
+    case $1 in
+      *=*) export "${1?}" ;;
+      *) unset "$1" ;;
+    esac
+    shift
+  done
+  shift
+  run_deploy --go "$@"
+  unset BRINED_ALMANAC_COMPOSE_PROJECT BRINED_ALMANAC_COMPOSE_FILE BRINED_ALMANAC_PORT
+  export BRINED_ALMANAC_STATE=$RUST_STATE BRINED_ALMANAC_GO_STATE=$GO_STATE
+}
+go_state
+mkdir "$GO_STATE/transcripts" "$GO_STATE/host-state"
+echo '# none' >"$GO_STATE/tiers.toml"
+go_throwaway --
+check "go throwaway: deploys with no av or op, and moves no tag" "0 0 0 0" "$rc $(called '^av ') $(called '^op ') $(called '^docker tag ')"
+check "go throwaway: every compose call names its file and project" "0" \
+  "$(grep '^docker compose ' "$LOG" | grep -vc '^docker compose -f compose.go.throwaway.yaml -p drill ' || true)"
+go_throwaway -- --rollback drill-old
+check "go throwaway --rollback: up on the old tag" "0 1" "$rc $(called '^docker compose .* -p drill up -d --wait.*\[tag=drill-old\]')"
+
+mkdir -p "$HOME/.local/share/brined-almanac-go"
+go_refused() {
+  local name=$1 says=$2
+  shift 2
+  go_throwaway "$@"
+  check "go throwaway refused: $name" "1 0 1" "$rc $(wc -l <"$LOG" | tr -d ' ') $(grep -c -- "$says" "$TMP/err" || true)"
+}
+go_refused "Go prod's project" "is prod's project" BRINED_ALMANAC_COMPOSE_PROJECT=brined-almanac-go-prod --
+go_refused "Rust prod's project" "is prod's project" BRINED_ALMANAC_COMPOSE_PROJECT=brined-almanac-prod --
+go_refused "Go prod's compose file" "is compose.go.prod.yaml" BRINED_ALMANAC_COMPOSE_FILE=compose.go.prod.yaml --
+go_refused "Go prod's state dir" "is prod's state dir" "BRINED_ALMANAC_GO_STATE=$HOME/.local/share/brined-almanac-go" --
+go_refused "Rust prod's state dir" "is prod's state dir" "BRINED_ALMANAC_GO_STATE=$PROD_STATE" --
+go_refused "no state dir" "would use prod's state dir" BRINED_ALMANAC_GO_STATE --
+go_refused "a port" "publishes no port" BRINED_ALMANAC_PORT=18788 --
+
+# And a Rust throwaway cannot be aimed at the Go stack.
+throwaway_state
+unset BRINED_ALMANAC_GO_STATE
+refused "Go prod's project" "is prod's project" BRINED_ALMANAC_COMPOSE_PROJECT=brined-almanac-go-prod --
+refused "Go prod's compose file" "is compose.go.prod.yaml" BRINED_ALMANAC_COMPOSE_FILE=compose.go.prod.yaml --
+refused "Go prod's state dir" "is prod's state dir" "BRINED_ALMANAC_STATE=$HOME/.local/share/brined-almanac-go" --
+
+# Every runbook section that any run above pointed at is a heading there.
+sections=$(grep -oE 'docs/runbooks/[a-z-]+\.md, section [A-Za-z ]+' "$TMP/all-said" | sort -u)
+while IFS= read -r section; do
+  check "exists: $section" "1" "$(grep -cE "^##+ ${section#*, section }\$" "$here/../${section%%,*}" || true)"
+done <<<"$sections"
+check "sections: the Go failures name theirs" "Deploy to a throwaway project|Rollback|When it breaks" \
+  "$(sed -n 's/.*go-prod.md, section //p' <<<"$sections" | paste -sd '|' -)"
 
 [ "$fails" -eq 0 ] || exit 1

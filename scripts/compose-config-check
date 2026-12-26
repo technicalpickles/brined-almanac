@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Asserts compose.prod.yaml renders the intended stack, using stub values only.
+# Asserts compose.prod.yaml and compose.go.prod.yaml render the intended stacks, using stub values only.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -10,12 +10,15 @@ trap 'rm -rf "$tmp"' EXIT
 printf 'ALMANAC_MODE=live\nPULL_HOST=h\nPULL_USER=u\nTASKCHAMPION_SYNC_URL=https://example.invalid\n' >"$tmp/prod.env"
 : >"$tmp/known_hosts"
 mkdir "$tmp/transcripts"
+mkdir "$tmp/go"
+printf 'SKIFT_ADDRESS=https://skift.invalid\n' >"$tmp/go/prod.env"
 
+file=compose.prod.yaml
 render() {
   env -u BRINED_ALMANAC_GITHUB_TOKEN -u BRINED_ALMANAC_GITHUB_ALERTS_TOKEN -u BRINED_ALMANAC_PULLER_KEY -u BRINED_ALMANAC_TIERS_SHA256 -u BRINED_ALMANAC_REPORT_KEY \
     -u BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID -u BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET -u BRINED_ALMANAC_BUGSINK_DSN -u BRINED_ALMANAC_BUGSINK_API_TOKEN \
-    -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_STATE="$tmp" "$@" \
-    docker compose -f compose.prod.yaml config --format json
+    -u BRINED_ALMANAC_TAG -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_STATE="$tmp" BRINED_ALMANAC_GO_STATE="$tmp/go" "$@" \
+    docker compose -f "$file" config --format json
 }
 
 rendered=$(render BRINED_ALMANAC_GITHUB_TOKEN=x BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=a BRINED_ALMANAC_PULLER_KEY=y BRINED_ALMANAC_TIERS_SHA256=h BRINED_ALMANAC_REPORT_KEY=k \
@@ -64,7 +67,7 @@ expect_guard_failure() {
     [[ $name == "$missing" ]] || present+=("BRINED_ALMANAC_$name=x")
   done
   if err=$(render "${present[@]}" 2>&1 >/dev/null); then
-    echo "compose-config-check: config succeeded without BRINED_ALMANAC_$missing" >&2
+    echo "compose-config-check: $file rendered without BRINED_ALMANAC_$missing" >&2
     exit 1
   fi
   grep -q 'mise run deploy' <<<"$err" || {
@@ -73,18 +76,96 @@ expect_guard_failure() {
   }
 }
 
-# ps and exec interpolate the whole file too; dummy values must be enough for them.
-render BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused \
-  BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused >/dev/null || {
-  echo "compose-config-check: dummy guard values do not render, so ps/exec would fail" >&2
-  exit 1
+# ps and exec interpolate the whole file too; dummy values must be enough for them. ps asks about a
+# project that does not exist, so this check never looks at the running stack.
+check_placeholders() {
+  local name unused=()
+  for name in GITHUB_TOKEN GITHUB_ALERTS_TOKEN PULLER_KEY TIERS_SHA256 TASKCHAMPION_CLIENT_ID TASKCHAMPION_ENCRYPTION_SECRET BUGSINK_DSN BUGSINK_API_TOKEN; do
+    unused+=("BRINED_ALMANAC_$name=unused")
+  done
+  render "${unused[@]}" >/dev/null || {
+    echo "compose-config-check: dummy guard values do not render $file, so ps/exec would fail" >&2
+    exit 1
+  }
+  env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_STATE="$tmp" BRINED_ALMANAC_GO_STATE="$tmp/go" "${unused[@]}" \
+    docker compose -f "$file" -p "compose-config-check-$$" ps >/dev/null
 }
-env -u COMPOSE_PROJECT_NAME BRINED_ALMANAC_STATE="$tmp" BRINED_ALMANAC_GITHUB_TOKEN=unused BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=unused BRINED_ALMANAC_PULLER_KEY=unused BRINED_ALMANAC_TIERS_SHA256=unused \
-  BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=unused BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=unused BRINED_ALMANAC_BUGSINK_DSN=unused BRINED_ALMANAC_BUGSINK_API_TOKEN=unused \
-  docker compose -f compose.prod.yaml ps >/dev/null
 
+check_placeholders
 for name in "${guarded[@]}"; do
   expect_guard_failure "$name"
 done
+
+# The Go stack. Its almanac gets every variable and container path Rust's gets, publishes nothing,
+# and shares only what the Rust stack's puller wrote, read-only.
+rust=$rendered
+file=compose.go.prod.yaml
+guarded=(GITHUB_TOKEN GITHUB_ALERTS_TOKEN TIERS_SHA256 TASKCHAMPION_CLIENT_ID TASKCHAMPION_ENCRYPTION_SECRET BUGSINK_DSN BUGSINK_API_TOKEN)
+rendered=$(render BRINED_ALMANAC_GITHUB_TOKEN=x BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=a BRINED_ALMANAC_TIERS_SHA256=h \
+  BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=c BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=s BRINED_ALMANAC_BUGSINK_DSN=d BRINED_ALMANAC_BUGSINK_API_TOKEN=t)
+problems=$(jq -r --argjson rust "$rust" --arg state "$(cd "$tmp" && pwd)" '
+  .services.almanac as $a | $rust.services.almanac as $r
+  | def expect(what; ok): if ok then empty else what end;
+  # What prod.env supplies, so it is not in the compose file.
+  ["ALMANAC_MODE", "PULL_HOST", "PULL_USER", "TASKCHAMPION_SYNC_URL"] as $from_prod_env
+  | ["DATABASE_URL", "ALMANAC_LISTEN"] as $its_own
+  | expect("the project is not brined-almanac-go-prod"; .name == "brined-almanac-go-prod"),
+    expect("the services are not almanac, backup and db"; (.services | keys) == ["almanac", "backup", "db"]),
+    expect("a service publishes a port"; [.services[].ports[]?] == []),
+    expect("the almanac is not a read-only dry run by default"; $a.environment.ALMANAC_READ_ONLY == "1" and $a.environment.ALMANAC_MODE == "dry-run"),
+    expect("prod.env does not reach the almanac"; $a.environment.SKIFT_ADDRESS == "https://skift.invalid"),
+    expect("the health listener is not loopback"; $a.environment.ALMANAC_LISTEN == "127.0.0.1:8790"),
+    expect("the image has no go tag default"; $a.image == "brined-almanac-go:prod"),
+    expect("the store is not its own"; $a.environment.DATABASE_URL == "postgres://brined_almanac_go@db:5432/brined_almanac_go"
+      and .services.db.environment.POSTGRES_USER == "brined_almanac_go" and .services.db.environment.POSTGRES_DB == "brined_almanac_go"
+      and .services.backup.environment.PGUSER == "brined_almanac_go" and .services.backup.environment.PGDATABASE == "brined_almanac_go"),
+    expect("db is healthy before a new volume is ready, since it is not asked over TCP"; .services.db.healthcheck.test | index("-h") != null and index("127.0.0.1") != null),
+    expect("a service does not restart unless stopped"; all(.services[]; .restart == "unless-stopped")),
+    expect("almanac or backup does not wait for a healthy db"; all($a, .services.backup; .depends_on.db.condition == "service_healthy")),
+    expect("the almanac healthcheck does not ask its own /healthz"; $a.healthcheck.test == ["CMD", "curl", "-fsS", "http://127.0.0.1:8790/healthz"]),
+    expect("the almanac gets less than 31s to stop"; $a.stop_grace_period == "45s"),
+    ((($r.environment | keys) - $from_prod_env - $its_own)[] | select($a.environment[.] != $r.environment[.]) | "the almanac does not get \(.) as Rust does"),
+    expect("the almanac does not mount the container paths Rust does"; ([$a.volumes[].target] | sort) == ([$r.volumes[].target] | sort)),
+    ($a.volumes[] | select(.type == "bind" and .read_only != true) | "the almanac can write \(.source)"),
+    expect("the almanac shares more with Rust than what the puller wrote";
+      ([.services[].volumes[]? | select(.type == "bind") | .source | select(startswith($state + "/go/") | not)] | sort)
+        == [$state + "/host-state", $state + "/transcripts"]),
+    expect("tiers.toml is not from its own state dir"; [$a.volumes[] | select(.target == "/etc/brined-almanac/tiers.toml") | .source] == [$state + "/go/tiers.toml"]),
+    expect("a volume is not the project\u0027s own"; all(.volumes[]; .external != true and (.name | startswith("brined-almanac-go-prod_")))),
+    expect("the backup loop differs from compose.prod.yaml"; .services.backup.command == $rust.services.backup.command
+      and .services.backup.healthcheck == $rust.services.backup.healthcheck)
+' <<<"$rendered")
+[[ -z $problems ]] || {
+  printf 'compose-config-check: compose.go.prod.yaml: %s\n' "$problems" >&2
+  exit 1
+}
+check_placeholders
+for name in "${guarded[@]}"; do
+  expect_guard_failure "$name"
+done
+
+# With neither state dir set, each stack's files come from its own default dir under HOME. The two
+# prod.env files differ, so the address says which one was read. docker finds its plugins through HOME.
+share=$tmp/home/.local/share
+mkdir -p "$share/brined-almanac" "$share/brined-almanac-go"
+printf 'SKIFT_ADDRESS=https://rust.invalid\n' >"$share/brined-almanac/prod.env"
+printf 'SKIFT_ADDRESS=https://go.invalid\n' >"$share/brined-almanac-go/prod.env"
+defaults=$(
+  docker_config=${DOCKER_CONFIG:-$HOME/.docker}
+  unset BRINED_ALMANAC_STATE BRINED_ALMANAC_GO_STATE
+  for name in "${guarded[@]}"; do export "BRINED_ALMANAC_$name=x"; done
+  HOME=$tmp/home DOCKER_CONFIG=$docker_config docker compose -f "$file" config --format json |
+    jq -r --arg share "$(cd "$share" && pwd)/" '.services | .almanac.environment.SKIFT_ADDRESS,
+      (.almanac.volumes + .backup.volumes | .[] | select(.type == "bind") | "\(.target) \(.source | ltrimstr($share))")'
+)
+want='https://go.invalid
+/transcripts brined-almanac/transcripts
+/host-state brined-almanac/host-state
+/etc/brined-almanac/tiers.toml brined-almanac-go/tiers.toml
+/backups brined-almanac-go/backups'
+[[ $defaults == "$want" ]] || {
+  printf 'compose-config-check: compose.go.prod.yaml by default reads:\n%s\nwant:\n%s\n' "$defaults" "$want" >&2
+  exit 1
+}
 
 echo "compose-config-check: ok"

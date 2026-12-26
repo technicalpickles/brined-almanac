@@ -1,0 +1,60 @@
+# A throwaway copy of the Go prod stack, for a restore drill. Never prod: scripts/deploy --go and
+# scripts/restore --go use it only when BRINED_ALMANAC_COMPOSE_FILE names it. See
+# docs/runbooks/go-prod.md, section Deploy to a throwaway project.
+#
+# Each service extends compose.go.prod.yaml, so the drill runs prod's definition. What differs here
+# is what would reach outside the project.
+name: brined-almanac-go-throwaway
+services:
+  db:
+    extends: { file: compose.go.prod.yaml, service: db }
+
+  almanac:
+    extends: { file: compose.go.prod.yaml, service: almanac }
+    # The tokens are placeholders. This stops its GitHub calls in the container.
+    extra_hosts:
+      - "api.github.com:127.0.0.1"
+    depends_on:
+      skift:
+        condition: service_healthy
+
+  backup:
+    extends: { file: compose.go.prod.yaml, service: backup }
+
+  # A skift that answers {} to every call, as compose.throwaway.yaml's does. It also writes down
+  # each request line, which is how the drill shows that a read-only stack only read.
+  skift:
+    image: postgres:17-alpine
+    entrypoint: ["nc", "-lk", "-p", "8080", "-e", "/usr/local/bin/answer"]
+    configs:
+      - source: answer
+        target: /usr/local/bin/answer
+        mode: 0555
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8080"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+configs:
+  answer:
+    content: |
+      #!/bin/sh
+      IFS= read -r request || exit 0
+      printf '%s\n' "$$request" | tr -d '\r' >>/tmp/requests
+      length=0
+      while IFS= read -r line; do
+        line=$$(printf '%s' "$$line" | tr -d '\r')
+        [ -n "$$line" ] || break
+        case $$line in
+          [Cc]ontent-[Ll]ength:*) length=$$(printf '%s' "$${line#*:}" | tr -d ' ') ;;
+        esac
+      done
+      head -c "$$length" >/dev/null
+      printf 'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}'
+
+volumes:
+  pgdata:
+  taskchampion:
+  bugsink:
+  episodes:

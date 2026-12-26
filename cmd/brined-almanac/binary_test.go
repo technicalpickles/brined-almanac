@@ -55,9 +55,12 @@ func TestTheBinaryOnASkiftAddress(t *testing.T) {
 	// The binary is read-only unless told otherwise, so ALMANAC_MODE=live is not live.
 	line := "brined-almanac: mode=dry-run issues=log tasks=skift(" + skift.URL + ")\n"
 	// check fails here, at the database, after it has said what it is connected to.
-	_, stderr, _ = run(binary, dir, env, "check")
-	if !strings.HasPrefix(stderr, line) {
-		t.Errorf("check said %q, want %q first", stderr, line)
+	// An empty value, as ALMANAC_READ_ONLY= in a prod.env gives, tells it nothing.
+	for _, env := range [][]string{env, append(slices.Clone(env), "ALMANAC_READ_ONLY=")} {
+		_, stderr, _ = run(binary, dir, env, "check")
+		if !strings.HasPrefix(stderr, line) {
+			t.Errorf("check with %q said %q, want %q first", env[len(env)-1], stderr, line)
+		}
 	}
 	_, stderr, _ = run(binary, dir, append(env, "ALMANAC_READ_ONLY=0"), "check")
 	if want := strings.Replace(line, "dry-run", "live", 1); !strings.HasPrefix(stderr, want) {
