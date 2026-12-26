@@ -163,18 +163,20 @@ func scanSecurityAlerts(ctx context.Context, scanner *workflow.Scanner) ([]workf
 	if err != nil {
 		return nil, err
 	}
-	return SecurityFindings(ctx, alerts.Client, open.Client, watched.Watched(tiers.WatchedBySecurityAlerts), securityalerts.DayOf(time.Now()))
+	return SecurityFindings(ctx, alerts.Client, open.Client, watched.Watched(tiers.WatchedBySecurityAlerts), time.Now)
 }
 
-// SecurityFindings reads each repository's alerts and is one event per finding on day today.
-// With open, a finding whose task is still open there files nothing.
-func SecurityFindings(ctx context.Context, client *securityalerts.Client, open *skift.Client, repos []string, today securityalerts.Day) ([]workflow.Found, error) {
+// SecurityFindings reads each repository's alerts and is one event per finding, on the day now
+// gives. With open, a finding whose task is still open there files nothing.
+func SecurityFindings(ctx context.Context, client *securityalerts.Client, open *skift.Client, repos []string, now func() time.Time) ([]workflow.Found, error) {
 	var results []securityalerts.Result
 	for _, repo := range repos {
 		read, err := securityalerts.ReadRepo(ctx, client, repo)
 		results = append(results, securityalerts.Result{Repo: repo, Read: read, Err: err})
 	}
 	tick := securityalerts.NewTick(results)
+	// After the reads, as Rust takes it: they can cross midnight.
+	today := securityalerts.DayOf(now())
 	if open != nil {
 		tick.SkipFiled(ctx, open, today)
 	}

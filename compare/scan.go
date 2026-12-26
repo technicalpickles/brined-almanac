@@ -208,7 +208,7 @@ func securityAlertsScan(recorded recordedScans) scanFunc {
 			defer stop()
 			open = skift.NewClient(address)
 		}
-		return brine.SecurityFindings(ctx, client, open, recorded.Repositories, securityalerts.DayOf(scan.Now))
+		return brine.SecurityFindings(ctx, client, open, recorded.Repositories, func() time.Time { return scan.Now })
 	}
 }
 
