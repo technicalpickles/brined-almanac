@@ -130,4 +130,74 @@ services() { sed -n '/^services:/,/^[a-z]/s/^  \([a-z][a-z-]*\):$/\1/p' "$1" | g
 check "throwaway: has every service prod has" "$(services compose.prod.yaml)" "$(services compose.throwaway.yaml)"
 check "throwaway: the service list was read" "almanac backup db puller" "$(services compose.prod.yaml)"
 
+# The Go stack, the same ways: the real deploy --go against the real compose.go.prod.yaml.
+go_state=$tmp/go-state
+mkdir -p "$go_state" "$tmp/state/host-state"
+printf '# none\n' >"$go_state/tiers.toml"
+: >"$tmp/docker-refused.log"
+# go_guard ENV: ENV is the Go prod.env's body.
+go_guard() {
+  printf '%b' "$1" >"$go_state/prod.env"
+  local out
+  out=$(env -u BRINED_ALMANAC_TAG -u COMPOSE_PROJECT_NAME PATH="$tmp/bin:$PATH" BRINED_ALMANAC_STATE="$tmp/state" BRINED_ALMANAC_GO_STATE="$go_state" \
+    BRINED_ALMANAC_OP_TOKEN=stub scripts/deploy --go --rollback abc1234 2>&1 || true)
+  case $out in
+    *"neither read-only"*) echo refused ;;
+    *"must set SKIFT_ADDRESS"*) echo no-address ;;
+    *"read-only dry run"*"could not fetch tiers.toml"*) echo read-only ;;
+    # The shim answers no docker call but compose config, so a live deploy stops at the Rust check.
+    *"deploy: LIVE"*"could not say whether the Rust almanac is running"*) echo live ;;
+    *) echo "other: $out" ;;
+  esac
+}
+address='SKIFT_ADDRESS=http://skift.invalid\n'
+for f in '' 'ALMANAC_MODE=live\n' 'export ALMANAC_MODE="live" # as Rust\n' 'ALMANAC_READ_ONLY=1\nALMANAC_MODE=live\n' '#ALMANAC_READ_ONLY=0\nALMANAC_MODE=live\n'; do
+  check "go mode [$f]: read-only" read-only "$(go_guard "$address$f")"
+done
+for f in 'ALMANAC_MODE=live\nALMANAC_READ_ONLY=0\n' 'export ALMANAC_READ_ONLY="0"\r\nALMANAC_MODE = live\r\n'; do
+  check "go mode [$f]: live" live "$(go_guard "$address$f")"
+done
+for f in 'ALMANAC_READ_ONLY=0\n' 'ALMANAC_MODE=Live\nALMANAC_READ_ONLY=0\n' 'ALMANAC_MODE=live\nALMANAC_READ_ONLY=\n' 'ALMANAC_MODE=live\nALMANAC_READ_ONLY=no\n'; do
+  check "go mode [$f]: refused" refused "$(go_guard "$address$f")"
+done
+for a in '' 'SKIFT_ADDRESS=\n' 'TASKCHAMPION_SYNC_URL=http://tc.invalid\n' "${address}TASKCHAMPION_SYNC_URL=http://tc.invalid\n"; do
+  check "go address [$a]: refused" no-address "$(go_guard "$a")"
+done
+check "go: the shim refused only the two live checks' docker ps" "2 2" \
+  "$(wc -l <"$tmp/docker-refused.log" | tr -d ' ') $(grep -c '^docker ps -q --filter ' "$tmp/docker-refused.log")"
+
+go_good=$(cat compose.go.throwaway.yaml)
+mkdir -p "$go_state/transcripts" "$go_state/host-state"
+go_throwaway_guard() {
+  printf '%s\n' "$1" | sed "s|file: compose.go.prod.yaml|file: $PWD/compose.go.prod.yaml|" >"$tmp/compose.yaml"
+  printf 'ALMANAC_MODE=live\nALMANAC_READ_ONLY=0\n%b' "$2" >"$go_state/prod.env"
+  local err
+  err=$(env -u BRINED_ALMANAC_TAG -u BRINED_ALMANAC_OP_TOKEN PATH="$tmp/bin:$PATH" BRINED_ALMANAC_GO_STATE="$go_state" \
+    BRINED_ALMANAC_COMPOSE_FILE="$tmp/compose.yaml" BRINED_ALMANAC_COMPOSE_PROJECT=drill \
+    scripts/deploy --go --rollback drill-old 2>&1 >/dev/null || true)
+  if [[ $err == *"no image brined-almanac-go:drill-old"* ]]; then
+    echo passed
+  elif [[ $err == *"this is a throwaway run"* ]]; then
+    sed -n 's/.* is set, but \(.*\)\. Nothing was built.*/\1/p' <<<"$err"
+  else
+    echo "other: $err"
+  fi
+}
+check "go throwaway: compose.go.throwaway.yaml passes" passed "$(go_throwaway_guard "$go_good" "$skift")"
+check "go throwaway: a published port is refused" "it publishes 127.0.0.1:8790, and the Go stack publishes nothing" \
+  "$(go_throwaway_guard "${go_good/$'service: db }\n'/$'service: db }\n    ports: ["127.0.0.1:8790:8790"]\n'}" "$skift")"
+check "go throwaway: Go prod's volume is refused" "volume brined-almanac-go-prod_pgdata is not the project's own" \
+  "$(go_throwaway_guard "${go_good/$'\n  pgdata:\n'/$'\n  pgdata: { name: brined-almanac-go-prod_pgdata }\n'}" "$skift")"
+check "go throwaway: a tasks side outside the project is refused" \
+  "SKIFT_ADDRESS is not a service in the compose file, so the daemon would file to it" "$(go_throwaway_guard "$go_good" 'SKIFT_ADDRESS=https://skift.example.net\n')"
+check "go throwaway: has every service Go prod has" "$(services compose.go.prod.yaml)" "$(services compose.go.throwaway.yaml)"
+check "go throwaway: the service list was read" "almanac backup db" "$(services compose.go.prod.yaml)"
+
+# scripts/go-prod fills in the placeholders, and creates no container that would hold them.
+for c in up create run; do
+  check "go-prod $c: refused" 2 "$(PATH="$tmp/bin:$PATH" scripts/go-prod "$c" >/dev/null 2>&1; echo $?)"
+done
+check "go-prod: renders Go's project, whatever COMPOSE_PROJECT_NAME says" brined-almanac-go-prod \
+  "$(PATH="$tmp/bin:$PATH" COMPOSE_PROJECT_NAME=dev BRINED_ALMANAC_GO_STATE="$go_state" BRINED_ALMANAC_STATE="$tmp/state" scripts/go-prod config --format json | jq -r .name)"
+
 [ "$fails" -eq 0 ] || exit 1

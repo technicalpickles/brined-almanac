@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Run a docker compose command against the Go prod stack, such as ps, logs -f almanac, stop, or
+# exec almanac brined-almanac check: mise run go:prod -- COMMAND [ARGS]. It fills compose's required
+# values with placeholders, so it refuses the commands that would create a container holding them;
+# those go through `mise run deploy -- --go`.
+set -euo pipefail
+
+case ${1:-} in
+  '' | -*)
+    echo "Usage: scripts/go-prod COMPOSE-COMMAND [ARGS], such as ps, logs, stop, start or exec" >&2
+    exit 2
+    ;;
+  up | create | run | watch | scale)
+    echo "go-prod: $1 would create a container with placeholder secrets; use mise run deploy -- --go" >&2
+    exit 2
+    ;;
+esac
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+unset COMPOSE_PROJECT_NAME
+for name in GITHUB_TOKEN GITHUB_ALERTS_TOKEN TIERS_SHA256 TASKCHAMPION_CLIENT_ID TASKCHAMPION_ENCRYPTION_SECRET BUGSINK_DSN BUGSINK_API_TOKEN; do
+  export "BRINED_ALMANAC_$name=unused"
+done
+exec docker compose -f compose.go.prod.yaml "$@"

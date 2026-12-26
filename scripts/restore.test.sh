@@ -251,6 +251,54 @@ check "compose overrides: the ok line names them and warns it is not prod" "1 1"
   "$(said '^restore: ok, .* other.yaml, project proj' out) $(said 'not the prod stack' err)"
 unset BRINED_ALMANAC_COMPOSE_FILE BRINED_ALMANAC_COMPOSE_PROJECT
 
+# The other implementation's dump is refused before docker, both ways round. Each marks its store
+# with its migrator's own table.
+printf 'CREATE TABLE public._sqlx_migrations (\n    version bigint\n);\n%s' "$trailer" >"$D/rust.sql"
+printf 'CREATE TABLE public.store_schema_version (\n    id integer\n);\n%s' "$trailer" >"$D/go.sql"
+# A row that only mentions the other side's table is data.
+printf 'CREATE TABLE public.store_schema_version (\n    id integer\n);\nCOPY public.t (a) FROM stdin;\nCREATE TABLE public._sqlx_migrations (\n\\.\n%s' "$trailer" >"$D/go-mentions.sql"
+touch -d 2026-12-01T03:00:00 "$D"/{rust,go,go-mentions}.sql
+lost "$D/rust.sql"
+check "a Rust dump into the Rust stack: restores" "0" "$rc"
+lost "$D/go.sql"
+check "a Go dump into the Rust stack: refused before docker, says which stack" "1 0 1" "$rc $(calls) $(said "is the Go stack's" err)"
+run_restore bad-migration --want-migration 5 --rollback abc1234 "$D/go.sql"
+check "a Go dump into the Rust stack, bad-migration: refused before docker" "1 0" "$rc $(calls)"
+
+# The Go stack: its own compose file, database and state dir.
+export BRINED_ALMANAC_GO_STATE=$TMP/go-state
+mkdir -p "$BRINED_ALMANAC_GO_STATE/backups"
+rust_pins=$(find "$STATE/backups" | sort)
+export KEEP_PINS=1
+lost --go "$D/rust.sql"
+check "go: a Rust dump: refused before docker, says which stack" "1 0 1" "$rc $(calls) $(said "is the Rust stack's" err)"
+lost --go "$GOOD"
+check "go: a dump with neither table: refused before docker" "1 0 1" "$rc $(calls) $(said 'no store_schema_version table' err)"
+run_restore bad-migration --go --want-migration 2 --rollback abc1234 "$D/rust.sql"
+check "go: a Rust dump, bad-migration: refused before docker" "1 0" "$rc $(calls)"
+lost --go "$D/go-mentions.sql"
+check "go: a COPY row that names Rust's table: restores" "0" "$rc"
+lost --go "$D/go.sql"
+check "go lost-volume: ok, and every call goes to compose.go.prod.yaml" "0 $(calls)" "$rc $(called '^docker compose -f compose.go.prod.yaml ')"
+check "go lost-volume: psql, dropdb and createdb use its own role and database" "3 1 1" \
+  "$(called 'psql -U brined_almanac_go -d brined_almanac_go -v ON_ERROR_STOP=1 ') $(called 'dropdb -U brined_almanac_go --if-exists brined_almanac_go ') $(called 'createdb -U brined_almanac_go brined_almanac_go ')"
+check "go lost-volume: reads goose's version, never sqlx's" "1 0" "$(called 'from store_schema_version') $(called '_sqlx_migrations')"
+check "go lost-volume: pins in its own state dir, and leaves Rust's alone" "yes $rust_pins" \
+  "$([ -e "$BRINED_ALMANAC_GO_STATE/backups/pinned-go.sql" ] && echo yes) $(find "$STATE/backups" | sort)"
+check "go lost-volume: prints the Go deploy, and names the project" "1 1 1" \
+  "$(said '^  mise run deploy -- --go$' out) $(said 'mise run deploy -- --go --allow-pending' out) $(said '^restore: ok, .* compose.go.prod.yaml, project brined-almanac-go-prod' out)"
+export DB_ID=''
+lost --go "$D/go.sql"
+check "go, db not running: names the Go --db-only deploy" "1 1" "$rc $(said 'mise run deploy -- --go --db-only' err)"
+unset DB_ID
+export MIG=3
+run_restore bad-migration --go --want-migration 2 --rollback abc1234 "$D/go.sql"
+check "go, migration past want: STOP" "1 1" "$rc $(said 'STOP: the store is at migration 3, past 2' err)"
+export MIG=2
+run_restore bad-migration --go --want-migration 2 --rollback abc1234 "$D/go.sql"
+check "go, migration at want: ok, prints the Go rollback" "0 1" "$rc $(said '^  mise run deploy -- --go --rollback abc1234 --allow-pending$' out)"
+unset MIG KEEP_PINS
+
 # never-starts: across every case above, nothing reached up, start, restart or run.
 check "no case starts a container" "0" "$(grep -cE ' (up|start|restart|run) ' "$ALL" || true)"
 
