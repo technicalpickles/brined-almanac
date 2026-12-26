@@ -2,10 +2,11 @@
 # pull request a person merges.
 #
 # This is steading-ai/mill's workflows/quick-fix at v0.3.0, skills included,
-# with one step changed. quick-fix ends in a gate that approves itself and
+# with two changes. quick-fix ends in a gate that approves itself and
 # merges. Here the last step waits for a person, and mill never merges: the
-# gate closes on the answer (evidence: gate) and not on the forge. It has a
-# name of its own so that it can't be taken for quick-fix in mill's store.
+# gate closes on the answer (evidence: gate) and not on the forge. And the
+# test step is new, so a change that fails its tests gets no pull request. It
+# has a name of its own so that it can't be taken for quick-fix in mill's store.
 #
 # scripts/mill-tick runs it on a node a person labelled mill-ready. Run by
 # hand, it needs --workflow-dir pointing at this directory, because mill finds
@@ -117,6 +118,27 @@ steps:
     on_failure: revise commit
     retries: 0
     timeout: 2m
+
+  # The tests, run by code on the commit the pull request will have. A failure
+  # goes back to implement with the output as its prompt, once. If they fail
+  # again, mill parks the run and asks a person. It has write because a
+  # machine's checkout is read-only without it, and npm ci writes node_modules.
+  - name: test
+    kind: check
+    check:
+      command:
+        - scripts/test
+      exit:
+        - 0
+      stdout: none
+      feedback: revise
+    evidence: exit
+    capabilities:
+      - write
+      - exec
+    on_failure: revise implement
+    retries: 0
+    timeout: 20m
 
   - name: pr
     kind: skill
