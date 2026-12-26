@@ -11,6 +11,10 @@ export BRINED_ALMANAC_DEPLOY_LOG=
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# deploy compares state dirs with the default ones under HOME, so the real ones are never looked at.
+# docker still finds its plugins.
+export DOCKER_CONFIG=${DOCKER_CONFIG:-$HOME/.docker} HOME=$tmp/home
+mkdir -p "$HOME"
 printf 'ALMANAC_MODE=live\n' >"$tmp/prod.env"
 
 render() {
