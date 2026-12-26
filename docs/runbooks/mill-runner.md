@@ -144,11 +144,14 @@ The old lock stays on until the new one is proven. One test can't run before the
 
 Merge the files first, with the bypass, because GitHub only runs `josh-ok.yml` from the default branch. Then run these on the Mac, in one bash shell, from a clean checkout of `sb`'s `main`, with no tick running.
 
-**Set up.** `app` makes one GitHub API call with mill's token, which is minted for the call and revoked after it. `ok` shows the status on a commit.
+**Set up.** `app` makes one GitHub API call with mill's token, which is minted for the call and revoked after it. It first waits for the last call's token to go, because systemd refuses to start a unit that is still stopping. `ok` shows the status on a commit.
 
 ```bash
 repo=technicalpickles/sb
 app() {   # app METHOD PATH [JSON]
+  orb -m mill-runner -u root bash -c '
+    for _ in $(seq 30); do [ "$(systemctl is-active mill-token@sb)" = inactive ] && exit; sleep 1; done
+    echo "mill-token@sb is still up" >&2; exit 1' || return
   printf '%s' "${3:-}" | orb -m mill-runner -u root systemd-run --quiet --wait --pipe --collect \
     --expand-environment=no --unit=josh-ok-test -p User=mill \
     -p BindsTo=mill-token@sb.service -p After=mill-token@sb.service /bin/bash -c '
