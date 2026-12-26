@@ -178,6 +178,12 @@ log "== seed: $project"
 if [[ $stack == go ]]; then
   # With nothing but an address set, the stack scans and stores what it would do, and writes nowhere.
   echo SKIFT_ADDRESS=http://skift:8080 >"$state/prod.env"
+else
+  printf '%s\n' ALMANAC_MODE=live SKIFT_ADDRESS=http://skift:8080 PULL_HOST=picklelab.invalid PULL_USER=drill >"$state/prod.env"
+fi
+# The deploy after this one meets a db that no almanac has migrated, as a first deploy that failed leaves it.
+expect 0 "db is up" "${deploy[@]}" --db-only --tag "$project-old"
+if [[ $stack == go ]]; then
   expect 0 "read-only dry run" "${deploy[@]}" --tag "$project-old"
   grep -qF "is healthy on $project-old" "$work/out" || fail "the read-only stack did not come up healthy"
   wait_for "the first read-only scan" sql_is t "select count(*) > 0 from outbox"
@@ -187,8 +193,6 @@ if [[ $stack == go ]]; then
   check "read-only: no Bugsink cursor or host-state episodes were written" "" \
     "$(compose exec -T almanac find /var/lib/brined-almanac -type f)"
   printf '%s\n' ALMANAC_MODE=live ALMANAC_READ_ONLY=0 >>"$state/prod.env"
-else
-  printf '%s\n' ALMANAC_MODE=live SKIFT_ADDRESS=http://skift:8080 PULL_HOST=picklelab.invalid PULL_USER=drill >"$state/prod.env"
 fi
 expect 0 "is healthy on $project-old" "${deploy[@]}" --tag "$project-old"
 # With no reports yet, the first scan files "no report" for each host.
@@ -277,6 +281,18 @@ expect 0 "is healthy on $project-new" "${deploy[@]}" --tag "$project-new" --allo
 sql "$bad_migration;
   alter table runs rename column payload to payload_v900" >/dev/null
 take_backup
+
+# A load that fails after dropdb. The commands it prints bring back the store it dropped.
+compose stop almanac
+migrated=$(store_facts)
+awk '$0 == "-- PostgreSQL database dump complete" { print "select 1/0;" } { print }' "$pinned" >"$work/broken.sql"
+expect 1 "psql failed restoring" \
+  scripts/restore bad-migration ${stack_flag:+"$stack_flag"} --want-migration "$good_migration" --rollback "$project-old" "$work/broken.sql"
+check "after the failed load the store is empty" 0 "$(sql "select count(*) from pg_tables where schemaname = 'public'")"
+sed -n 's/^  \(docker exec .*\)/\1/p' "$work/out" >"$work/put-back"
+check "the failed load prints three commands" 3 "$(wc -l <"$work/put-back" | tr -d ' ')"
+bash -e "$work/put-back"
+check "they bring back every table as it was before the restore" "$migrated" "$(store_facts)"
 
 expect 1 "STOP: the store is at migration 900, past $good_migration" \
   scripts/restore bad-migration ${stack_flag:+"$stack_flag"} --want-migration "$good_migration" --rollback "$project-old" "$dump"

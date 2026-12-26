@@ -589,7 +589,8 @@ line:
 
 If any of the first three is set, even to an empty value, the run is a
 throwaway, and deploy refuses unless all four are set and none is prod's.
-`scripts/restore` reads the same project, file and state dir.
+`scripts/restore` reads the same project, file and state dir. It refuses one of
+the first two without the other, and either prod stack's project or file.
 
 The state dir needs `prod.env`, `known_hosts`, `transcripts/` and
 `tiers.toml`. Write them new, because deploy refuses a symlink there. Set `ALMANAC_MODE=live` and `SKIFT_ADDRESS=http://skift:8080` in
@@ -1162,8 +1163,17 @@ It refuses before it stops or drops anything when:
 
 Then it stops `almanac` and `backup`, because `backup` dumps as soon as it
 finds no dump for today. It copies the dump to `pinned-<name>`, which the 14-day prune does
-not match, and restores that copy with `ON_ERROR_STOP` in one transaction. A
-psql error leaves a partial or empty store and exits 1, with psql's error on stderr.
+not match.
+
+Before it drops the database, it dumps what is in it now to
+`before-restore-<UTC time>.sql` in the same directory, which the prune does not
+match either. If that dump fails, it stops there and drops nothing. After a lost
+volume that file may hold an empty store.
+
+Then it restores the pinned copy with `ON_ERROR_STOP` in one transaction. A
+psql error leaves a partial or empty store and exits 1, with psql's error on
+stderr. That failure, and any later one, prints the three commands that load the
+`before-restore-` file back. They put back what was there and check nothing.
 
 Next it moves `run_seq` to the current Unix time, so new run ids look like
 `run-1796871621`. That is above every id the lost store issued, as long as
@@ -1241,8 +1251,9 @@ almanac -d almanac -tAc '<sql>'`, with the prefix from
 [the gotchas](#gotchas-for-hand-typed-compose-commands). Each item filed
 since the dump whose key is not in the list is an orphan, duplicated or not.
 Close it, or keep it open by hand if the finding still holds. Once the stack
-is healthy, delete the `pinned-` copy the script names. If it stays, the next
-restore of a dump with the same name refuses.
+is healthy, delete the `pinned-` copy and the `before-restore-` file the script
+names. If the `pinned-` one stays, the next restore of a dump with the same name
+refuses.
 
 #### Rehearse it
 
@@ -1259,6 +1270,9 @@ takes a few minutes and needs a clean tree. It checks these things:
 - A finding filed after the dump files again under a new run id.
 - The older build runs an event that was pending in the dump.
 - A build that will not start fails its rollback, and the good one comes back.
+- A load that fails halfway leaves a `before-restore-` file, and the commands
+  it prints bring the store back.
+- A deploy works on a database that no almanac has migrated yet.
 
 The bad migration is simulated: the drill adds a migration row and renames a
 column. Run the drill after you change `scripts/deploy`, `scripts/restore` or
