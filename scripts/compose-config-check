@@ -119,6 +119,7 @@ problems=$(jq -r --argjson rust "$rust" --arg state "$(cd "$tmp" && pwd)" '
     expect("the store is not its own"; $a.environment.DATABASE_URL == "postgres://brined_almanac_go@db:5432/brined_almanac_go"
       and .services.db.environment.POSTGRES_USER == "brined_almanac_go" and .services.db.environment.POSTGRES_DB == "brined_almanac_go"
       and .services.backup.environment.PGUSER == "brined_almanac_go" and .services.backup.environment.PGDATABASE == "brined_almanac_go"),
+    expect("db is healthy before a new volume is ready, since it is not asked over TCP"; .services.db.healthcheck.test | index("-h") != null and index("127.0.0.1") != null),
     expect("the almanac gets less than 31s to stop"; $a.stop_grace_period == "45s"),
     ((($r.environment | keys) - $from_prod_env - $its_own)[] | select($a.environment[.] != $r.environment[.]) | "the almanac does not get \(.) as Rust does"),
     expect("the almanac does not mount the container paths Rust does"; ([$a.volumes[].target] | sort) == ([$r.volumes[].target] | sort)),

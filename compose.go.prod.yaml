@@ -14,7 +14,8 @@ services:
       POSTGRES_DB: brined_almanac_go
       POSTGRES_HOST_AUTH_METHOD: trust
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "brined_almanac_go"]
+      # Over TCP: on a new volume a temporary server answers on the socket, then shuts down.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "brined_almanac_go"]
       interval: 5s
       timeout: 3s
       retries: 10
