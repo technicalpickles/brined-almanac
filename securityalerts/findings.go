@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/technicalpickles/brined-almanac/routing"
 )
@@ -129,16 +130,25 @@ func coverageFinding(reads []Repo) *Finding {
 	return &Finding{DeliveryID: "scan:security-alerts/coverage@" + Digest(keys), Payload: payload}
 }
 
-func overdueFindings(reads []Repo, today Day) ([]Finding, error) {
+// alerts are the open alerts of the sources that are on.
+func (r RepoRead) alerts() []Alert {
+	var alerts []Alert
+	for _, side := range []Coverage{r.Dependabot, r.Secrets} {
+		if side.On {
+			alerts = append(alerts, side.Alerts...)
+		}
+	}
+	return alerts
+}
+
+// overdueFindings files nothing for a repository held names.
+func overdueFindings(reads []Repo, today Day, held map[string]bool) ([]Finding, error) {
 	var out []Finding
 	for _, r := range reads {
-		var alerts []Alert
-		for _, side := range []Coverage{r.Read.Dependabot, r.Read.Secrets} {
-			if side.On {
-				alerts = append(alerts, side.Alerts...)
-			}
+		if held[r.Name] {
+			continue
 		}
-		finding, err := overdueFinding(r.Name, alerts, today)
+		finding, err := overdueFinding(r.Name, r.Read.alerts(), today)
 		if err != nil {
 			return nil, err
 		}
@@ -152,7 +162,7 @@ func overdueFindings(reads []Repo, today Day) ([]Finding, error) {
 // Findings is one overdue finding per repository with something overdue, then one coverage
 // finding when anything is off.
 func Findings(reads []Repo, today Day) ([]Finding, error) {
-	out, err := overdueFindings(reads, today)
+	out, err := overdueFindings(reads, today, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +184,17 @@ type Result struct {
 type Tick struct {
 	Reads  []Repo
 	Failed []error
+	// Archived is what has overdue alerts or coverage gaps but an archived skift project, as
+	// log lines.
+	Archived []string
+
+	// held names the repositories whose overdue finding is an open node, or has no project to
+	// go to. coverageHeld is the same for the coverage finding.
+	held         map[string]bool
+	coverageHeld bool
+	// askedSkift is whether SkipFiled ran, so an open node and not the delivery id stops a
+	// second filing.
+	askedSkift bool
 }
 
 func NewTick(results []Result) Tick {
@@ -191,6 +212,12 @@ func NewTick(results []Result) Tick {
 // Findings: every repository failing points at the token or GitHub, so that still fails the
 // scan. The coverage digest spans every repository, so a partial read holds it rather than file
 // a coverage task for a set that is missing a repository.
+//
+// The store never forgets a delivery id and drops a repeat without a word, so an id made of the
+// set alone could file that set only once, ever. After SkipFiled, the id also carries the UTC
+// day. Within a day it still stops a rescan from filing again before the first node lands, and
+// a node closed with its alerts still open comes back at most once a day. Without skift nothing
+// says whether a task is still open, so the id stays the set's own and the set files once.
 func (t Tick) Findings(today Day) ([]Finding, error) {
 	if len(t.Reads) == 0 && len(t.Failed) > 0 {
 		all := make([]string, len(t.Failed))
@@ -199,8 +226,19 @@ func (t Tick) Findings(today Day) ([]Finding, error) {
 		}
 		return nil, errors.New(strings.Join(all, "; "))
 	}
-	if len(t.Failed) == 0 {
-		return Findings(t.Reads, today)
+	out, err := overdueFindings(t.Reads, today, t.held)
+	if err != nil {
+		return nil, err
 	}
-	return overdueFindings(t.Reads, today)
+	if len(t.Failed) == 0 && !t.coverageHeld {
+		if coverage := coverageFinding(t.Reads); coverage != nil {
+			out = append(out, *coverage)
+		}
+	}
+	if t.askedSkift {
+		for i := range out {
+			out[i].DeliveryID += "~" + today.Format(time.DateOnly)
+		}
+	}
+	return out, nil
 }

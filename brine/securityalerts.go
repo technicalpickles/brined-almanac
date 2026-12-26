@@ -8,6 +8,7 @@ import (
 
 	"github.com/ivy/almanac/hostile"
 	"github.com/ivy/almanac/providers"
+	"github.com/ivy/almanac/skift"
 	"github.com/ivy/almanac/vocab"
 	"github.com/ivy/almanac/wire"
 	"github.com/ivy/almanac/workflow"
@@ -21,8 +22,13 @@ import (
 // scan's providers. A nil Client means GITHUB_ALERTS_TOKEN is not set.
 type AlertsClient struct{ Client *securityalerts.Client }
 
+// OpenNodes is where the scan asks which findings are already open nodes. It is always provided.
+// A nil Client means tasks do not go to skift, which leaves every finding to file once.
+type OpenNodes struct{ Client *skift.Client }
+
 var (
 	needsAlertsClient = providers.Require[AlertsClient]()
+	needsOpenNodes    = providers.Require[OpenNodes]()
 	needsTiers        = providers.Require[*tiers.Tiers]()
 )
 
@@ -137,7 +143,7 @@ var (
 		"the count is more than zero", isPositive)
 	ScanSecurityAlerts = vocab.Scan(Vocabulary, "brine.security_alerts",
 		"repositories with overdue security alerts, and repositories where alerts are switched off",
-		timed("security-alerts", scanSecurityAlerts), needsAlertsClient, needsTiers)
+		timed("security-alerts", scanSecurityAlerts), needsAlertsClient, needsTiers, needsOpenNodes)
 )
 
 func scanSecurityAlerts(ctx context.Context, scanner *workflow.Scanner) ([]workflow.Found, error) {
@@ -153,19 +159,32 @@ func scanSecurityAlerts(ctx context.Context, scanner *workflow.Scanner) ([]workf
 	if err != nil {
 		return nil, err
 	}
-	return SecurityFindings(ctx, alerts.Client, watched.Watched(tiers.WatchedBySecurityAlerts), securityalerts.DayOf(time.Now()))
+	open, err := workflow.Get[OpenNodes](scanner)
+	if err != nil {
+		return nil, err
+	}
+	return SecurityFindings(ctx, alerts.Client, open.Client, watched.Watched(tiers.WatchedBySecurityAlerts), time.Now)
 }
 
-// SecurityFindings reads each repository's alerts and is one event per finding on day today.
-func SecurityFindings(ctx context.Context, client *securityalerts.Client, repos []string, today securityalerts.Day) ([]workflow.Found, error) {
+// SecurityFindings reads each repository's alerts and is one event per finding, on the day now
+// gives. With open, a finding whose task is still open there files nothing.
+func SecurityFindings(ctx context.Context, client *securityalerts.Client, open *skift.Client, repos []string, now func() time.Time) ([]workflow.Found, error) {
 	var results []securityalerts.Result
 	for _, repo := range repos {
 		read, err := securityalerts.ReadRepo(ctx, client, repo)
 		results = append(results, securityalerts.Result{Repo: repo, Read: read, Err: err})
 	}
 	tick := securityalerts.NewTick(results)
+	// After the reads, as Rust takes it: they can cross midnight.
+	today := securityalerts.DayOf(now())
+	if open != nil {
+		tick.SkipFiled(ctx, open, today)
+	}
 	for _, err := range tick.Failed {
 		logf("security-alerts: skipping %s", err)
+	}
+	for _, why := range tick.Archived {
+		logf("security-alerts: filing nothing: %s", why)
 	}
 	findings, err := tick.Findings(today)
 	if err != nil {

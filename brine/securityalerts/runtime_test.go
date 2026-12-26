@@ -93,6 +93,7 @@ func providersFor(t *testing.T, api *fakeapi.Api, client bool) *providers.Set {
 		alerts.Client.Retry = github.Retry{Attempts: 1}
 	}
 	providers.Provide(set, alerts)
+	providers.Provide(set, brine.OpenNodes{})
 	return set
 }
 

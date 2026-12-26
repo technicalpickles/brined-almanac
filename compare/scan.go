@@ -16,12 +16,14 @@ import (
 
 	"github.com/ivy/almanac/github"
 	"github.com/ivy/almanac/providers"
+	"github.com/ivy/almanac/skift"
 	"github.com/ivy/almanac/workflow"
 
 	"github.com/technicalpickles/brined-almanac/brine"
 	"github.com/technicalpickles/brined-almanac/bugsink"
 	"github.com/technicalpickles/brined-almanac/cutover"
 	"github.com/technicalpickles/brined-almanac/hoststate"
+	"github.com/technicalpickles/brined-almanac/internal/skiftgraph"
 	"github.com/technicalpickles/brined-almanac/securityalerts"
 )
 
@@ -70,8 +72,7 @@ type recordedScan struct {
 	// Answers are what Bugsink or GitHub answers, by request target. Any other is a 404.
 	Answers map[string]json.RawMessage `json:"answers"`
 	// Open and Archived are the titles of skift's open nodes by project, and its archived
-	// projects. With no Open, Rust runs as it does when tasks do not go to skift. Go's
-	// security-alerts never asks skift, so only the Rust side reads them.
+	// projects. With no Open, security-alerts runs as it does when tasks do not go to skift.
 	Open     map[string][]string `json:"open"`
 	Archived []string            `json:"archived"`
 }
@@ -198,8 +199,32 @@ func securityAlertsScan(recorded recordedScans) scanFunc {
 		}
 		defer stop()
 		client := securityalerts.NewClient(origin, github.Token("token"))
-		return brine.SecurityFindings(ctx, client, recorded.Repositories, securityalerts.DayOf(scan.Now))
+		var open *skift.Client
+		if scan.Open != nil {
+			address, stop, err := listen(openGraph(scan))
+			if err != nil {
+				return nil, err
+			}
+			defer stop()
+			open = skift.NewClient(address)
+		}
+		return brine.SecurityFindings(ctx, client, open, recorded.Repositories, func() time.Time { return scan.Now })
 	}
+}
+
+// openGraph is the skift examples/compare-probe.rs fakes for a scan: its open nodes and its
+// archived projects.
+func openGraph(scan recordedScan) *skiftgraph.Graph {
+	graph := &skiftgraph.Graph{}
+	for project, titles := range scan.Open {
+		for _, title := range titles {
+			graph.Add(project, title, "open", "almanac")
+		}
+	}
+	for _, project := range scan.Archived {
+		graph.Archive(project)
+	}
+	return graph
 }
 
 // bugsinkHost is what a link to the fake Bugsink is written as, since its port changes on every run.
@@ -233,11 +258,7 @@ func (g Golang) bugsinkIssuesScan(w workflow.Registered, dir string) scanFunc {
 
 // serve is an API on loopback that answers each request target with its recorded JSON.
 func serve(answers map[string]json.RawMessage) (origin string, stop func(), err error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", nil, err
-	}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return listen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answer, ok := answers[r.URL.RequestURI()]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -245,7 +266,16 @@ func serve(answers map[string]json.RawMessage) (origin string, stop func(), err 
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(answer)
-	})}
+	}))
+}
+
+// listen serves handler on loopback until stop.
+func listen(handler http.Handler) (origin string, stop func(), err error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	server := &http.Server{Handler: handler}
 	go func() { _ = server.Serve(listener) }()
 	return "http://" + listener.Addr().String(), func() { _ = server.Close() }, nil
 }

@@ -30,26 +30,10 @@ agree     scan/bugsink-issues/files-the-loud-issue-and-its-regression: 3 scan(s)
 agree     scan/bugsink-issues/no-event-times: 1 scan(s), 1 finding(s), 1 run(s)
 agree     scan/host-state/check-recovers-and-breaks-again: 3 scan(s), 5 finding(s), 4 run(s)
 agree     scan/host-state/reports-stop-and-resume: 9 scan(s), 3 finding(s), 2 run(s)
-DISAGREE  scan/security-alerts/already-open-or-archived
-          scan 1 found: go only "scan:security-alerts/example/one@a5b36f809ffe"
-          scan 1 found: go only "scan:security-alerts/example/two@ee6e7e3199fe"
-          scan 1 found: go only "scan:security-alerts/coverage@3dfb0fc4640c"
-          scan 1 runs: rust (no run), go "security-alerts" ran [file "security-alerts: 1 overdue on example/one (1 high)" to "task:one"]; "security-alerts" ran [file "security-alerts: 1 overdue on example/two (1 critical)" to "task:two"]; "security-alerts" ran [file "security-alerts: alerts are off on 1 repository" to "task:brined-almanac"]
+agree     scan/security-alerts/already-open-or-archived: 1 scan(s), 0 finding(s), 0 run(s)
 agree     scan/security-alerts/every-read-fails: 1 scan(s), 0 finding(s), 0 run(s)
 agree     scan/security-alerts/nothing-overdue: 1 scan(s), 0 finding(s), 0 run(s)
-DISAGREE  scan/security-alerts/refiles-on-another-day
-          scan 1 found: rust only "scan:security-alerts/example/one@a5b36f809ffe~2026-11-10"
-          scan 1 found: rust only "scan:security-alerts/coverage@414a6339db60~2026-11-10"
-          scan 1 found: go only "scan:security-alerts/example/one@a5b36f809ffe"
-          scan 1 found: go only "scan:security-alerts/coverage@414a6339db60"
-          scan 2 found: rust only "scan:security-alerts/example/one@a5b36f809ffe~2026-11-10"
-          scan 2 found: rust only "scan:security-alerts/coverage@414a6339db60~2026-11-10"
-          scan 2 found: go only "scan:security-alerts/example/one@a5b36f809ffe"
-          scan 2 found: go only "scan:security-alerts/coverage@414a6339db60"
-          scan 3 found: rust only "scan:security-alerts/example/one@a5b36f809ffe~2026-11-11"
-          scan 3 found: rust only "scan:security-alerts/coverage@414a6339db60~2026-11-11"
-          scan 3 found: go only "scan:security-alerts/example/one@a5b36f809ffe"
-          scan 3 found: go only "scan:security-alerts/coverage@414a6339db60"
-          scan 3 runs: rust "security-alerts" ran [file "security-alerts: 1 overdue on example/one (1 high)" to "task:one"]; "security-alerts" ran [file "security-alerts: alerts are off on 1 repository" to "task:brined-almanac"], go (no run)
+agree     scan/security-alerts/open-node-on-a-later-page: 1 scan(s), 0 finding(s), 0 run(s)
+agree     scan/security-alerts/refiles-on-another-day: 3 scan(s), 6 finding(s), 4 run(s)
 agree     scan/security-alerts/without-skift: 3 scan(s), 6 finding(s), 2 run(s)
-2 of 37 case(s) disagree
+0 of 38 case(s) disagree
