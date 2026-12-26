@@ -50,7 +50,11 @@ Rust stack, so there is nothing to create there.
 
 `go-prod.defaults.env` in the repo sets `ALMANAC_MODE=dry-run` and
 `ALMANAC_READ_ONLY=1`, and `prod.env` is read after it. A copied
-`ALMANAC_MODE=live` is not enough to go live.
+`ALMANAC_MODE=live` is not enough to go live. Deploy refuses an empty
+`ALMANAC_READ_ONLY=`, and the daemon takes it for `1`.
+
+The Go state dir and its `backups/` must not be the Rust stack's, not even
+through a symlink. Deploy and restore refuse that.
 
 ## Deploy
 
@@ -67,7 +71,9 @@ belong to the Rust deploy.
 
 It refuses to go live while the Rust `almanac` container is running, because
 each would file what the other files, or before a [switch](#switch) has copied
-Rust's state here.
+Rust's state here. It reads `prod.env` and asks about the Rust container twice,
+at the start and again just before `up`, so a change made while the image builds
+counts.
 
 As a read-only dry run it still scans GitHub, Bugsink and skift every 15
 minutes, with the same tokens as the Rust one, so those APIs see twice the
@@ -77,8 +83,9 @@ reads. What it would have done lands in its own `outbox` table as
 ## Check on it
 
 `mise run go:prod` hands a compose command to this stack. It fills in the
-values compose insists on, and refuses `up`, `create` and `run`, which would
-make a container holding those stand-ins.
+values compose insists on, and refuses `up`, `create`, `run`, `watch` and
+`scale`, which would make a container holding those stand-ins. It also refuses
+a compose flag before the command, since `-p` there could name the Rust stack.
 
 ```sh
 mise run go:prod -- ps
@@ -105,7 +112,32 @@ normal.
 live. Until the switch that is the Rust one, so nothing alerts when a read-only
 Go stack is down. After it, they watch this one and Rust's puller.
 
-## Roll back
+## When it breaks
+
+```sh
+mise run go:prod -- ps -a
+mise run go:prod -- logs --tail 100 almanac
+mise run go:prod -- logs --tail 50 db
+```
+
+- **`up --wait` failed.** The logs above say why. The logs of the containers it
+  replaced are in `$GO_STATE/logs/`, one file per deploy, and what deploy itself
+  printed is in `~/.local/state/brined-almanac/deploy/`. If the first deploy ever
+  fails, fix it and run it again. A database that no daemon has migrated counts
+  as no pending events.
+- **`/healthz` failed.** Look for a database error in the almanac's log. For
+  `connection refused` just after a crash, wait 15 seconds.
+- **`sync-check` failed.** Check `SKIFT_ADDRESS` in `prod.env`, then run the
+  `sync-check` command above.
+- **It is healthy and files nothing.** `check` says whether it is a read-only
+  dry run.
+- **It has nothing from picklelab.** The Rust stack's puller fetches that. See
+  [The puller is unhealthy](prod-on-the-mac.md#the-puller-is-unhealthy).
+
+A failed deploy can leave the containers on the new build. Fix forward, or roll
+back.
+
+## Rollback
 
 ```sh
 docker images brined-almanac-go
@@ -141,7 +173,9 @@ scripts/restore bad-migration --go --want-migration <n> --rollback <older sha> "
 
 It refuses a dump of the Rust store, and the Rust restore refuses a dump of this
 one, before either stops anything. It stops `almanac` and `backup`, never
-starts them, and prints the command that does.
+starts them, and prints the command that does. Before it drops the database it
+dumps it to `$GO_STATE/backups/before-restore-<time>.sql`, and a restore that
+fails after that prints how to load it.
 
 To find `--want-migration`, list the migrations of the upstream rev the older
 build pins. `00002_retries.sql` is migration 2:

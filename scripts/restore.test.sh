@@ -16,7 +16,9 @@ ALL=$TMP/all-calls.log
 # The stub's answers come from env vars: DB_ID is the running db's id (empty: no db running), RUNS,
 # MIG, FIRST (epoch) and FIRST_AT the restored store's facts, and DUMP_SEQ the run_seq the dump
 # carried. The facts query reports run_seq at now only when a setval call reached the stub this
-# run and SETVAL_NOOP is unset. STOP_FAIL, PSQL_FAIL and SETVAL_FAIL make that call fail.
+# run and SETVAL_NOOP is unset. STOP_FAIL, PSQL_FAIL and SETVAL_FAIL make that call fail. NO_DB says
+# the database does not exist and LOOKUP_FAIL fails that question; DUMP_FAIL fails pg_dump halfway,
+# and DUMP_CUT has it exit 0 with no trailer.
 cat >"$TMP/bin/docker" <<STUB
 #!/usr/bin/env bash
 line="docker \$(printf '%s ' "\$@" | tr '\n' ' ')"
@@ -25,6 +27,13 @@ echo "\$line" >>"$ALL"
 case "\$line" in
   *" stop almanac backup "*) [ -z "\${STOP_FAIL:-}" ] || { echo "stub: stop failed" >&2; exit 1; } ;;
   *" ps -q --status running db "*) [ -z "\${DB_ID-db123}" ] || echo "\${DB_ID-db123}" ;;
+  *" psql "*"from pg_database"*)
+    [ -z "\${LOOKUP_FAIL:-}" ] || { echo "stub: lookup failed" >&2; exit 2; }
+    [ -n "\${NO_DB:-}" ] || echo 1 ;;
+  *" pg_dump "*)
+    echo "THE STORE BEFORE"
+    [ -z "\${DUMP_FAIL:-}" ] || { echo "stub: pg_dump failed" >&2; exit 1; }
+    [ -n "\${DUMP_CUT:-}" ] || printf -- '--\n-- PostgreSQL database dump complete\n--\n' ;;
   *" psql "*" -q -1 "*)
     cat >/dev/null
     echo "RESULT-TABLE"
@@ -39,6 +48,10 @@ exit 0
 STUB
 chmod +x "$TMP/bin/docker"
 export PATH="$TMP/bin:$PATH"
+# The default state dirs are under HOME, so the real ones are never looked at.
+export HOME=$TMP/home
+RUST_DEFAULT=$HOME/.local/share/brined-almanac
+mkdir -p "$RUST_DEFAULT/backups"
 
 STATE=$TMP/state
 mkdir -p "$STATE/backups"
@@ -76,6 +89,7 @@ cwd=$TMP
 run_restore() {
   : >"$LOG"
   [ -n "${KEEP_PINS:-}" ] || rm -f "$STATE"/backups/pinned-*
+  rm -f "$STATE"/backups/before-restore-* "$TMP"/go-state/backups/before-restore-*
   rc=0
   (cd "$cwd" && "$here/restore" "$@") >"$TMP/out" 2>"$TMP/err" || rc=$?
 }
@@ -155,9 +169,9 @@ check "dump newer than the loss: refused before docker" "1 0 1" "$rc $(calls) $(
 lost "$GOOD"
 check "lost-volume good: exits 0" "0" "$rc"
 order=$(sed -n -e 's/.* stop almanac backup .*/stop/p' -e 's/.* ps -q --status running db .*/ps/p' -e 's/.* dropdb .*/drop/p' \
-  -e 's/.* createdb .*/create/p' -e 's/.* -q -1 .*/load/p' -e 's/.*setval.*/setval/p' -e 's/.*count(\*) from runs.*/facts/p' "$LOG" | tr '\n' ' ')
-check "lost-volume good: stop, ps, drop, create, load, setval, facts" "stop ps drop create load setval facts " "$order"
-check "lost-volume good: every call goes to compose.prod.yaml" "$(calls)" "$(called '^docker compose -f compose.prod.yaml ')"
+  -e 's/.* pg_dump .*/save/p' -e 's/.* createdb .*/create/p' -e 's/.* -q -1 .*/load/p' -e 's/.*setval.*/setval/p' -e 's/.*count(\*) from runs.*/facts/p' "$LOG" | tr '\n' ' ')
+check "lost-volume good: stop, ps, save, drop, create, load, setval, facts" "stop ps save drop create load setval facts " "$order"
+check "lost-volume good: every call goes to compose.prod.yaml" "$(calls)" "$(called '^docker compose -f compose.prod.yaml -p brined-almanac-prod ')"
 check "lost-volume good: psql runs with ON_ERROR_STOP" "3" "$(called 'psql -U almanac -d almanac -v ON_ERROR_STOP=1 ')"
 check "lost-volume good: pinned copy matches the dump" "0" "$(cmp -s "$GOOD" "$STATE/backups/pinned-almanac-2026-12-01.sql"; echo $?)"
 check "lost-volume good: psql's result tables are not shown" "0" "$(said RESULT-TABLE out)"
@@ -167,6 +181,43 @@ check "lost-volume good: the ok line names the prod compose file and project" "1
   "$(said '^restore: ok, .* compose.prod.yaml, project brined-almanac-prod' out) $(said 'not the prod stack' err)"
 check "lost-volume good: prints an orphan query per tracker" "1 1 1" \
   "$(said 'almanac:KEY' out) $(said "'almanac-key:'||left(encode(sha256(convert_to(key,'UTF8')),'hex'),16)" out) $(said 'almanac_key.any: entry.after:2026-12-01' out)"
+
+# saved: what the store held is dumped before dropdb, and a dump that is not whole stops the restore.
+saved() { find "$STATE/backups" -name 'before-restore-*.sql'; }
+check "saved: the store before is kept, outside backup's prune, and named" "1 THE STORE BEFORE 1" \
+  "$(saved | wc -l | tr -d ' ') $(cat "$(saved)" /dev/null | head -n 1) $(said "^restore: saved the store as it is now to $(saved)$" out)"
+check "saved: from the stack's own database" "1" "$(called 'exec -T db pg_dump -U almanac almanac $')"
+for fail in DUMP_FAIL DUMP_CUT LOOKUP_FAIL; do
+  export "$fail=1"
+  lost "$GOOD"
+  check "saved, $fail: refused, nothing dropped, and no half file kept" "1 0 0 1" \
+    "$rc $(called dropdb) $(find "$STATE/backups" -name '*before-restore*' | wc -l | tr -d ' ') $(said 'nothing was dropped' err)"
+  unset "$fail"
+done
+export DUMP_FAIL=1
+lost "$GOOD"
+check "saved: a store that cannot be dumped: says how to go on without it" "1" \
+  "$(said 'docker exec brined-almanac-prod-db-1 dropdb -U almanac almanac, and run this again' err)"
+unset DUMP_FAIL
+export NO_DB=1
+lost "$GOOD"
+check "saved: no database yet: nothing to save, and it restores" "0 0 0 1" \
+  "$rc $(called pg_dump) $(saved | wc -l | tr -d ' ') $(said 'no database almanac yet' out)"
+export PSQL_FAIL=1
+lost "$GOOD"
+check "saved: no database yet, and the load fails: offers no saved store" "1 0" "$rc $(said 'before-restore-' err)"
+unset NO_DB
+lost "$GOOD"
+check "saved, the load fails: prints how to load it" "1 1 1 1" "$rc \
+$(said '^  docker exec brined-almanac-prod-db-1 dropdb -U almanac --if-exists almanac$' err) \
+$(said '^  docker exec brined-almanac-prod-db-1 createdb -U almanac almanac$' err) \
+$(said "^  docker exec -i brined-almanac-prod-db-1 psql -U almanac -d almanac -v ON_ERROR_STOP=1 -q -1 <$(saved) >/dev/null\$" err)"
+check "saved, the load fails: a retry's file is not the store from before the first try" "1" "$(said 'If an earlier try failed too, use its file' err)"
+unset PSQL_FAIL
+export RUNS=0
+lost "$GOOD"
+check "saved, a STOP: prints how to load it" "1 1" "$rc $(said '^  docker exec -i brined-almanac-prod-db-1 psql ' err)"
+unset RUNS
 
 # stop-first: a failed stop leaves the store alone.
 export STOP_FAIL=1
@@ -251,6 +302,25 @@ check "compose overrides: the ok line names them and warns it is not prod" "1 1"
   "$(said '^restore: ok, .* other.yaml, project proj' out) $(said 'not the prod stack' err)"
 unset BRINED_ALMANAC_COMPOSE_FILE BRINED_ALMANAC_COMPOSE_PROJECT
 
+# override NAME SAYS [VAR=VALUE | VAR]...: a whole override changed by these, which is refused before
+# docker for both stacks.
+override() {
+  local name=$1 says=$2 stack change
+  shift 2
+  for stack in rust go; do
+    export BRINED_ALMANAC_COMPOSE_FILE=other.yaml BRINED_ALMANAC_COMPOSE_PROJECT=proj
+    for change; do
+      case $change in
+        *=*) export "${change?}" ;;
+        *) unset "$change" ;;
+      esac
+    done
+    if [ "$stack" = go ]; then lost --go "$D/go.sql"; else lost "$D/rust.sql"; fi
+    check "$stack override refused: $name" "1 0 1" "$rc $(calls) $(said "$says" err)"
+    unset BRINED_ALMANAC_COMPOSE_FILE BRINED_ALMANAC_COMPOSE_PROJECT
+  done
+}
+
 # The other implementation's dump is refused before docker, both ways round. Each marks its store
 # with its migrator's own table.
 printf 'CREATE TABLE public._sqlx_migrations (\n    version bigint\n);\n%s' "$trailer" >"$D/rust.sql"
@@ -258,6 +328,20 @@ printf 'CREATE TABLE public.store_schema_version (\n    id integer\n);\n%s' "$tr
 # A row that only mentions the other side's table is data.
 printf 'CREATE TABLE public.store_schema_version (\n    id integer\n);\nCOPY public.t (a) FROM stdin;\nCREATE TABLE public._sqlx_migrations (\n\\.\n%s' "$trailer" >"$D/go-mentions.sql"
 touch -d 2026-12-01T03:00:00 "$D"/{rust,go,go-mentions}.sql
+export BRINED_ALMANAC_GO_STATE=$TMP/go-state
+mkdir -p "$BRINED_ALMANAC_GO_STATE/backups"
+override "Rust prod's project" "is prod's project" BRINED_ALMANAC_COMPOSE_PROJECT=brined-almanac-prod
+override "Go prod's project" "is prod's project" BRINED_ALMANAC_COMPOSE_PROJECT=brined-almanac-go-prod
+override "Rust prod's file" "is compose.prod.yaml" BRINED_ALMANAC_COMPOSE_FILE=compose.prod.yaml
+override "Go prod's file" "is compose.go.prod.yaml" BRINED_ALMANAC_COMPOSE_FILE=./compose.go.prod.yaml
+ln -s "$here/../compose.prod.yaml" "$TMP/link.yaml"
+override "a symlink to Rust prod's file" "is compose.prod.yaml" "BRINED_ALMANAC_COMPOSE_FILE=$TMP/link.yaml"
+override "a file and no project" "set both" BRINED_ALMANAC_COMPOSE_PROJECT
+override "a project and no file" "set both" BRINED_ALMANAC_COMPOSE_FILE
+override "an empty project" "set both" BRINED_ALMANAC_COMPOSE_PROJECT=
+override "both empty" "set both" BRINED_ALMANAC_COMPOSE_PROJECT= BRINED_ALMANAC_COMPOSE_FILE=
+unset BRINED_ALMANAC_GO_STATE
+
 lost "$D/rust.sql"
 check "a Rust dump into the Rust stack: restores" "0" "$rc"
 lost "$D/go.sql"
@@ -279,7 +363,7 @@ check "go: a Rust dump, bad-migration: refused before docker" "1 0" "$rc $(calls
 lost --go "$D/go-mentions.sql"
 check "go: a COPY row that names Rust's table: restores" "0" "$rc"
 lost --go "$D/go.sql"
-check "go lost-volume: ok, and every call goes to compose.go.prod.yaml" "0 $(calls)" "$rc $(called '^docker compose -f compose.go.prod.yaml ')"
+check "go lost-volume: ok, and every call goes to compose.go.prod.yaml" "0 $(calls)" "$rc $(called '^docker compose -f compose.go.prod.yaml -p brined-almanac-go-prod ')"
 check "go lost-volume: psql, dropdb and createdb use its own role and database" "3 1 1" \
   "$(called 'psql -U brined_almanac_go -d brined_almanac_go -v ON_ERROR_STOP=1 ') $(called 'dropdb -U brined_almanac_go --if-exists brined_almanac_go ') $(called 'createdb -U brined_almanac_go brined_almanac_go ')"
 check "go lost-volume: reads goose's version, never sqlx's" "1 0" "$(called 'from store_schema_version') $(called '_sqlx_migrations')"
@@ -298,6 +382,39 @@ export MIG=2
 run_restore bad-migration --go --want-migration 2 --rollback abc1234 "$D/go.sql"
 check "go, migration at want: ok, prints the Go rollback" "0 1" "$rc $(said '^  mise run deploy -- --go --rollback abc1234 --allow-pending$' out)"
 unset MIG KEEP_PINS
+export PSQL_FAIL=1
+lost --go "$D/go.sql"
+check "go, the load fails: names its own container, role and saved store" "1 1" \
+  "$rc $(said "^  docker exec -i brined-almanac-go-prod-db-1 psql -U brined_almanac_go -d brined_almanac_go .*<$BRINED_ALMANAC_GO_STATE/backups/before-restore-" err)"
+unset PSQL_FAIL
+
+# A Go restore pins and saves in its state dir, so that may not be Rust's, by any name.
+go_dir_refused() {
+  lost --go "$D/go.sql"
+  check "go state dir refused: $1" "1 0 1" "$rc $(calls) $(said 'the Go stack needs its own' err)"
+}
+GO_STATE=$BRINED_ALMANAC_GO_STATE
+export BRINED_ALMANAC_GO_STATE=$STATE
+go_dir_refused "Rust's"
+export BRINED_ALMANAC_GO_STATE=$RUST_DEFAULT
+go_dir_refused "Rust's default, with BRINED_ALMANAC_STATE set elsewhere"
+ln -s "$STATE" "$TMP/link-to-rust"
+export BRINED_ALMANAC_GO_STATE=$TMP/link-to-rust
+go_dir_refused "a symlink to Rust's"
+export BRINED_ALMANAC_GO_STATE=$GO_STATE
+mv "$GO_STATE/backups" "$GO_STATE/backups.own"
+ln -s "$STATE/backups" "$GO_STATE/backups"
+go_dir_refused "its backups dir is a symlink to Rust's"
+rm "$GO_STATE/backups"
+mv "$GO_STATE/backups.own" "$GO_STATE/backups"
+# A throwaway has one state dir, under both names, and it is not Rust's default.
+export BRINED_ALMANAC_COMPOSE_FILE=other.yaml BRINED_ALMANAC_COMPOSE_PROJECT=proj BRINED_ALMANAC_STATE=$GO_STATE
+lost --go "$D/go.sql"
+check "go throwaway: one state dir under both names restores" "0" "$rc"
+export BRINED_ALMANAC_GO_STATE=$RUST_DEFAULT
+go_dir_refused "Rust's default, from a throwaway"
+unset BRINED_ALMANAC_COMPOSE_FILE BRINED_ALMANAC_COMPOSE_PROJECT
+export BRINED_ALMANAC_STATE=$STATE BRINED_ALMANAC_GO_STATE=$GO_STATE
 
 # never-starts: across every case above, nothing reached up, start, restart or run.
 check "no case starts a container" "0" "$(grep -cE ' (up|start|restart|run) ' "$ALL" || true)"

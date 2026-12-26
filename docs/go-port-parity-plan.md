@@ -230,7 +230,7 @@ copy_seen() {
    done
    ```
 
-7. **Start Go live.** Rust stays stopped. From here Go files work that Rust's `seen` does not hold, so starting Rust by hand would file it again. The switch back carries it. Go defaults to a read-only dry run (porting-plan row 13, [ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so set `ALMANAC_MODE=live` and `ALMANAC_READ_ONLY=0` in its `prod.env` and run `mise run deploy -- --go`, as in [runbooks/go-prod.md](runbooks/go-prod.md#go-live). Deploy refuses while Rust's `almanac` runs. Leave Rust's `puller` running, since Go reads what it writes.
+7. **Start Go live.** Rust stays stopped. From here Go files work that Rust's `seen` does not hold, so starting Rust by hand would file it again. The switch back carries it. Go defaults to a read-only dry run (porting-plan row 13, [ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so set `ALMANAC_MODE=live` and `ALMANAC_READ_ONLY=0` in its `prod.env` and run `mise run deploy -- --go`, as in [runbooks/go-prod.md](runbooks/go-prod.md#switch). Deploy refuses while Rust's `almanac` runs. Leave Rust's `puller` running, since Go reads what it writes.
 
 ### Read-only queries Josh runs for the sizes
 

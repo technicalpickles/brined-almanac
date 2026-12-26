@@ -122,10 +122,11 @@ fi
 # The repo is where this script lives, so deploy runs from any directory, as scripts/cutover does.
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# The project name comes from the compose file; mise's dev COMPOSE_PROJECT_NAME would override it.
+# -p beats every other source of a project name: mise's dev COMPOSE_PROJECT_NAME, a .env here, and
+# a file that COMPOSE_ENV_FILES names.
 unset COMPOSE_PROJECT_NAME
 
-compose_args=(-f "$stack_file")
+compose_args=(-f "$stack_file" -p "$stack_project")
 port=8788
 [[ $stack == rust ]] || port=
 
@@ -222,9 +223,8 @@ missing=()
 needed=(prod.env)
 if [[ $stack == rust ]]; then
   needed+=(known_hosts transcripts)
-elif ((!throwaway)) && [[ -d $STATE ]] && inside "$(cd "$STATE" && pwd -P)" "$pulled"; then
-  # Both stacks name a day's dump almanac-<date>.sql, so one would take the other's for its own.
-  echo "deploy: $STATE is the Rust stack's state dir or inside it; the Go stack needs its own, see $runbook" >&2
+elif ((!throwaway)) && shares_rust_state "$STATE" "$pulled" "$HOME/.local/share/brined-almanac"; then
+  echo "deploy: $STATE, or its backups dir, is the Rust stack's state dir or inside it; the Go stack needs its own, see $runbook" >&2
   exit 1
 fi
 # Nothing fetches a throwaway's tiers.toml, and Docker would create a missing one as a directory.
@@ -260,11 +260,53 @@ if ! command -v jq >/dev/null; then
   echo "deploy: needs jq to read ALMANAC_MODE from compose's config; install it (brew install jq)" >&2
   exit 1
 fi
-if ! config=$(compose config --format json almanac); then
-  echo "deploy: docker compose could not read ${compose_args[1]} with $STATE/prod.env (see above), so ALMANAC_MODE is unknown; see $runbook" >&2
-  exit 1
-fi
-mode=$(jq -r '.services.almanac.environment.ALMANAC_MODE // empty' <<<"$config")
+read_settings() {
+  if ! config=$(compose config --format json almanac); then
+    echo "deploy: docker compose could not read ${compose_args[1]} with $STATE/prod.env (see above), so ALMANAC_MODE is unknown; see $runbook" >&2
+    return 1
+  fi
+  mode=$(jq -r '.services.almanac.environment.ALMANAC_MODE // empty' <<<"$config")
+}
+
+# Go writes nothing unless ALMANAC_MODE is live and ALMANAC_READ_ONLY is 0. Anything between the two
+# is a run that someone meant to be live, or meant not to be, so it is refused. It says which way the
+# stack runs once, and again only when that changed.
+way=
+check_go_settings() {
+  local read_only now rust_running live
+  if ! jq -e '.services.almanac.environment | ((.SKIFT_ADDRESS // "") != "") and ((.TASKCHAMPION_SYNC_URL // "") == "")' <<<"$config" >/dev/null; then
+    echo "deploy: $STATE/prod.env must set SKIFT_ADDRESS and not TASKCHAMPION_SYNC_URL: the Go image has no task to file to taskchampion with; see $runbook" >&2
+    return 1
+  fi
+  read_only=$(jq -r '.services.almanac.environment.ALMANAC_READ_ONLY // empty' <<<"$config")
+  if [[ $read_only == 1 ]]; then
+    now="read-only dry run: this stack files nothing and writes nothing to Bugsink"
+  elif [[ $read_only == 0 && $mode == live ]]; then
+    now="LIVE: $STATE/prod.env sets ALMANAC_MODE=live and ALMANAC_READ_ONLY=0, so this stack files for real"
+  else
+    echo "deploy: ALMANAC_MODE=\"$mode\" with ALMANAC_READ_ONLY=\"$read_only\" in $STATE/prod.env is neither read-only (ALMANAC_READ_ONLY=1, the default) nor live (ALMANAC_MODE=live and ALMANAC_READ_ONLY=0); see $runbook" >&2
+    return 1
+  fi
+  [[ $now == "$way" ]] || echo "deploy: $now"
+  way=$now
+  if [[ $read_only == 0 ]] && ((!throwaway)); then
+    if ! rust_running=$(docker ps -q --filter label=com.docker.compose.project=brined-almanac-prod --filter label=com.docker.compose.service=almanac); then
+      echo "deploy: docker could not say whether the Rust almanac is running, and two live ones file everything twice" >&2
+      return 1
+    fi
+    if [[ -n $rust_running ]]; then
+      echo "deploy: the Rust almanac is running, and two live ones file everything twice; use scripts/switch --to go, which stops it and copies what it filed" >&2
+      return 1
+    fi
+    live=$(live_stack "$pulled")
+    if [[ $live != go ]]; then
+      echo "deploy: $pulled/live-stack says ${live}, not go, so this store does not hold what the Rust one filed, and going live on it files all of that again; use scripts/switch --to go, see $runbook, section Switch" >&2
+      return 1
+    fi
+  fi
+}
+
+read_settings || exit 1
 if [[ $stack == rust ]]; then
   if [[ $mode != live ]]; then
     shown=\"$mode\"
@@ -299,36 +341,7 @@ if [[ $stack == rust ]]; then
   }
   ((throwaway || db_only)) || refuse_beside_go
 else
-  # Go writes nothing unless ALMANAC_MODE is live and ALMANAC_READ_ONLY is 0. Anything between the two
-  # is a run that someone meant to be live, or meant not to be, so it is refused.
-  read_only=$(jq -r '.services.almanac.environment.ALMANAC_READ_ONLY // empty' <<<"$config")
-  if [[ $read_only == 1 ]]; then
-    echo "deploy: read-only dry run: this stack files nothing and writes nothing to Bugsink"
-  elif [[ $read_only == 0 && $mode == live ]]; then
-    echo "deploy: LIVE: $STATE/prod.env sets ALMANAC_MODE=live and ALMANAC_READ_ONLY=0, so this stack files for real"
-    if ((!throwaway)); then
-      if ! rust_running=$(docker ps -q --filter label=com.docker.compose.project=brined-almanac-prod --filter label=com.docker.compose.service=almanac); then
-        echo "deploy: docker could not say whether the Rust almanac is running, and two live ones file everything twice" >&2
-        exit 1
-      fi
-      if [[ -n $rust_running ]]; then
-        echo "deploy: the Rust almanac is running, and two live ones file everything twice; use scripts/switch --to go, which stops it and copies what it filed" >&2
-        exit 1
-      fi
-      live=$(live_stack "$pulled")
-      if [[ $live != go ]]; then
-        echo "deploy: $pulled/live-stack says ${live}, not go, so this store does not hold what the Rust one filed, and going live on it files all of that again; use scripts/switch --to go, see $runbook, section Switch" >&2
-        exit 1
-      fi
-    fi
-  else
-    echo "deploy: ALMANAC_MODE=\"$mode\" with ALMANAC_READ_ONLY=\"$read_only\" in $STATE/prod.env is neither read-only (ALMANAC_READ_ONLY=1, the default) nor live (ALMANAC_MODE=live and ALMANAC_READ_ONLY=0); see $runbook" >&2
-    exit 1
-  fi
-  if ! jq -e '.services.almanac.environment | ((.SKIFT_ADDRESS // "") != "") and ((.TASKCHAMPION_SYNC_URL // "") == "")' <<<"$config" >/dev/null; then
-    echo "deploy: $STATE/prod.env must set SKIFT_ADDRESS and not TASKCHAMPION_SYNC_URL: the Go image has no task to file to taskchampion with; see $runbook" >&2
-    exit 1
-  fi
+  check_go_settings || exit 1
 fi
 echo "deploy: state dir ok ($STATE)"
 
@@ -388,7 +401,29 @@ fi
 # the binary too, so it checks the same way.
 waiting "docker to say whether $target's db is running, and how many events are pending"
 if [[ -n $(compose ps -q --status running db 2>/dev/null) ]]; then
-  pending=$(compose exec -T db psql -U "$stack_db" -d "$stack_db" -tAc 'select count(*) from pending')
+  # A db whose almanac never came up has no tables yet. Any other error stops.
+  pending=$(compose exec -T db psql -U "$stack_db" -d "$stack_db" -X -q -tA -v ON_ERROR_STOP=1 <<'SQL'
+select to_regclass('pending') is not null as migrated \gset
+\if :migrated
+  select count(*) from pending;
+\else
+  \echo none
+\endif
+SQL
+  ) || {
+    echo "deploy: could not count $target's pending events (see above)" >&2
+    exit 1
+  }
+  if [[ $pending == none ]]; then
+    # Before the first good deploy that is expected. Once :prod exists the store has been lost, by a
+    # failed restore or a new volume, and a live daemon on an empty one files everything again.
+    # --db-only starts no daemon, and :prod says nothing about a throwaway.
+    if ((!throwaway && !db_only && !allow_pending)) && docker image inspect --format '{{.Id}}' "$stack_image:prod" >/dev/null 2>&1; then
+      echo "deploy: $target's store is empty, though $stack_image:prod exists, so it was deployed before. Load a dump with scripts/restore${stack_flag:+ $stack_flag} first, or pass --allow-pending to start on an empty store, which files every current finding again when live" >&2
+      exit 1
+    fi
+    pending=0
+  fi
   if [[ $pending != 0 && $allow_pending == 0 ]]; then
     echo "deploy: $pending event(s) wait in $target's pending table; let them run on the current binary first, or pass --allow-pending to go on anyway (steading-ai/almanac#10)" >&2
     exit 1
@@ -474,6 +509,12 @@ up_then_promote() {
   fi
   save_daemon_logs
   [[ $stack != rust ]] || ((throwaway)) || refuse_beside_go
+  # The build takes minutes, and prod.env or the Rust almanac can change meanwhile. up reads prod.env
+  # again, so these are the values it uses.
+  if [[ $stack == go ]] && ! { read_settings && check_go_settings; }; then
+    echo "deploy: that changed since this run began, so nothing was started on $tag, and :prod stays on $stays" >&2
+    return 1
+  fi
   waiting "${via_op}docker compose up --wait, until every service is healthy"
   if ! with_secrets docker compose "${compose_args[@]}" up -d --wait; then
     echo "deploy: up --wait failed on $tag, so :prod stays on $stays, but containers may already be on $tag; read the logs as in $runbook, section When it breaks. $back" >&2

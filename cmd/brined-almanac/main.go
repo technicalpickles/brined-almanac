@@ -1,5 +1,5 @@
 // Command brined-almanac is the Go port. It runs beside the Rust binary and, until cutover, acts
-// on nothing: ALMANAC_READ_ONLY is 1 unless the environment sets it. See
+// on nothing: ALMANAC_READ_ONLY is 1 unless the environment gives it a value. See
 // docs/adrs/0001-port-to-go-alongside-rust.md.
 package main
 
@@ -35,7 +35,9 @@ import (
 var models = []model.Workflow{hoststate.Model, bugsinkissues.Model, securityalerts.Model}
 
 func main() {
-	if _, set := os.LookupEnv("ALMANAC_READ_ONLY"); !set {
+	// Almanac takes an empty value for not read-only, and a bare ALMANAC_READ_ONLY= in an env file
+	// is a value someone forgot.
+	if os.Getenv("ALMANAC_READ_ONLY") == "" {
 		_ = os.Setenv("ALMANAC_READ_ONLY", "1")
 	}
 	app.Almanac{

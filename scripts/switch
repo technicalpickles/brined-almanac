@@ -121,7 +121,7 @@ done
 [[ -d $rust_state && -d $go_state ]] || die "a state dir is missing: $rust_state and $go_state must both exist; see docs/runbooks/go-prod.md"
 # Resolved, so a symlink cannot make one side's files the other's.
 rust_state=$(cd "$rust_state" && pwd -P) go_state=$(cd "$go_state" && pwd -P)
-if inside "$go_state" "$rust_state" || inside "$rust_state" "$go_state"; then
+if shares_rust_state "$go_state" "$rust_state" || inside "$rust_state" "$go_state"; then
   die "the state dirs $rust_state and $go_state are the same or one is inside the other"
 fi
 export BRINED_ALMANAC_STATE=$rust_state BRINED_ALMANAC_GO_STATE=$go_state
