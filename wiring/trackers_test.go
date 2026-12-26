@@ -3,6 +3,7 @@ package wiring_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -142,6 +143,20 @@ func TestResolveIsGuardedLikeFile(t *testing.T) {
 	}
 	if len(inner.Filed()) != 0 {
 		t.Fatal(inner.Filed())
+	}
+}
+
+func TestAsksAndResolvesOnAPrivateTarget(t *testing.T) {
+	inner := &recorder{}
+	tracker := wiring.NewPrivateOnly(inner, &fakeVisibility{private: true})
+	if err := tracker.Ask(context.Background(), "k1", question()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tracker.Resolve(context.Background(), "k2", effect.Closing{Target: target}); err != nil {
+		t.Fatal(err)
+	}
+	if got := inner.Filed(); !slices.Equal(got, []string{"k1", "k2"}) {
+		t.Fatal(got)
 	}
 }
 

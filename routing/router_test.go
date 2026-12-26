@@ -3,6 +3,7 @@ package routing_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +14,10 @@ import (
 	"github.com/technicalpickles/brined-almanac/routing"
 )
 
-type recorder struct{ calls []string }
+type recorder struct {
+	calls     []string
+	questions []effect.Question
+}
 
 func (r *recorder) File(_ context.Context, key string, issue effect.Issue) error {
 	r.calls = append(r.calls, "file "+key+" "+issue.Target.String())
@@ -22,6 +26,7 @@ func (r *recorder) File(_ context.Context, key string, issue effect.Issue) error
 
 func (r *recorder) Ask(_ context.Context, key string, q effect.Question) error {
 	r.calls = append(r.calls, "ask "+key+" "+q.Target.String())
+	r.questions = append(r.questions, q)
 	return nil
 }
 
@@ -57,6 +62,21 @@ func TestARepositoryTargetGoesToTheIssuesSide(t *testing.T) {
 		issues, tasks, err := route(t, "technicalpickles/brineworks", ask)
 		if err != nil || len(issues.calls) != 1 || len(tasks.calls) != 0 {
 			t.Errorf("ask=%v: err %v, issues %v, tasks %v", ask, err, issues.calls, tasks.calls)
+		}
+	}
+}
+
+func TestAQuestionIsAskedWholeAndNotFiled(t *testing.T) {
+	for _, target := range []string{"task:homelab.backup", "technicalpickles/brineworks"} {
+		issues, tasks := &recorder{}, &recorder{}
+		question := effect.Question{Question: "q", Target: hostile.MustParseSlug(target), Pull: 42, Body: hostile.New("b")}
+		if err := (routing.Router{Issues: issues, Tasks: tasks}).Ask(context.Background(), "k", question); err != nil {
+			t.Fatal(err)
+		}
+		calls := slices.Concat(issues.calls, tasks.calls)
+		asked := slices.Concat(issues.questions, tasks.questions)
+		if !slices.Equal(calls, []string{"ask k " + target}) || !reflect.DeepEqual(asked, []effect.Question{question}) {
+			t.Errorf("%s: calls %v, asked %v", target, calls, asked)
 		}
 	}
 }
