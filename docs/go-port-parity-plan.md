@@ -119,7 +119,7 @@ Nothing here schedules a cutover. This section records what a cutover onto a fre
 
 `.scratch/cutover-proof.sh` (not committed, since `.scratch` is ignored) runs every SQL statement and pipe below against two throwaway Postgres 17 containers. Rust's schema comes from the pinned crate's migrations, and Go's from the Go binary's own `check`. Its checks are named after the step slugs below. It never touches prod, and it runs neither side's backfill, which needs prod's tokens, so it stands in for the two dry runs with hand-inserted rows.
 
-Rust stays live through steps 1 and 2, so a failed gate leaves prod running. Step 7 is the point of no return. Before it, roll back by starting Rust again with the runbook's `start almanac` and dropping the Go database. After it, Go files work that Rust's `seen` does not hold, so starting Rust again would file it a second time, and this plan has no rollback for that. The shell helpers name the containers. Rust's prod database is not published to the host ([ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so every command goes through `docker exec`. `brined-almanac-prod-db-1` is the container the runbook uses. `brined-almanac-go-prod-db-1` is inferred from ADR 0002's project name `brined-almanac-go-prod`, and no such stack exists yet, so use whatever container Go's prod database ends up in.
+Rust stays live through steps 1 and 2, so a failed gate leaves prod running. Step 7 is the point of no return. Before it, roll back by starting Rust again with the runbook's `start almanac` and dropping the Go database. After it, Go files work that Rust's `seen` does not hold, so starting Rust again would file it a second time, and this plan has no rollback for that. The shell helpers name the containers. Rust's prod database is not published to the host ([ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so every command goes through `docker exec`. `brined-almanac-prod-db-1` is the container the runbook uses. `brined-almanac-go-prod-db-1` is the database of `compose.go.prod.yaml`, which [runbooks/go-prod.md](runbooks/go-prod.md) deploys.
 
 ```sh
 rustdb() { docker exec -i brined-almanac-prod-db-1 psql -X -q -v ON_ERROR_STOP=1 -U almanac almanac "$@"; }
@@ -134,7 +134,7 @@ copy_seen() {
 }
 ```
 
-1. **Create Go's schema** (`go-schema`). Go has no migrate verb. A verb that opens the store with `DATABASE_URL` set runs goose first (`open` in `app/verbs.go:142` of the pinned `steading-ai/almanac`), and `check` is the one that does nothing else. Run `brined-almanac check` with `DATABASE_URL` pointed at the Go store and `ALMANAC_CONFIG=almanac.go.toml`. It prints `brined-almanac: ok, 3 workflow(s), read-only dry-run, ...`, creates the tables, and leaves `run_seq` at `last_value = 1`, `is_called = false` (measured). Step 4's `SELECT last_value FROM run_seq` needs this table. Until Go has an image, a Linux build mounted into any container on the database's network works, which is what the proof does:
+1. **Create Go's schema** (`go-schema`). Go has no migrate verb. A verb that opens the store with `DATABASE_URL` set runs goose first (`open` in `app/verbs.go:142` of the pinned `steading-ai/almanac`), and `check` is the one that does nothing else. Run `brined-almanac check` with `DATABASE_URL` pointed at the Go store and `ALMANAC_CONFIG=almanac.go.toml`. It prints `brined-almanac: ok, 3 workflow(s), read-only dry-run, ...`, creates the tables, and leaves `run_seq` at `last_value = 1`, `is_called = false` (measured). Step 4's `SELECT last_value FROM run_seq` needs this table. For the prod store, `mise run deploy -- --go` as a read-only dry run does this step, since the daemon migrates when it starts. Stop its `almanac` before step 4. For the copy in step 2, a Linux build mounted into any container on the database's network works, which is what the proof does:
 
    ```sh
    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o .scratch/brined-almanac ./cmd/brined-almanac
@@ -216,7 +216,15 @@ copy_seen() {
 
    Keep the host-state episodes file the same way. `HOST_STATE_EPISODES` is a file in the `episodes` volume, and both sides read and write one format (each side's tests load `tests/fixtures/host_state/episodes.json`). A missing file files each open outage once more.
 
-7. **Start Go live.** This is the point of no return. Rust stays stopped. Go defaults to a read-only dry run (porting-plan row 13, [ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so start it with `ALMANAC_MODE=live` and `ALMANAC_READ_ONLY=0`, with `DATABASE_URL` pointed at the Go store and `ALMANAC_CONFIG=almanac.go.toml`. No Go prod stack exists yet, so the command depends on the stack Go's prod ends up in.
+   Both files sit in volumes of the same name in each project. With both `almanac` containers stopped, copy them across, keeping their owner:
+
+   ```sh
+   for v in bugsink episodes; do
+     docker run --rm -v "brined-almanac-prod_$v:/from:ro" -v "brined-almanac-go-prod_$v:/to" postgres:17-alpine cp -a /from/. /to/
+   done
+   ```
+
+7. **Start Go live.** This is the point of no return. Rust stays stopped. Go defaults to a read-only dry run (porting-plan row 13, [ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so set `ALMANAC_MODE=live` and `ALMANAC_READ_ONLY=0` in its `prod.env` and run `mise run deploy -- --go`, as in [runbooks/go-prod.md](runbooks/go-prod.md#go-live). Deploy refuses while Rust's `almanac` runs. Leave Rust's `puller` running, since Go reads what it writes.
 
 ### Read-only queries Josh runs for the sizes
 

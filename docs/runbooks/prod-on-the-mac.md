@@ -2,7 +2,9 @@
 
 How to set up, deploy, and operate the brined-almanac prod stack on the Mac.
 The design and its reasons are in
-`docs/design/2026-11-06-prod-on-the-mac-design.md`.
+`docs/design/2026-11-06-prod-on-the-mac-design.md`. The Go port has a stack of
+its own, covered in [go-prod.md](go-prod.md). It reads what this stack's
+`puller` writes.
 
 The stack is the compose project `brined-almanac-prod`, defined in
 `compose.prod.yaml`, with four services:
@@ -606,8 +608,9 @@ A throwaway run differs from a prod deploy in these ways:
 - No `prod` tag moves. `--rollback` still works, with any tag on the Mac.
 - It skips `checks/collect` and the LaunchAgent install.
 
-The check compares against `~/.local/share/brined-almanac`. If prod's state
-dir ever moves, change `prod_state` in `scripts/deploy` too.
+The check compares against `~/.local/share/brined-almanac` and
+`~/.local/share/brined-almanac-go`. If either prod's state dir ever moves,
+change that list in `scripts/deploy` too.
 
 ## Rotation
 
@@ -1140,6 +1143,8 @@ That command builds the images and starts `db` alone. Run it, then run
 
 It refuses before it stops or drops anything when:
 
+- the dump is the Go store's (it creates `store_schema_version`). `--go`
+  restores that one;
 - the dump is missing or empty;
 - the dump does not end with `-- PostgreSQL database dump complete`. A dump
   cut short before its post-data section restores without an error but with
@@ -1253,6 +1258,7 @@ takes a few minutes and needs a clean tree. It checks these things:
 - The gate stops a store with no runs, and a store past `--want-migration`.
 - A finding filed after the dump files again under a new run id.
 - The older build runs an event that was pending in the dump.
+- A build that will not start fails its rollback, and the good one comes back.
 
 The bad migration is simulated: the drill adds a migration row and renames a
 column. Run the drill after you change `scripts/deploy`, `scripts/restore` or

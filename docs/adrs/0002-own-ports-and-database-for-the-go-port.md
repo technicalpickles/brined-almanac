@@ -55,6 +55,8 @@ So a shared database is not an option even in principle. Go's first migration me
 
 Not decided here: the prod shape for Go. When it comes, the loopback rule means Go cannot copy Rust's `ALMANAC_LISTEN=0.0.0.0` and port publish. Its healthcheck runs inside the container, and the deploy script checks health with `docker compose exec`, not a curl from the host. Its compose project and database follow the names above (`brined-almanac-go-prod`, `brined_almanac_go`).
 
+Decided since (2026-12-26), on those terms, in `compose.go.prod.yaml` and [the Go prod runbook](../runbooks/go-prod.md).
+
 ## Consequences
 
 - Rust prod, Rust dev and Go dev run at the same time, on 8788 and 8790, with three separate Postgres servers. Measured with prod up: `mise run go:run -- run` logged `"scope":"brined-almanac.dry-run","read_only":true,"listen":"127.0.0.1:8790"`, both `/healthz` answered 200, and `brined_almanac_go` held Go's ten tables plus its two goose version tables.

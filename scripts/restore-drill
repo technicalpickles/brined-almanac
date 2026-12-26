@@ -183,7 +183,7 @@ if [[ $stack == go ]]; then
   wait_for "the first read-only scan" sql_is t "select count(*) > 0 from outbox"
   check "read-only: every effect is stored as one it would apply" would-apply "$(sql 'select distinct status from outbox')"
   check "read-only: the daemon says so" 1 "$(compose logs --no-log-prefix almanac | grep '"msg":"running"' | grep -c '"read_only":true')"
-  check "read-only: skift was only listed" "POST /skift.v1.SkiftService/ListNodes HTTP/1.1" "$(compose exec -T skift sort -u /tmp/requests)"
+  check "read-only: skift was only listed" "POST /skift.v1.GraphService/ListNodes HTTP/1.1" "$(compose exec -T skift sort -u /tmp/requests)"
   check "read-only: no Bugsink cursor or host-state episodes were written" "" \
     "$(compose exec -T almanac find /var/lib/brined-almanac -type f)"
   printf '%s\n' ALMANAC_MODE=live ALMANAC_READ_ONLY=0 >>"$state/prod.env"
