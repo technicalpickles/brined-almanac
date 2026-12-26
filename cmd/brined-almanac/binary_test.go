@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"net"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -61,5 +62,23 @@ func TestTheBinaryOnASkiftAddress(t *testing.T) {
 	_, stderr, _ = run(binary, dir, append(env, "ALMANAC_READ_ONLY=0"), "check")
 	if want := strings.Replace(line, "dry-run", "live", 1); !strings.HasPrefix(stderr, want) {
 		t.Errorf("check said %q, want %q first", stderr, want)
+	}
+}
+
+func TestTheBinarySyncCheckFailsWhenSkiftDoesNotAnswer(t *testing.T) {
+	binary, dir := build(t), t.TempDir()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := "http://" + listener.Addr().String()
+	_ = listener.Close()
+
+	env := []string{"DATABASE_URL=postgres://almanac@127.0.0.1:1/almanac", "SKIFT_ADDRESS=" + address}
+	stdout, stderr, err := run(binary, dir, env, "sync-check")
+	// "could not be reached" shows the failure is skift's, not an earlier one in the environment.
+	if err == nil || !strings.Contains(stderr, "sync-check failed") || !strings.Contains(stderr, "could not be reached") ||
+		strings.Contains(stdout+stderr, "skift ok") {
+		t.Fatalf("sync-check: %v, %q, %q", err, stdout, stderr)
 	}
 }

@@ -214,6 +214,11 @@ func TestSkiftCheckOnlyReads(t *testing.T) {
 	if got := skift.Methods(); !slices.Equal(got, []string{"ListNodes"}) {
 		t.Fatal(got)
 	}
+	// Without a label no node carries, upstream's client would page the whole graph.
+	want := map[string]any{"labels": []any{"almanac-sync-check"}}
+	if got := skift.Calls()[0].Request["filter"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("filter %v, want %v", got, want)
+	}
 }
 
 func TestSkiftCheckFailsWhenNothingAnswers(t *testing.T) {

@@ -121,6 +121,18 @@ func TestAProjectTargetsTrackerHandsOnTheBareProject(t *testing.T) {
 	}
 }
 
+func TestAProjectTargetsQuestionKeepsItsPullNumber(t *testing.T) {
+	inner := &recorder{}
+	question := effect.Question{Question: "q", Target: hostile.MustParseSlug("task:picklehome"), Pull: 42, Body: hostile.New("b")}
+	if err := (routing.ProjectTargets{Tracker: inner}).Ask(context.Background(), "k", question); err != nil {
+		t.Fatal(err)
+	}
+	question.Target = hostile.MustParseSlug("picklehome")
+	if !reflect.DeepEqual(inner.questions, []effect.Question{question}) {
+		t.Fatal(inner.questions)
+	}
+}
+
 func TestATargetWithoutTheTaskPrefixIsRefusedBeforeTheTrackerSeesIt(t *testing.T) {
 	inner := &recorder{}
 	err := routing.ProjectTargets{Tracker: inner}.File(context.Background(), "k", effect.Issue{Target: hostile.MustParseSlug("technicalpickles/brineworks")})
