@@ -439,7 +439,8 @@ It refuses while prod's `pending` table holds events: a binary with a different 
 delivery ids stay seen, so they never run
 ([steading-ai/almanac#10](https://github.com/steading-ai/almanac/issues/10)). Let them run on
 the current binary first, or pass `--allow-pending` when you know the payload
-shape did not change. It then builds both images under the short commit SHA
+shape did not change. It also refuses an empty store once a `prod` image
+exists, because the store was lost: restore a dump first. It then builds both images under the short commit SHA
 only, runs `docker compose up -d --wait` under one `op run` with the stack on
 that SHA, checks `/healthz`, and runs `brined-almanac sync-check` in the
 almanac container. Only after all three pass does it move the `prod` tag of

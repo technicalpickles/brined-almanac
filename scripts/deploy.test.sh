@@ -61,7 +61,7 @@ case "\$*" in
   *" exec -T db psql "*)
     [ -z "\${PSQL_FAIL:-}" ] || { echo "psql: error: stub cannot connect" >&2; exit 2; }
     if [ -z "\${NO_PENDING_TABLE:-}" ]; then echo "\${PENDING:-0}"
-    elif grep -q "to_regclass('pending')"; then echo 0
+    elif grep -q "to_regclass('pending')"; then echo none
     else echo 'ERROR:  relation "pending" does not exist' >&2; exit 1; fi ;;
   *" exec -T almanac brined-almanac sync-check") [ -z "\${SYNC_CHECK_FAIL:-}" ] || exit 1 ;;
   *" logs --no-color --timestamps")
@@ -322,6 +322,8 @@ run_deploy --rollback abc1234
 check "pending: none pending, rollback queries and proceeds" "0 1" "$rc $(called 'exec -T db psql')"
 
 # A first deploy that never got to migrate leaves a db with no pending table: nothing is pending.
+saved_prod_id=${PROD_ID:-}
+unset PROD_ID
 export NO_PENDING_TABLE=1
 for args in '' --allow-pending '--rollback abc1234'; do
   state
@@ -329,7 +331,28 @@ for args in '' --allow-pending '--rollback abc1234'; do
   run_deploy $args
   check "pending [$args]: no table yet counts as none, and deploys" "0 1" "$rc $(grep -c 'deploy: 0 pending event(s)' "$TMP/out" || true)"
 done
-unset NO_PENDING_TABLE
+
+# With a :prod build the stack ran before, so an empty store is a lost one.
+export PROD_ID=sha256:old
+for args in '' '--rollback abc1234'; do
+  state
+  # shellcheck disable=SC2086
+  run_deploy $args
+  check "lost store [$args]: refuses before build and up, and names restore" "1 0 0 1" \
+    "$rc $(called '^docker build') $(called ' up -d') $(grep -c 'store is empty.*scripts/restore first' "$TMP/err" || true)"
+done
+for args in --allow-pending --db-only; do
+  state
+  run_deploy "$args"
+  check "lost store [$args]: goes on" "0" "$rc"
+done
+unset PROD_ID NO_PENDING_TABLE
+[[ -z $saved_prod_id ]] || export PROD_ID=$saved_prod_id
+
+# A dir that cannot be entered must be refused, not looped over.
+# shellcheck disable=SC2016
+check "shared state: a dir that cannot be entered counts as shared" "0" \
+  "$(timeout 10 bash -c 'source "$1/stacks.sh"; cd() { return 1; }; shares_rust_state "$2" /nonexistent' _ "$here" "$TMP" >/dev/null 2>&1; echo $?)"
 export PSQL_FAIL=1
 for args in '' --allow-pending; do
   state
@@ -789,7 +812,11 @@ export DB_ID=db123 PENDING=2
 run_deploy --go
 check "go pending: asks its own database, and refuses before building" "1 0 1" \
   "$rc $(called '^docker build') $(called 'exec -T db psql -U brined_almanac_go -d brined_almanac_go ')"
-export NO_PENDING_TABLE=1
+export NO_PENDING_TABLE=1 PROD_ID=sha256:old
+run_deploy --go
+check "go lost store: refuses, and names the Go restore" "1 0 1" \
+  "$rc $(called '^docker build') $(grep -c 'scripts/restore --go first' "$TMP/err" || true)"
+unset PROD_ID
 run_deploy --go
 check "go pending: a db no daemon has migrated deploys" "0 1" "$rc $(grep -c 'deploy: 0 pending event(s)' "$TMP/out" || true)"
 unset DB_ID PENDING NO_PENDING_TABLE

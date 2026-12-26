@@ -56,7 +56,8 @@ shares_rust_state() {
   shift
   for dir in "$own" "$own/backups"; do
     [[ -d $dir ]] || continue
-    dir=$(cd "$dir" && pwd -P)
+    # A dir that cannot be entered cannot be ruled out, so it counts as shared.
+    dir=$(cd "$dir" && pwd -P) || return 0
     for rust in "$@"; do
       if inside "$dir" "$rust" || inside "$dir" "$rust/backups"; then return 0; fi
     done

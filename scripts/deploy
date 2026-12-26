@@ -377,19 +377,29 @@ fi
 # the binary too, so it checks the same way.
 waiting "docker to say whether $target's db is running, and how many events are pending"
 if [[ -n $(compose ps -q --status running db 2>/dev/null) ]]; then
-  # A db whose almanac never came up has no tables yet, so nothing is pending. Any other error stops.
+  # A db whose almanac never came up has no tables yet. Any other error stops.
   pending=$(compose exec -T db psql -U "$stack_db" -d "$stack_db" -X -q -tA -v ON_ERROR_STOP=1 <<'SQL'
 select to_regclass('pending') is not null as migrated \gset
 \if :migrated
   select count(*) from pending;
 \else
-  \echo 0
+  \echo none
 \endif
 SQL
   ) || {
     echo "deploy: could not count $target's pending events (see above)" >&2
     exit 1
   }
+  if [[ $pending == none ]]; then
+    # Before the first good deploy that is expected. Once :prod exists the store has been lost, by a
+    # failed restore or a new volume, and a live daemon on an empty one files everything again.
+    # --db-only starts no daemon, and :prod says nothing about a throwaway.
+    if ((!throwaway && !db_only && !allow_pending)) && docker image inspect --format '{{.Id}}' "$stack_image:prod" >/dev/null 2>&1; then
+      echo "deploy: $target's store is empty, though $stack_image:prod exists, so it was deployed before. Load a dump with scripts/restore${stack_flag:+ $stack_flag} first, or pass --allow-pending to start on an empty store, which files every current finding again when live" >&2
+      exit 1
+    fi
+    pending=0
+  fi
   if [[ $pending != 0 && $allow_pending == 0 ]]; then
     echo "deploy: $pending event(s) wait in $target's pending table; let them run on the current binary first, or pass --allow-pending to go on anyway (steading-ai/almanac#10)" >&2
     exit 1
