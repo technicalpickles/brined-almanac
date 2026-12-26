@@ -2,6 +2,9 @@ package routing_test
 
 import (
 	"context"
+	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +14,10 @@ import (
 	"github.com/technicalpickles/brined-almanac/routing"
 )
 
-type recorder struct{ calls []string }
+type recorder struct {
+	calls     []string
+	questions []effect.Question
+}
 
 func (r *recorder) File(_ context.Context, key string, issue effect.Issue) error {
 	r.calls = append(r.calls, "file "+key+" "+issue.Target.String())
@@ -20,6 +26,7 @@ func (r *recorder) File(_ context.Context, key string, issue effect.Issue) error
 
 func (r *recorder) Ask(_ context.Context, key string, q effect.Question) error {
 	r.calls = append(r.calls, "ask "+key+" "+q.Target.String())
+	r.questions = append(r.questions, q)
 	return nil
 }
 
@@ -59,6 +66,21 @@ func TestARepositoryTargetGoesToTheIssuesSide(t *testing.T) {
 	}
 }
 
+func TestAQuestionIsAskedWholeAndNotFiled(t *testing.T) {
+	for _, target := range []string{"task:homelab.backup", "technicalpickles/brineworks"} {
+		issues, tasks := &recorder{}, &recorder{}
+		question := effect.Question{Question: "q", Target: hostile.MustParseSlug(target), Pull: 42, Body: hostile.New("b")}
+		if err := (routing.Router{Issues: issues, Tasks: tasks}).Ask(context.Background(), "k", question); err != nil {
+			t.Fatal(err)
+		}
+		calls := slices.Concat(issues.calls, tasks.calls)
+		asked := slices.Concat(issues.questions, tasks.questions)
+		if !slices.Equal(calls, []string{"ask k " + target}) || !reflect.DeepEqual(asked, []effect.Question{question}) {
+			t.Errorf("%s: calls %v, asked %v", target, calls, asked)
+		}
+	}
+}
+
 func TestResolveGoesToTheSideThatFiled(t *testing.T) {
 	for target, wantTasks := range map[string]bool{"task:homelab.backup": true, "technicalpickles/brineworks": false} {
 		issues, tasks := &recorder{}, &recorder{}
@@ -81,5 +103,40 @@ func TestATaskTargetWithABadProjectGoesNowhere(t *testing.T) {
 		if len(issues.calls)+len(tasks.calls) != 0 {
 			t.Errorf("ask=%v: something was filed: %v %v", ask, issues.calls, tasks.calls)
 		}
+	}
+}
+
+func TestAProjectTargetsTrackerHandsOnTheBareProject(t *testing.T) {
+	inner := &recorder{}
+	tasks := routing.ProjectTargets{Tracker: inner}
+	ctx, target := context.Background(), hostile.MustParseSlug("task:picklehome")
+	err := errors.Join(
+		tasks.File(ctx, "k1", effect.Issue{Target: target}),
+		tasks.Ask(ctx, "k2", effect.Question{Target: target}),
+		tasks.Resolve(ctx, "k3", effect.Closing{Target: target}),
+	)
+	want := []string{"file k1 picklehome", "ask k2 picklehome", "resolve k3 picklehome"}
+	if err != nil || !slices.Equal(inner.calls, want) {
+		t.Fatal(err, inner.calls)
+	}
+}
+
+func TestAProjectTargetsQuestionKeepsItsPullNumber(t *testing.T) {
+	inner := &recorder{}
+	question := effect.Question{Question: "q", Target: hostile.MustParseSlug("task:picklehome"), Pull: 42, Body: hostile.New("b")}
+	if err := (routing.ProjectTargets{Tracker: inner}).Ask(context.Background(), "k", question); err != nil {
+		t.Fatal(err)
+	}
+	question.Target = hostile.MustParseSlug("picklehome")
+	if !reflect.DeepEqual(inner.questions, []effect.Question{question}) {
+		t.Fatal(inner.questions)
+	}
+}
+
+func TestATargetWithoutTheTaskPrefixIsRefusedBeforeTheTrackerSeesIt(t *testing.T) {
+	inner := &recorder{}
+	err := routing.ProjectTargets{Tracker: inner}.File(context.Background(), "k", effect.Issue{Target: hostile.MustParseSlug("technicalpickles/brineworks")})
+	if err == nil || !strings.Contains(err.Error(), "not a task target") || len(inner.calls) != 0 {
+		t.Fatal(err, inner.calls)
 	}
 }

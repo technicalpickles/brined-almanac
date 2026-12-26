@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/ivy/almanac/app"
+	"github.com/ivy/almanac/effect"
 	"github.com/ivy/almanac/model"
 	"github.com/ivy/almanac/providers"
 
@@ -41,37 +42,57 @@ func main() {
 		Name:       "brined-almanac",
 		Vocabulary: brine.Vocabulary,
 		Models:     models,
-		Setup: func(_ context.Context, s app.Setting) (*providers.Set, error) {
-			return wiring.Providers(os.LookupEnv, s.Switches)
-		},
+		Setup:      setup,
 		Verbs: []app.Verb{
-			{Name: "sync-check", Short: "Pull the TaskChampion server's history into a throwaway replica, to prove the sync settings.", Run: syncCheck},
+			{Name: "sync-check", Short: "Check the tasks side: read from skift, or pull the TaskChampion history into a throwaway replica.", Run: syncCheck},
 			{Name: "cutover", Args: "[--apply]", Short: "Print the plan for resolving history in Bugsink, or carry it out with --apply.", Run: runCutover, Flags: cutoverFlags},
 		},
 		Commands: func() []*cobra.Command { return []*cobra.Command{compare.Command(models)} },
 	}.Main()
 }
 
-// syncCheck pulls the real server's history into a throwaway replica, so a wrong URL, client id
-// or encryption secret fails here instead of at the first filing.
+// setup says on stderr what the run is connected to, as Rust does, and makes the providers.
+func setup(_ context.Context, s app.Setting) (*providers.Set, error) {
+	choice, err := wiring.Choose(os.LookupEnv)
+	if err != nil {
+		return nil, err
+	}
+	// Stderr, so the output of the verbs a program reads is untouched.
+	fmt.Fprintf(os.Stderr, "brined-almanac: %s\n", wiring.StartupLine(choice, s.Switches.Mode == effect.Live))
+	return wiring.Providers(os.LookupEnv, s.Switches)
+}
+
+// syncCheck checks the tasks side before the first filing needs it. For skift it reads from the
+// graph, so a wrong address or identity fails here. For taskwarrior it pulls the real server's
+// history into a throwaway replica, so a wrong URL, client id or encryption secret fails here.
 func syncCheck(ctx context.Context, _ app.Setting, _ []string) (app.Said, error) {
+	failed := func(err error) (app.Said, error) { return app.Said{}, fmt.Errorf("sync-check failed: %w", err) }
 	dir, err := os.MkdirTemp("", "brined-almanac-sync-check-")
 	if err != nil {
-		return app.Said{}, fmt.Errorf("sync-check failed: %w", err)
+		return failed(err)
 	}
 	defer os.RemoveAll(dir)
-	config, err := wiring.SyncCheckConfig(os.LookupEnv, dir)
+	tasks, err := wiring.SyncCheckTasks(os.LookupEnv, dir)
 	if err != nil {
-		return app.Said{}, fmt.Errorf("sync-check failed: %w", err)
+		return failed(err)
 	}
-	pulled, err := taskwarrior.SyncCheck(ctx, config)
-	if err != nil {
-		return app.Said{}, fmt.Errorf("sync-check failed: %w", err)
+	switch tasks := tasks.(type) {
+	case wiring.SkiftTasks:
+		if err := wiring.SkiftCheck(ctx, tasks.Address); err != nil {
+			return failed(err)
+		}
+		return app.Said{Human: "brined-almanac: skift ok, listed nodes", JSON: map[string]bool{"listed": true}}, nil
+	case wiring.TaskwarriorTasks:
+		pulled, err := taskwarrior.SyncCheck(ctx, tasks.Config)
+		if err != nil {
+			return failed(err)
+		}
+		return app.Said{
+			Human: fmt.Sprintf("brined-almanac: sync ok, pulled %d task(s) from the server", pulled),
+			JSON:  map[string]int{"pulled": pulled},
+		}, nil
 	}
-	return app.Said{
-		Human: fmt.Sprintf("brined-almanac: sync ok, pulled %d task(s) from the server", pulled),
-		JSON:  map[string]int{"pulled": pulled},
-	}, nil
+	return failed(fmt.Errorf("no check for %v", tasks))
 }
 
 func cutoverFlags(flags *pflag.FlagSet) {
