@@ -395,7 +395,7 @@ SQL
     # failed restore or a new volume, and a live daemon on an empty one files everything again.
     # --db-only starts no daemon, and :prod says nothing about a throwaway.
     if ((!throwaway && !db_only && !allow_pending)) && docker image inspect --format '{{.Id}}' "$stack_image:prod" >/dev/null 2>&1; then
-      echo "deploy: $target's store is empty, though $stack_image:prod exists, so it was deployed before. Load a dump with scripts/restore${stack_flag:+ $stack_flag} first, or pass --allow-pending to start on an empty store, which files every current finding again when live" >&2
+      echo "deploy: $target's store is empty, though $stack_image:prod exists, so it was deployed before. Load a dump first with scripts/restore lost-volume${stack_flag:+ $stack_flag} --lost-at <time> <dump>, or pass --allow-pending to start on an empty store, which files every current finding again when live" >&2
       exit 1
     fi
     pending=0

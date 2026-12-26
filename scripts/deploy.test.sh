@@ -339,7 +339,7 @@ for args in '' '--rollback abc1234'; do
   # shellcheck disable=SC2086
   run_deploy $args
   check "lost store [$args]: refuses before build and up, and names restore" "1 0 0 1" \
-    "$rc $(called '^docker build') $(called ' up -d') $(grep -c 'store is empty.*scripts/restore first' "$TMP/err" || true)"
+    "$rc $(called '^docker build') $(called ' up -d') $(grep -c 'store is empty.*scripts/restore lost-volume --lost-at <time> <dump>,' "$TMP/err" || true)"
 done
 for args in --allow-pending --db-only; do
   state
@@ -815,7 +815,7 @@ check "go pending: asks its own database, and refuses before building" "1 0 1" \
 export NO_PENDING_TABLE=1 PROD_ID=sha256:old
 run_deploy --go
 check "go lost store: refuses, and names the Go restore" "1 0 1" \
-  "$rc $(called '^docker build') $(grep -c 'scripts/restore --go first' "$TMP/err" || true)"
+  "$rc $(called '^docker build') $(grep -c 'scripts/restore lost-volume --go --lost-at <time> <dump>,' "$TMP/err" || true)"
 unset PROD_ID
 run_deploy --go
 check "go pending: a db no daemon has migrated deploys" "0 1" "$rc $(grep -c 'deploy: 0 pending event(s)' "$TMP/out" || true)"
