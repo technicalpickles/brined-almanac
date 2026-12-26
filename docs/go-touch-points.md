@@ -98,6 +98,7 @@ None. `go.mod` pins almanac's `main` commit `30fbb87` with no `replace`.
 | `Tracker` (issues side) | `github.NewIssues(client, person)` | Unchanged from upstream |
 | `Tracker` (tasks side) | upstream's `skift.NewTracker` behind `routing.ProjectTargets`, or brined's own `effect.Tracker` that runs `task` | The runtime refuses tracker writes when `ALMANAC_READ_ONLY` is set, and a dry run delivers nothing |
 | `Router` | brined's `effect.Tracker` wrapping the two above | Uses `routing.Project` and `routing.FromTarget`, already ported |
+| security-alerts' open tasks | upstream's `skift.Client.Nodes`, provided as `brine.OpenNodes` when tasks go to skift and empty otherwise | Read only, so it runs in a dry or read-only run too. A title stays hostile: `securityalerts/skift.go` matches it through `hostile.Narrow`, which needs no declared package. `skift.Refusal` tells a missing project (`not_found`) from an archived one (`failed_precondition`). The pages are not a snapshot, on either side |
 | Tiers, host reports, Bugsink reader, alerts client | `providers.Provide[...]` in a `Setup` func shaped like `almanacs/renovate/wiring` | The alerts client needs its own token: `securityalerts.NewClient(base, token)` builds almanac's `github.Client` and brined's status call from one pair |
 | `sync-check`, `cutover` | `app.Almanac.Verbs` (flags via `Verb.Flags`) | `cutover --apply` also honors ReadOnly |
 | Views, `compare` | `app.Almanac.Commands` | Free once the workflows are models |

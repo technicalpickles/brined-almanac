@@ -1,0 +1,169 @@
+{
+  "about": "The open node for the one overdue repository is the 101st in its project, past the first page either side reads.",
+  "repositories": [
+    "example/one"
+  ],
+  "scans": [
+    {
+      "now": "2026-11-10T09:00:00Z",
+      "open": {
+        "one": [
+          "something else 1",
+          "something else 2",
+          "something else 3",
+          "something else 4",
+          "something else 5",
+          "something else 6",
+          "something else 7",
+          "something else 8",
+          "something else 9",
+          "something else 10",
+          "something else 11",
+          "something else 12",
+          "something else 13",
+          "something else 14",
+          "something else 15",
+          "something else 16",
+          "something else 17",
+          "something else 18",
+          "something else 19",
+          "something else 20",
+          "something else 21",
+          "something else 22",
+          "something else 23",
+          "something else 24",
+          "something else 25",
+          "something else 26",
+          "something else 27",
+          "something else 28",
+          "something else 29",
+          "something else 30",
+          "something else 31",
+          "something else 32",
+          "something else 33",
+          "something else 34",
+          "something else 35",
+          "something else 36",
+          "something else 37",
+          "something else 38",
+          "something else 39",
+          "something else 40",
+          "something else 41",
+          "something else 42",
+          "something else 43",
+          "something else 44",
+          "something else 45",
+          "something else 46",
+          "something else 47",
+          "something else 48",
+          "something else 49",
+          "something else 50",
+          "something else 51",
+          "something else 52",
+          "something else 53",
+          "something else 54",
+          "something else 55",
+          "something else 56",
+          "something else 57",
+          "something else 58",
+          "something else 59",
+          "something else 60",
+          "something else 61",
+          "something else 62",
+          "something else 63",
+          "something else 64",
+          "something else 65",
+          "something else 66",
+          "something else 67",
+          "something else 68",
+          "something else 69",
+          "something else 70",
+          "something else 71",
+          "something else 72",
+          "something else 73",
+          "something else 74",
+          "something else 75",
+          "something else 76",
+          "something else 77",
+          "something else 78",
+          "something else 79",
+          "something else 80",
+          "something else 81",
+          "something else 82",
+          "something else 83",
+          "something else 84",
+          "something else 85",
+          "something else 86",
+          "something else 87",
+          "something else 88",
+          "something else 89",
+          "something else 90",
+          "something else 91",
+          "something else 92",
+          "something else 93",
+          "something else 94",
+          "something else 95",
+          "something else 96",
+          "something else 97",
+          "something else 98",
+          "something else 99",
+          "something else 100",
+          "security-alerts: 9 overdue on example/one (9 high)"
+        ]
+      },
+      "answers": {
+        "/repos/example/one": {
+          "private": false
+        },
+        "/repos/example/one/vulnerability-alerts": {},
+        "/repos/example/one/dependabot/alerts?state=open&per_page=100": [
+          {
+            "number": 1,
+            "state": "open",
+            "dependency": {
+              "package": {
+                "ecosystem": "npm",
+                "name": "toml"
+              },
+              "manifest_path": "package-lock.json"
+            },
+            "security_advisory": {
+              "ghsa_id": "GHSA-0000-0000-0001",
+              "severity": "high"
+            },
+            "security_vulnerability": {
+              "first_patched_version": {
+                "identifier": "5.0.1"
+              }
+            },
+            "created_at": "2026-10-01T10:00:00Z",
+            "html_url": "https://github.com/example/one/security/dependabot/1"
+          },
+          {
+            "number": 2,
+            "state": "open",
+            "dependency": {
+              "package": {
+                "ecosystem": "npm",
+                "name": "toml"
+              },
+              "manifest_path": "package-lock.json"
+            },
+            "security_advisory": {
+              "ghsa_id": "GHSA-0000-0000-0002",
+              "severity": "low"
+            },
+            "security_vulnerability": {
+              "first_patched_version": {
+                "identifier": "5.0.1"
+              }
+            },
+            "created_at": "2026-11-01T10:00:00Z",
+            "html_url": "https://github.com/example/one/security/dependabot/2"
+          }
+        ],
+        "/repos/example/one/secret-scanning/alerts?state=open&per_page=100": []
+      }
+    }
+  ]
+}
