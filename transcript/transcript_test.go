@@ -531,3 +531,167 @@ func TestInvalidUTF8InsideOtherwiseValidJSONIsSkippedAndCounted(t *testing.T) {
 		t.Errorf("not json: got %d, want 1", result.Skipped.NotJSON)
 	}
 }
+
+func at(t *testing.T, raw string) transcript.At {
+	t.Helper()
+	a, ok := transcript.ParseAt(raw)
+	if !ok {
+		t.Fatalf("%q should parse", raw)
+	}
+	return a
+}
+
+func TestAtParseRejectsAnythingButAFullTimestamp(t *testing.T) {
+	for _, raw := range []string{
+		"2026-11-04T",
+		"2026-11-04T10",
+		"2026-11-04T10:00:00",
+		"2026-11-04T10:00:00Zjunk",
+		"2026-11-04T10:00:00Z\n",
+		"2026-11-04T10:00:00.Z",
+		"2026-11-04T10:00:00.1234567890Z",
+		"2026-11-04T10:00:00+0200",
+		"2026-13-04T10:00:00Z",
+		"2026-11-04T25:00:00Z",
+		"2026-11-04 10:00:00Z",
+		"2026-11-04T10:00:00Z; drop table",
+		"2026-11-04T10:00:00Z" + strings.Repeat("x", 10_000),
+		// Where Rust's time crate draws its ranges.
+		"2026-11-04T24:00:00Z",
+		"2026-11-04t10:00:00Z",
+		"2026-11-04T10:00:00z",
+		"2026-02-29T10:00:00Z",
+		"2026-11-31T10:00:00Z",
+		"2026-11-04T10:00:00+24:00",
+		"2026-11-04T10:00:00+02:60",
+		"2026-11-04T10:00:00,5Z",
+		"2026-11-04T23:59:60Z",
+		"2026-12-31T23:59:61Z",
+		"0000-01-01T00:00:00+00:01",
+		"9999-12-31T23:59:59-00:01",
+	} {
+		if _, ok := transcript.ParseAt(raw); ok {
+			t.Errorf("%q should be rejected", raw)
+		}
+	}
+}
+
+func TestAtParseTurnsAnOffsetIntoZ(t *testing.T) {
+	for _, c := range []struct{ raw, want string }{
+		{"2026-11-04T10:00:00+02:00", "2026-11-04T08:00:00Z"},
+		{"2026-11-04T01:00:00+02:00", "2026-11-03T23:00:00Z"},
+		{"2026-11-04T10:00:00-05:30", "2026-11-04T15:30:00Z"},
+		{"2026-11-04T10:00:00.250+02:00", "2026-11-04T08:00:00.25Z"},
+		{"2026-11-04T10:00:00-00:00", "2026-11-04T10:00:00Z"},
+		{"2026-11-04T10:00:00+23:59", "2026-11-03T10:01:00Z"},
+		{"2026-11-04T10:00:00.000000000Z", "2026-11-04T10:00:00Z"},
+		{"2026-12-31T23:59:60Z", "2026-12-31T23:59:59.999999999Z"},
+		{"2027-01-01T01:59:60.5+02:00", "2026-12-31T23:59:59.999999999Z"},
+		{"9999-12-31T23:59:59Z", "9999-12-31T23:59:59Z"},
+	} {
+		if got := at(t, c.raw).String(); got != c.want {
+			t.Errorf("%q: got %s, want %s", c.raw, got, c.want)
+		}
+	}
+	if got := at(t, "2026-11-04T01:00:00+02:00").Day().String(); got != "2026-11-03" {
+		t.Errorf("day: got %s", got)
+	}
+}
+
+func TestANormalisedAtIsASlugSoAClusterCanCarryIt(t *testing.T) {
+	for _, raw := range []string{"2026-11-04T10:00:00+02:00", "2026-11-04T10:00:00.5-07:00"} {
+		if _, err := hostile.ParseSlug(at(t, raw).String()); err != nil {
+			t.Errorf("%q: %v", raw, err)
+		}
+	}
+}
+
+func TestAtOrdersByInstantEvenWithFractionalSeconds(t *testing.T) {
+	whole := at(t, "2026-11-04T10:00:00Z")
+	half := at(t, "2026-11-04T10:00:00.5Z")
+	next := at(t, "2026-11-04T10:00:01Z")
+	if !whole.Before(half) || !half.Before(next) {
+		t.Error("not ordered by instant")
+	}
+	if at(t, "2026-11-04T10:00:00.50Z") != half || at(t, "2026-11-04T10:00:00.0Z") != whole {
+		t.Error("one instant has two spellings")
+	}
+	if !at(t, "2026-11-04T10:00:00.05Z").Before(at(t, "2026-11-04T10:00:00.1Z")) {
+		t.Error(".05 is not before .1")
+	}
+	if !at(t, "2026-11-04T10:00:00+02:00").Before(at(t, "2026-11-04T09:00:00Z")) {
+		t.Error("the offset did not count")
+	}
+	if at(t, "2026-11-04T10:00:00+02:00") != at(t, "2026-11-04T08:00:00Z") {
+		t.Error("an offset made another instant")
+	}
+}
+
+func TestErrorsComeBackSortedByInstantWithFractionalSeconds(t *testing.T) {
+	f := newFixture(t)
+	f.file("a.jsonl").
+		with(mcp("brineworks", "triage_apply").atTime("2026-11-04T10:00:00.5Z")).
+		with(mcp("brineworks", "triage_apply").atTime("2026-11-04T10:00:00Z")).
+		write()
+
+	errs := readDir(t, f).Errors
+
+	if len(errs) != 2 || errs[0].At.String() != "2026-11-04T10:00:00Z" {
+		t.Errorf("got %v", errs)
+	}
+}
+
+func TestAFailureStampedWithAnOffsetIsRead(t *testing.T) {
+	result := readOne(t, mcp("brineworks", "triage_apply").atTime("2026-11-04T10:00:00+02:00"))
+
+	if result.Skipped.Undated != 0 {
+		t.Errorf("undated: got %d", result.Skipped.Undated)
+	}
+	if got := only(t, result).At.String(); got != "2026-11-04T08:00:00Z" {
+		t.Errorf("at: got %s", got)
+	}
+}
+
+// resultEvent is one result line with no content, with id unless it is nil.
+func resultEvent(t *testing.T, id any, isError bool) string {
+	t.Helper()
+	event := map[string]any{
+		"type":      "message",
+		"timestamp": defaultTime,
+		"message":   map[string]any{roleKey: resultRole, "isError": isError, "content": []any{}},
+	}
+	if id != nil {
+		event["id"] = id
+	}
+	line, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(line)
+}
+
+func readLines(t *testing.T, lines ...string) transcript.Read {
+	t.Helper()
+	f := newFixture(t)
+	b := f.file("a.jsonl")
+	b.lines = lines
+	b.write()
+	return readDir(t, f)
+}
+
+func TestAFailedResultWithNoStringIDIsCountedAndDropped(t *testing.T) {
+	result := readLines(t, resultEvent(t, nil, true), resultEvent(t, 7, true))
+
+	if result.Skipped.NoID != 2 {
+		t.Errorf("no id: got %d, want 2", result.Skipped.NoID)
+	}
+	if len(result.Errors) != 0 {
+		t.Errorf("got %d errors, want none", len(result.Errors))
+	}
+}
+
+func TestASuccessfulResultWithNoIDIsNotCounted(t *testing.T) {
+	if got := readLines(t, resultEvent(t, nil, false)).Skipped.NoID; got != 0 {
+		t.Errorf("no id: got %d, want 0", got)
+	}
+}

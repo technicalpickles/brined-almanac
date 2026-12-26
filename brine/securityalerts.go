@@ -143,7 +143,7 @@ var (
 		"the count is more than zero", isPositive)
 	ScanSecurityAlerts = vocab.Scan(Vocabulary, "brine.security_alerts",
 		"repositories with overdue security alerts, and repositories where alerts are switched off",
-		scanSecurityAlerts, needsAlertsClient, needsTiers, needsOpenNodes)
+		timed("security-alerts", scanSecurityAlerts), needsAlertsClient, needsTiers, needsOpenNodes)
 )
 
 func scanSecurityAlerts(ctx context.Context, scanner *workflow.Scanner) ([]workflow.Found, error) {

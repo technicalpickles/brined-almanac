@@ -247,7 +247,7 @@ func pyStr(text string) string {
 }
 
 func addSeconds(iso string, seconds int) string {
-	if len(iso) < 19 {
+	if seconds == 0 || len(iso) < 19 {
 		return iso
 	}
 	at, err := time.Parse("2006-01-02T15:04:05", iso[:19])
