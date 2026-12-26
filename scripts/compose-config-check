@@ -27,6 +27,7 @@ rendered=$(render BRINED_ALMANAC_GITHUB_TOKEN=x BRINED_ALMANAC_GITHUB_ALERTS_TOK
 jq -e '
   .name == "brined-almanac-prod"
   and .services.db.ports == null
+  and (.services.db.healthcheck.test | index("-h") != null and index("127.0.0.1") != null)
   and .services.almanac.environment.DATABASE_URL == "postgres://almanac@db:5432/almanac"
   and .services.almanac.environment.BRENT_TRANSCRIPTS == "/transcripts"
   and .services.almanac.environment.TASKCHAMPION_CLIENT_ID == "c"

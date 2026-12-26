@@ -349,6 +349,62 @@ check "a Go dump into the Rust stack: refused before docker, says which stack" "
 run_restore bad-migration --want-migration 5 --rollback abc1234 "$D/go.sql"
 check "a Go dump into the Rust stack, bad-migration: refused before docker" "1 0" "$rc $(calls)"
 
+# after-switch: once scripts/switch made a stack the live one, only a dump that carries that switch's
+# mark is good. Every older one lacks what the other stack filed.
+export BRINED_ALMANAC_GO_STATE=$TMP/go-state
+mkdir -p "$BRINED_ALMANAC_GO_STATE/backups"
+marked() { sed "2a\\
+\\
+COMMENT ON TABLE public.runs IS 'scripts/switch $2';
+" "$D/$1.sql"; }
+for s in rust go; do
+  marked $s 20261201t000000z >"$D/$s-now.sql"
+  marked $s 20261101t000000z >"$D/$s-earlier.sql"
+  # A row that only quotes the mark is data.
+  { cat "$D/$s.sql"; printf "COPY public.t (a) FROM stdin;\nCOMMENT ON TABLE public.runs IS 'scripts/switch 20261201t000000z';\n\\\\.\n%s" "$trailer"; } >"$D/$s-quotes.sql"
+done
+touch -d 2026-12-01T03:00:00 "$D"/{rust,go}-{now,earlier,quotes}.sql
+# after STACK LIVE-STACK DUMP WANT...
+after() {
+  local stack=$1 line=$2 dump=$3 flag=
+  [ "$stack" = rust ] || flag=--go
+  echo "$line" >"$STATE/live-stack"
+  # shellcheck disable=SC2086
+  lost $flag "$D/$dump.sql"
+}
+now=20261201t000000z before=20261101t000000z
+for s in rust go; do
+  other=go dir=$STATE
+  if [ $s = go ]; then other=rust dir=$BRINED_ALMANAC_GO_STATE; fi
+  cp "$D/$s-now.sql" "$dir/backups/almanac-switch-$now.sql"
+  for old in $s $s-earlier $s-quotes; do
+    after $s "$s $now" "$old"
+    check "$s is live since a switch, dump [$old]: refused before docker, and names the one to use" "1 0 1 1" \
+      "$rc $(calls) $(said 'is from before the switch' err) $(said "^restore:   $dir/backups/almanac-switch-$now.sql\$" err)"
+  done
+  after $s "$s $now" "$s-now"
+  check "$s is live since a switch, a dump from after it: restores" "0" "$rc"
+  after $s "switching-to-$other $now $before" "$s-earlier"
+  check "$s is still the live store mid-switch: a dump since it became that restores" "0" "$rc"
+  after $s "switching-to-$other $now $before" $s
+  check "$s is still the live store mid-switch: one from before that is refused" "1 0" "$rc $(calls)"
+  for line in "$other $now" "switching-to-$s $now" "switching-to-$other $now" $s; do
+    after $s "$line" $s
+    check "$s, live-stack [$line]: any dump of it restores" "0" "$rc"
+  done
+  rm "$dir/backups/almanac-switch-$now.sql"
+done
+# A throwaway that names only its own state dir does not look at the Rust stack's default one.
+echo "go $now" >"$RUST_DEFAULT/live-stack"
+export BRINED_ALMANAC_COMPOSE_FILE=other.yaml BRINED_ALMANAC_COMPOSE_PROJECT=proj
+unset BRINED_ALMANAC_STATE
+lost --go "$D/go.sql"
+check "a throwaway's restore ignores prod's live-stack" "0" "$rc"
+unset BRINED_ALMANAC_COMPOSE_FILE BRINED_ALMANAC_COMPOSE_PROJECT BRINED_ALMANAC_GO_STATE
+export BRINED_ALMANAC_STATE=$STATE
+rm "$RUST_DEFAULT/live-stack" "$STATE/live-stack"
+rm -f "$TMP"/go-state/backups/*
+
 # The Go stack: its own compose file, database and state dir.
 export BRINED_ALMANAC_GO_STATE=$TMP/go-state
 mkdir -p "$BRINED_ALMANAC_GO_STATE/backups"

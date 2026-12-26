@@ -70,9 +70,10 @@ run the host-state collector, the puller or the LaunchAgent install, which
 belong to the Rust deploy.
 
 It refuses to go live while the Rust `almanac` container is running, because
-each would file what the other files. It reads `prod.env` and asks about the
-Rust container twice, at the start and again just before `up`, so a change made
-while the image builds counts.
+each would file what the other files, or before a [switch](#switch) has copied
+Rust's state here. It reads `prod.env` and asks about the Rust container twice,
+at the start and again just before `up`, so a change made while the image builds
+counts.
 
 As a read-only dry run it still scans GitHub, Bugsink and skift every 15
 minutes, with the same tokens as the Rust one, so those APIs see twice the
@@ -107,8 +108,10 @@ After a crash, the daemon waits up to 15 seconds for the dead one's lease to
 run out before it answers `/healthz`. `connection refused` in that window is
 normal.
 
-`checks/stack-health` and the dead-man ping watch the Rust stack only. Nothing
-alerts when this one is down.
+`checks/stack-health` and the dead-man ping watch the stack that is meant to be
+live. Until the switch that is the Rust one, so nothing alerts when a read-only
+Go stack is down, but a Go almanac that files for real beside Rust is critical.
+After it, they watch this one and Rust's puller.
 
 ## When it breaks
 
@@ -169,6 +172,12 @@ scripts/restore lost-volume --go --lost-at 2026-12-28T08:00:00 "$GO_STATE/backup
 scripts/restore bad-migration --go --want-migration <n> --rollback <older sha> "$GO_STATE/backups/almanac-<date>.sql"
 ```
 
+While Go is live, the dump has to be from after the switch to it. An older one
+doesn't hold what Rust filed, so starting on it would file all of that again. The
+script refuses it, and lists the dumps that are new enough. The switch itself
+leaves the first of them, `almanac-switch-<time>.sql`, since that day's own dump
+is usually from before it.
+
 It refuses a dump of the Rust store, and the Rust restore refuses a dump of this
 one, before either stops anything. It stops `almanac` and `backup`, never
 starts them, and prints the command that does. Before it drops the database it
@@ -202,38 +211,185 @@ mise run go:prod -- stop            # everything
 ```
 
 A run under way gets 30 seconds to finish. `mise run go:prod -- start` brings
-the same build back. Stopping keeps every volume. `down --volumes` deletes the
+the same build back. While Go isn't the live side, `start`, `restart` and
+`unpause` refuse if the container there would file for real. A read-only one
+starts as usual. Stopping keeps every volume. `down --volumes` deletes the
 store.
 
-## Go live
+## Switch
 
-Don't do this on its own. It is the last step of
-[the cutover](../go-port-parity-plan.md#cutover-onto-a-fresh-go-store), after
-the Rust `almanac` is stopped and drained and the Go store is seeded. A Go
-stack that goes live on an empty store files every current finding again.
+`scripts/switch` moves the filing from Rust to Go, and back. It stops both
+almanacs, copies what the new side needs, compares the two, dumps the new side,
+and starts it. Nothing files for the few minutes that takes.
 
-1. Add both lines to `$GO_STATE/prod.env`:
+The old side's `almanac` container is removed, so nothing can start it by hand
+and have both file. Its log goes to `logs/` in its state dir, and its build to
+`build-rust` or `build-go` in the Rust state dir, where the way back finds it.
+Keep that image: with no container on it, a `docker image prune -a` takes it. If
+it's gone, the switch back says so before it stops anything, and how to build it.
+
+Which side is live is in `live-stack` in the Rust state dir: `rust`, `go`, or
+`switching-to-` one of them, and then the time of the switch. No file means
+`rust`. Only the script writes it, and both deploys, `scripts/restore`, `go:prod`
+and `stack-health` read it.
+
+One switch runs at a time, and no live deploy brings a stack up during it. The
+second one refuses and names the process it would have to wait for. A killed
+run's lock doesn't block the next one.
+
+### To Go
+
+1. Deploy both stacks on the builds you want, and rehearse on a dump of prod,
+   [as below](#rehearse-it).
+2. Add both lines to `$GO_STATE/prod.env`. The running container doesn't read
+   them until the switch:
 
    ```sh
    ALMANAC_MODE=live
    ALMANAC_READ_ONLY=0
    ```
 
-2. Run `mise run deploy -- --go`. It prints `LIVE`, or refuses if only one of
-   the two is set.
+3. See what it would do. This changes nothing, and names anything that isn't
+   ready:
 
-Afterwards:
+   ```sh
+   mise run switch -- --to go
+   ```
 
-- **Don't run a plain `mise run deploy`.** It starts the Rust `almanac` again,
-  live, beside this one. Nothing stops it.
-- **Leave the Rust puller running.** Stop only the Rust `almanac`.
-- **Expect `stack-health` to go critical**, and the dead-man check to email,
-  because it expects the Rust `almanac` to be running. It has to learn about
-  this stack before the cutover, or be paused.
+4. Do it. The last step is a deploy, so Automic Vault may ask:
 
-To go back to a dry run, delete both lines and deploy again. That stops the
-writing. It does not make it safe to start the Rust one, whose store never
-heard of what Go filed.
+   ```sh
+   mise run switch -- --to go --apply
+   ```
+
+5. Check it:
+
+   ```sh
+   mise run go:prod -- exec -T almanac brined-almanac check    # says live
+   checks/stack-health                                         # STACK OK
+   ```
+
+### Back to Rust
+
+```sh
+mise run switch -- --to rust
+mise run switch -- --to rust --apply
+```
+
+It carries back what Go filed, so Rust can close it and doesn't file it again.
+Rust's `almanac` comes back on the build it had. The puller, which ran all along,
+stays on the build it has now.
+
+Then delete the two lines from `$GO_STATE/prod.env`, and `mise run deploy -- --go`
+brings the read-only dry run back if you want it.
+
+### When it stops partway
+
+Run the same command again. It picks up the same switch, and ends as if nothing
+had stopped it. Until it has said `step commit`, you can also call it off by
+asking for the side that was live, for example `--to rust --apply` during a
+switch to Go. That starts the old side again, on a store the switch never wrote
+to.
+
+While a switch is unfinished nothing files. `stack-health` allows that for 30
+minutes and then goes critical.
+
+If it says that the new side did not come up, the state is already there. Fix
+what deploy complained about and run it again, or switch back. It's done once the
+new `almanac` is healthy. One that crashes and restarts is started again.
+
+### When it will not drain
+
+The script waits up to five minutes for the live side to finish its events, runs
+and filings, and refuses if some are left. It then starts that side again and
+copies nothing.
+
+- **skift is down or refuses.** Filings stay `pending`. Fix skift and run it
+  again.
+- **A workflow tripped.** Its events wait until the trip clears. Find it in the
+  `tripped` table, and fix that first.
+- **The live side can't start at all**, so it can't finish. Put a build that
+  starts back with `deploy --rollback`, let it drain, then switch.
+
+Don't delete the rows to get past this. They are findings that `seen` already
+holds, so nothing would file them again. There is no option to skip the wait
+either: a filing that skift accepted just before the daemon died looks the same
+as one it never got.
+
+### What does not cross
+
+| | What happens to it |
+| --- | --- |
+| `pending` events, `running` runs, `pending` filings | The switch waits for them, or doesn't happen |
+| `failed` filings | Stay behind, and nothing files them again by itself. The switch lists them in `left-behind.tsv`, unless their finding ran again later. File what still matters by hand |
+| `would-apply` filings, and everything else under `brined-almanac.dry-run` | Stay behind. A dry run did them, so there is nothing to finish |
+| Runs that failed on Go before they filed anything | The run crosses, but not that it failed, so Rust doesn't try it again. The switch lists them in `left-behind.tsv` as `run failed`, unless their finding ran again later |
+| `ledger`, `tripped`, `run_subjects`, `run_log` | Stay behind. The hourly budget doesn't start over: both sides count it from `runs`, which crosses. Only the note that a workflow already tripped is lost, so a trip can be reported once more |
+| The `taskchampion` volume | Stays behind. Both sides file into skift |
+
+Go tries a finding again when its filing or its run failed. Rust doesn't, so
+after a switch back `left-behind.tsv` is the only place those show.
+
+### What it leaves
+
+`switches/<time>-to-<side>/` in the Rust state dir holds a dump of both stores,
+both sides' state files, the copied rows and `left-behind.tsv`. They hold issue
+bodies and nothing deletes them, so remove the directory once the new side has
+run well for a couple of weeks.
+
+`backups/almanac-switch-<time>.sql` in the new side's state dir is the oldest
+dump that side can be [restored](#restore) from. `backup` prunes it after 14
+days, like its own.
+
+A switch to Go also keeps the Go database that was there, as
+`brined_almanac_go_before_<time>`:
+
+```sh
+mise run go:prod -- exec -T db psql -U brined_almanac_go -d postgres -c '\l'
+mise run go:prod -- exec -T db dropdb -U brined_almanac_go brined_almanac_go_before_<time>
+```
+
+### While Go is live
+
+- **A plain `mise run deploy` refuses.** Its store doesn't know what Go filed.
+  `--db-only` still works.
+- **Leave the Rust puller running.** Go reads what it writes, and
+  `stack-health` still checks it. Rust's `db` and `backup` can stay up too.
+- **A new puller build needs its own command**, because the deploy that usually
+  brings it refuses. Build it, then recreate only that service:
+
+  ```sh
+  sha=$(git rev-parse --short HEAD)
+  docker build -f puller/Containerfile -t "brined-almanac-puller:$sha" puller/
+  docker tag "brined-almanac-puller:$sha" brined-almanac-puller:prod
+  av inject +BRINED_ALMANAC_OP_TOKEN -- sh -c 'export OP_SERVICE_ACCOUNT_TOKEN=$BRINED_ALMANAC_OP_TOKEN BRINED_ALMANAC_TIERS_SHA256=unused; op run --env-file prod.secrets.env -- docker compose -f compose.prod.yaml -p brined-almanac-prod up -d --no-deps puller'
+  ```
+
+- **To pause Go's filing**, stop its `almanac`. Deleting the two lines and
+  deploying makes it a dry run, and `stack-health` stays green on it, because
+  its containers are healthy.
+
+### Rehearse it
+
+```sh
+mise run switch:rehearse -- --kills
+```
+
+It builds throwaway copies of both stacks and a throwaway skift, switches both
+ways, checks that each side closes what the other filed and that nothing is
+filed twice, and restores each side after its switch. With `--kills` it also
+kills the switch at and inside every step. Several can run at once. Run it after
+you change `scripts/switch`, `scripts/deploy`, `scripts/restore` or either prod
+compose file.
+
+Before the real cutover, run it on prod's own rows. This reads the dump that
+`backup` wrote last night. It doesn't touch the prod stack, and removes its copy
+when it ends:
+
+```sh
+STATE=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}
+mise run switch:rehearse -- --dump "$STATE/backups/almanac-$(date -u +%F).sql"
+```
 
 ## Deploy to a throwaway project
 

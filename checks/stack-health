@@ -1,40 +1,91 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-project=${STACK_PROJECT:-brined-almanac-prod}
-services="db almanac puller backup"
+# Checks the stack that is meant to file for real, which scripts/switch records in the Rust state
+# dir's live-stack: rust (also when there is no file), go, or switching-to-<one> while neither runs.
+# Once Go is live, Rust's puller still fills what Go reads, so it is the one Rust service checked,
+# and Rust's almanac must not run at all. While Rust is, Go's may, as a read-only dry run.
+rust_project=${STACK_PROJECT:-brined-almanac-prod}
+go_project=${STACK_GO_PROJECT:-brined-almanac-go-prod}
+# shellcheck source=scripts/stacks.sh
+source "${BASH_SOURCE[0]%/*}/../scripts/stacks.sh"
+live_file=${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}/live-stack
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "STACK UNKNOWN - docker not found"
   exit 3
 fi
 
-if ! ps_out=$(docker ps -a --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.oneoff=False \
-  --format '{{.Label "com.docker.compose.service"}}'$'\t''{{.State}}'$'\t''{{.Status}}' 2>/dev/null); then
+containers() {
+  docker ps -a --filter "label=com.docker.compose.project=$1" --filter label=com.docker.compose.oneoff=False \
+    --format '{{.Label "com.docker.compose.service"}}'$'\t''{{.State}}'$'\t''{{.Status}}' 2>/dev/null
+}
+
+bad=""
+# expect NAME-PREFIX PS-OUTPUT SERVICE...: adds each service that is not running and healthy to $bad.
+expect() {
+  local prefix=$1 ps_out=$2 svc found problem name state status
+  shift 2
+  for svc in "$@"; do
+    found=0
+    problem=""
+    while IFS=$'\t' read -r name state status; do
+      [ "$name" = "$svc" ] || continue
+      found=1
+      if [ "$state" != "running" ]; then
+        problem=$state
+      elif [[ $status == *"(unhealthy)"* ]]; then
+        problem=unhealthy
+      fi
+      break
+    done <<<"$ps_out"
+    [ "$found" -eq 1 ] || problem=missing
+    [ -z "$problem" ] || bad="${bad:+$bad, }$prefix$svc $problem"
+  done
+}
+
+live=rust
+if [ -e "$live_file" ]; then
+  # An unreadable file leaves $live empty, which is no stack's name.
+  live=""
+  read -r live _ <"$live_file" || true
+fi
+
+go_out="" go_live=""
+if ! rust_out=$(containers "$rust_project") || { [ "$live" = go ] && ! go_out=$(containers "$go_project"); } ||
+  { [ "$live" = rust ] && ! go_live=$(live_go "$go_project" 2>/dev/null); }; then
   echo "STACK UNKNOWN - docker not reachable"
   exit 3
 fi
 
-bad=""
-for svc in $services; do
-  found=0
-  problem=""
-  while IFS=$'\t' read -r name state status; do
-    [ "$name" = "$svc" ] || continue
-    found=1
-    if [ "$state" != "running" ]; then
-      problem=$state
-    elif [[ $status == *"(unhealthy)"* ]]; then
-      problem=unhealthy
+ok="4 services healthy"
+case $live in
+  rust)
+    expect "" "$rust_out" db almanac puller backup
+    [ -z "$go_live" ] || bad="${bad:+$bad, }go almanac running live beside rust"
+    ;;
+  go)
+    expect "" "$rust_out" puller
+    expect "go " "$go_out" db almanac backup
+    if grep -qE $'^almanac\t(running|restarting|paused)\t' <<<"$rust_out"; then
+      bad="${bad:+$bad, }almanac running beside go"
     fi
-    break
-  done <<<"$ps_out"
-  [ "$found" -eq 1 ] || problem=missing
-  [ -z "$problem" ] || bad="${bad:+$bad, }$svc $problem"
-done
+    ;;
+  switching-to-rust | switching-to-go)
+    expect "" "$rust_out" puller
+    if [ -n "$(find "$live_file" -mmin +30)" ]; then
+      bad="${bad:+$bad, }$live for over 30 minutes, and nothing files until it is finished"
+    fi
+    ok="$live, puller healthy"
+    ;;
+  *)
+    echo "STACK UNKNOWN - live-stack is neither rust, go nor switching"
+    exit 3
+    ;;
+esac
 
 if [ -n "$bad" ]; then
   echo "STACK CRITICAL - $bad"
   exit 2
 fi
-echo "STACK OK - 4 services healthy"
+echo "STACK OK - $ok"

@@ -2,7 +2,8 @@
 # Run a docker compose command against the Go prod stack, such as ps, logs -f almanac, stop, or
 # exec almanac brined-almanac check: mise run go:prod -- COMMAND [ARGS]. It fills compose's required
 # values with placeholders, so it refuses the commands that would create a container holding them;
-# those go through `mise run deploy -- --go`.
+# those go through `mise run deploy -- --go`. It also refuses to start an almanac that files for real
+# while Go is not the live stack.
 set -euo pipefail
 
 case ${1:-} in
@@ -21,6 +22,19 @@ unset COMPOSE_PROJECT_NAME
 # shellcheck source=scripts/stacks.sh
 source scripts/stacks.sh
 select_stack go
+case $1 in
+  start | restart | unpause)
+    # A switch back that stopped partway leaves the live container there, stopped.
+    live=$(live_stack "${BRINED_ALMANAC_STATE:-$HOME/.local/share/brined-almanac}")
+    if [[ $live != go ]]; then
+      would_file=$(live_go "$stack_project" -a) || { echo "go-prod: docker could not say whether the Go almanac files for real" >&2; exit 1; }
+      [[ -z $would_file ]] || {
+        echo "go-prod: the Go almanac here files for real, and live-stack says $live, so $1 could have two almanacs file the same things; use scripts/switch, see $stack_runbook, section Switch" >&2
+        exit 1
+      }
+    fi
+    ;;
+esac
 for name in GITHUB_TOKEN GITHUB_ALERTS_TOKEN TIERS_SHA256 TASKCHAMPION_CLIENT_ID TASKCHAMPION_ENCRYPTION_SECRET BUGSINK_DSN BUGSINK_API_TOKEN; do
   export "BRINED_ALMANAC_$name=unused"
 done

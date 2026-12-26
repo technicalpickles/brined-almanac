@@ -9,7 +9,8 @@
 # The images are built under :SHA only. The stack comes up on :SHA, and brined-almanac:prod and
 # brined-almanac-puller:prod move to it only after `up --wait`, /healthz and sync-check pass, so a
 # build that fails to come up leaves :prod on the last good one. --rollback SHA brings an earlier
-# build back the same way.
+# build back the same way. With --keep-puller, which scripts/switch passes, it leaves the puller's
+# container and tag alone, since the puller ran all along and may be the newer build.
 #
 # A throwaway run (a restore drill) sets all four of these, and deploy refuses when any is missing
 # or still points at prod. Setting one of the first three is what makes the run a throwaway:
@@ -31,6 +32,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/stacks.sh"
 stack=rust
 db_only=0
 allow_pending=0
+keep_puller=0
 rollback=
 tag=
 args=("$@")
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
     --go) stack=go ;;
     --db-only) db_only=1 ;;
     --allow-pending) allow_pending=1 ;;
+    --keep-puller) keep_puller=1 ;;
     --tag)
       tag=${2:?deploy: --tag needs a value}
       shift
@@ -50,7 +53,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h | --help)
       echo "Usage: scripts/deploy [--go] [--db-only] [--allow-pending] [--tag SHA]"
-      echo "       scripts/deploy [--go] --rollback SHA [--allow-pending]"
+      echo "       scripts/deploy [--go] --rollback SHA [--allow-pending] [--keep-puller]"
       exit 0
       ;;
     *)
@@ -66,13 +69,21 @@ runbook=$stack_runbook
 tag_pattern='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
 if [[ -n $rollback ]]; then
   if ((db_only)) || [[ -n $tag ]]; then
-    echo "deploy: --rollback takes no option but --allow-pending and --go" >&2
+    echo "deploy: --rollback takes no option but --allow-pending, --keep-puller and --go" >&2
     exit 2
   fi
   if [[ ! $rollback =~ $tag_pattern || $rollback == prod ]]; then
     echo "deploy: --rollback needs the tag of an earlier build, not \"$rollback\"; docker images $stack_image lists them" >&2
     exit 2
   fi
+fi
+up_services=()
+if ((keep_puller)); then
+  if [[ -z $rollback || $stack != rust ]]; then
+    echo "deploy: --keep-puller goes with --rollback, on the Rust stack" >&2
+    exit 2
+  fi
+  stack_puller_image='' up_services=(db almanac backup)
 fi
 if [[ -n $tag && ( ! $tag =~ $tag_pattern || $tag == prod ) ]]; then
   echo "deploy: --tag \"$tag\" is not a usable image tag" >&2
@@ -266,6 +277,7 @@ read_settings() {
     return 1
   fi
   mode=$(jq -r '.services.almanac.environment.ALMANAC_MODE // empty' <<<"$config")
+  read_only=$(jq -r '.services.almanac.environment.ALMANAC_READ_ONLY // empty' <<<"$config")
 }
 
 # Go writes nothing unless ALMANAC_MODE is live and ALMANAC_READ_ONLY is 0. Anything between the two
@@ -273,12 +285,11 @@ read_settings() {
 # stack runs once, and again only when that changed.
 way=
 check_go_settings() {
-  local read_only now rust_running
+  local now rust_running live
   if ! jq -e '.services.almanac.environment | ((.SKIFT_ADDRESS // "") != "") and ((.TASKCHAMPION_SYNC_URL // "") == "")' <<<"$config" >/dev/null; then
     echo "deploy: $STATE/prod.env must set SKIFT_ADDRESS and not TASKCHAMPION_SYNC_URL: the Go image has no task to file to taskchampion with; see $runbook" >&2
     return 1
   fi
-  read_only=$(jq -r '.services.almanac.environment.ALMANAC_READ_ONLY // empty' <<<"$config")
   if [[ $read_only == 1 ]]; then
     now="read-only dry run: this stack files nothing and writes nothing to Bugsink"
   elif [[ $read_only == 0 && $mode == live ]]; then
@@ -295,7 +306,12 @@ check_go_settings() {
       return 1
     fi
     if [[ -n $rust_running ]]; then
-      echo "deploy: the Rust almanac is running, and two live ones file everything twice; follow the cutover in docs/go-port-parity-plan.md, which stops it first" >&2
+      echo "deploy: the Rust almanac is running, and two live ones file everything twice; use scripts/switch --to go, which stops it and copies what it filed" >&2
+      return 1
+    fi
+    live=$(live_stack "$pulled")
+    if [[ $live != go ]]; then
+      echo "deploy: $pulled/live-stack says ${live}, not go, so this store does not hold what the Rust one filed, and going live on it files all of that again; use scripts/switch --to go, see $runbook, section Switch" >&2
       return 1
     fi
   fi
@@ -316,6 +332,25 @@ if [[ $stack == rust ]]; then
     echo "deploy: $STATE/prod.env gives the almanac no TASKCHAMPION_SYNC_URL or SKIFT_ADDRESS with a value; see $runbook" >&2
     exit 1
   fi
+
+  # The Rust almanac is always live, so this is asked again right before the up. --db-only starts none.
+  refuse_beside_go() {
+    local go_running live
+    if ! go_running=$(live_go brined-almanac-go-prod); then
+      echo "deploy: docker could not say whether a live Go almanac is running, and two live ones file everything twice" >&2
+      exit 1
+    fi
+    if [[ -n $go_running ]]; then
+      echo "deploy: the Go almanac is running live, and two live ones file everything twice; go back with scripts/switch --to rust, which stops it and brings back what it filed" >&2
+      exit 1
+    fi
+    live=$(live_stack "$STATE")
+    if [[ $live != rust ]]; then
+      echo "deploy: $STATE/live-stack says $live, so this store does not hold all that was filed, and starting on it files some of it twice; go back with scripts/switch --to rust, see docs/runbooks/go-prod.md, section Switch" >&2
+      exit 1
+    fi
+  }
+  ((throwaway || db_only)) || refuse_beside_go
 else
   check_go_settings || exit 1
 fi
@@ -484,14 +519,25 @@ up_then_promote() {
     back="Fix forward, or run scripts/deploy${stack_flag:+ $stack_flag} --rollback ${earlier:-<earlier sha, from docker images $stack_image>}"
   fi
   save_daemon_logs
-  # The build takes minutes, and prod.env or the Rust almanac can change meanwhile. up reads prod.env
+  # The build takes minutes, and prod.env or the other almanac can change meanwhile. up reads prod.env
   # again, so these are the values it uses.
-  if [[ $stack == go ]] && ! { read_settings && check_go_settings; }; then
+  if [[ $stack == go ]] && ! read_settings; then
+    echo "deploy: nothing was started on $tag, and :prod stays on $stays" >&2
+    return 1
+  fi
+  # A live one holds the lock from here on, so no switch can finish while this waits on op, and find
+  # the side it stopped started again.
+  if ((!throwaway)) && [[ $stack == rust || $read_only == 0 ]] && ! take_switch_lock "$pulled"; then
+    echo "deploy: $(switch_lock_refusal), so nothing was started on $tag, and :prod stays on $stays; run this again once that is sorted out" >&2
+    return 1
+  fi
+  [[ $stack != rust ]] || ((throwaway)) || refuse_beside_go
+  if [[ $stack == go ]] && ! check_go_settings; then
     echo "deploy: that changed since this run began, so nothing was started on $tag, and :prod stays on $stays" >&2
     return 1
   fi
   waiting "${via_op}docker compose up --wait, until every service is healthy"
-  if ! with_secrets docker compose "${compose_args[@]}" up -d --wait; then
+  if ! with_secrets docker compose "${compose_args[@]}" up -d --wait ${up_services[@]+"${up_services[@]}"}; then
     echo "deploy: up --wait failed on $tag, so :prod stays on $stays, but containers may already be on $tag; read the logs as in $runbook, section When it breaks. $back" >&2
     return 1
   fi
