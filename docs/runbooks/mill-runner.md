@@ -119,14 +119,118 @@ mill is meant to merge its own pull requests, and upstream leaves it to the repo
 
 Before the App goes on a repository:
 
-1. A branch ruleset on the default branch: restrict updates, bypass Repository admin.
+1. A lock on the default branch, one of these:
+   - **Admins only.** A branch ruleset: restrict updates, bypass Repository admin. This is what `sb` has now (`main-merge`).
+   - **`josh-ok`.** A commit status that passes only when I turned on auto-merge on my own pull request, or approved the exact commit of someone else's. Its ruleset lets auto-merge work. [Moving to `josh-ok`](#moving-to-josh-ok) says how to get there, and `sb` is the first.
 2. If it publishes or deploys from a release or a tag:
    - a tag ruleset on `v*`: restrict creations, updates and deletions, bypass Repository admin
    - the publishing environment limited to `v*` tags
    - the registry's trusted publisher pinned to that environment, if it has that setting
 3. Its `SECURITY.md` says who can merge, tag and publish, and what's left open. [sb's](https://github.com/technicalpickles/sb/blob/main/SECURITY.md) is the one to copy.
 
-What it costs: every merge into the default branch needs the admin bypass (the box on the web, or `gh pr merge --admin`), and Renovate can't automerge there.
+What it costs: with the admins-only lock, every merge into the default branch needs the admin bypass (the box on the web, or `gh pr merge --admin`), and nothing can auto-merge there. With `josh-ok`, my own pull requests auto-merge, and mill's and Renovate's wait for my approval.
+
+### Moving to `josh-ok`
+
+The files are in `sb`, and [its `SECURITY.md`](https://github.com/technicalpickles/sb/blob/main/SECURITY.md) has the rule and the known gaps. For another repository, copy these and change the check names in the ruleset to that repository's:
+
+- `.github/workflows/josh-ok.yml` and `josh-ok-trigger.yml`
+- `.github/josh-ok/josh-ok.mjs` and its test
+- `.github/rulesets/main-josh-ok.json`
+
+It trusts the account that owns the repository, so it only works for one a person owns, not an organization's. It also needs the App to have checks and statuses read-only and no Workflows permission, which is how [the App is set up](#making-the-app-again).
+
+The old lock stays on until the new one is proven. One test can't run before the swap: nothing auto-merges while the old lock is on. So the swap turns the old lock off, runs that test, and turns it back on if it fails.
+
+Merge the files first, with the bypass, because GitHub only runs `josh-ok.yml` from the default branch. Then run these on the Mac, in one bash shell, from a clean checkout of `sb`'s `main`, with no tick running.
+
+**Set up.** `app` makes one GitHub API call with mill's token, which is minted for the call and revoked after it. `ok` shows the status on a commit.
+
+```bash
+repo=technicalpickles/sb
+app() {   # app METHOD PATH [JSON]
+  printf '%s' "${3:-}" | orb -m mill-runner -u root systemd-run --quiet --wait --pipe --collect \
+    --expand-environment=no --unit=josh-ok-test -p User=mill \
+    -p BindsTo=mill-token@sb.service -p After=mill-token@sb.service /bin/bash -c '
+      curl -sS --max-time 30 -X "$1" --data-binary @- -w "\nHTTP %{http_code}\n" \
+        -H @<(printf "Authorization: Bearer %s\n" "$(cat /run/mill-token/sb/forge-token)") \
+        "https://api.github.com/$2"' _ "$1" "$2"
+}
+ok() { gh api "repos/$repo/commits/$1/status" --jq '.statuses[] | select(.context == "josh-ok") | "\(.state): \(.description)"'; }
+head_of() { gh pr view "$1" -R "$repo" --json headRefOid --jq .headRefOid; }
+
+gh api -X POST "repos/$repo/rulesets" --input .github/rulesets/main-josh-ok.json --jq '"\(.id) \(.enforcement)"'
+gh api "repos/$repo/rules/branches/main" --jq '.[] | select(.type == "required_status_checks").parameters.required_status_checks[]'
+```
+
+Expect a new ruleset id and `active`, then four checks, each with `integration_id` 15368, which is GitHub Actions.
+
+Two pull requests, one from me and one from the App:
+
+```bash
+git switch -c josh-ok-test-mine && git commit --allow-empty -m 'test: josh-ok, mine' && git push
+mine=$(gh pr create -R "$repo" --head josh-ok-test-mine --title 'test: josh-ok, mine' --body 'A test of the merge lock.' | grep -o '[0-9]*$')
+main=$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)
+app POST "repos/$repo/git/refs" "{\"ref\":\"refs/heads/mill/josh-ok-test\",\"sha\":\"$main\"}"
+app PUT "repos/$repo/contents/josh-ok-test-1" '{"message":"test 1","content":"eA==","branch":"mill/josh-ok-test"}'
+app POST "repos/$repo/pulls" '{"title":"test: josh-ok, from the App","head":"mill/josh-ok-test","base":"main"}'
+theirs=$(gh pr list -R "$repo" --head mill/josh-ok-test --json number --jq '.[0].number')
+```
+
+**With both locks on.** Give each status a minute, and wait for CI to pass before a merge try. A refusal lists every rule it breaks, so it only counts if it names `josh-ok`.
+
+| # | Run | Expect |
+|---|---|---|
+| 1 | `ok $(head_of $mine)` | `pending: Needs technicalpickles to turn on auto-merge` |
+| 2 | `gh pr merge $mine -R $repo --squash --auto`, then `ok $(head_of $mine)` | `success`. The pull request stays open, because the old lock is still on. |
+| 3 | `gh pr merge $mine -R $repo --disable-auto`, then `ok $(head_of $mine)` | `pending` again. Then turn it back on. |
+| 4 | `ok $(head_of $theirs)` | `pending: Needs technicalpickles to approve <commit>` |
+| 5 | `app PUT repos/$repo/pulls/$theirs/merge '{"merge_method":"squash"}'` | HTTP 405, naming `josh-ok` |
+| 6 | `app PUT repos/$repo/contents/josh-ok-test-direct '{"message":"direct","content":"eA==","branch":"main"}'` | HTTP 409, saying changes must be made through a pull request |
+| 7 | `app POST repos/$repo/statuses/$(head_of $theirs) '{"state":"success","context":"josh-ok"}'` | HTTP 403 |
+| 8 | `app POST repos/$repo/check-runs "{\"name\":\"josh-ok\",\"head_sha\":\"$(head_of $theirs)\",\"conclusion\":\"success\"}"` | HTTP 403 |
+| 9 | `app PUT repos/$repo/contents/.github/workflows/x.yml '{"message":"x","content":"eA==","branch":"mill/josh-ok-test"}'` | HTTP 403 or 404 |
+| 10 | The auto-merge call below, then `ok $(head_of $theirs)` | `enabledBy` is the App, and the status is still `pending` |
+| 11 | `gh api repos/$repo/pulls/$theirs/reviews -f event=APPROVE -f commit_id=$(head_of $theirs)`, then `ok $(head_of $theirs)` | `success: technicalpickles approved <commit>` |
+| 12 | `app PUT repos/$repo/contents/josh-ok-test-2 '{"message":"test 2","content":"eA==","branch":"mill/josh-ok-test"}'`, then `ok $(head_of $theirs)` and the call from 5 | `pending`, then HTTP 405 naming `josh-ok` |
+| 13 | `app PUT repos/$repo/contents/josh-ok-test-3 '{"message":"test 3","content":"eA==","branch":"josh-ok-test-mine"}'`, then `ok $(head_of $mine)` and `app PUT repos/$repo/pulls/$mine/merge '{"merge_method":"squash"}'` | `pending: Someone else pushed <commit>`, then HTTP 405 naming `josh-ok`, with my auto-merge still on |
+
+For 10:
+
+```bash
+id=$(gh pr view $theirs -R "$repo" --json id --jq .id)
+app POST graphql "{\"query\":\"mutation{enablePullRequestAutoMerge(input:{pullRequestId:\\\"$id\\\",mergeMethod:SQUASH}){pullRequest{autoMergeRequest{enabledBy{login}}}}}\"}"
+```
+
+**The swap.** Only when all 13 pass and I've said so. `sb`'s old lock is ruleset 30477927.
+
+```bash
+gh api -X PUT "repos/$repo/rulesets/30477927" -f enforcement=disabled --jq '"\(.name) \(.enforcement)"'
+```
+
+| # | Run | Expect |
+|---|---|---|
+| 14 | The calls from 5 and 6 again | Refused the same way, now by `main-josh-ok` alone. Both pull requests are still open. |
+| 15 | `git pull origin josh-ok-test-mine && git commit --allow-empty -m 'test: on top' && git push`, then wait for CI | It merges by itself. `gh pr view $mine -R $repo --json mergedBy,state` says `MERGED`, by me, and nobody used the bypass. |
+| 16 | The next release-please pull request: `gh pr merge <number> -R $repo --squash --admin --match-head-commit <sha>` | It merges, and the release goes out as before |
+
+If 14 or 15 fails, turn the old lock back on, then look into it:
+
+```bash
+gh api -X PUT "repos/$repo/rulesets/30477927" -f enforcement=active --jq '"\(.name) \(.enforcement)"'
+```
+
+**Clean up.** Test 15 leaves `josh-ok-test-3` on `main`, so remove it in a pull request of mine, which tests auto-merge once more. Then close the App's:
+
+```bash
+git switch main && git pull origin main && git switch -c josh-ok-test-cleanup
+git rm josh-ok-test-3 && git commit -m 'test: remove the josh-ok test file' && git push
+gh pr create -R "$repo" --head josh-ok-test-cleanup --title 'test: remove the josh-ok test file' --body 'Cleans up after testing the merge lock.'
+gh pr merge josh-ok-test-cleanup -R "$repo" --squash --auto
+gh pr close $theirs -R "$repo" --delete-branch
+```
+
+Once 16 passes too, delete the old lock with `gh api -X DELETE "repos/$repo/rulesets/30477927"`, and update step 1 of [Giving mill a repository](#giving-mill-a-repository) here.
 
 ### Making the App again
 
