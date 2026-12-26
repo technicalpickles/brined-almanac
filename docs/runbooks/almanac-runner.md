@@ -47,10 +47,18 @@ To check it, run this on the Mac while another VM is running, since it tries to 
 scripts/runner-vm-bootstrap --verify
 ```
 
-It checks that the rules are this checkout's, are loaded, and load at boot. Then it tries the Mac, the
+It checks that the VM's rules file is this checkout's, that exactly those rules are loaded, that they
+load at boot, and that the tick's own check passes. Then it tries the Mac, the
 other VMs and GitHub as `runner`, and tries a port in the VM from the Mac. It exits 1 on any `FAIL`.
 
-To undo it:
+A tick refuses to run without the firewall. Before anything else, `scripts/farmhand-run` asks
+`/usr/local/lib/farmhand/firewall-loaded` whether the loaded rules are the ones in
+`/etc/nftables.conf`. The check is root's, because only root can read the rules, and
+`/etc/sudoers.d/farmhand-firewall` lets `runner` run that one command. Any failure, sudo's included,
+fails the tick with the reason in the journal, and `farmhand-age` alerts once ticks stop finishing.
+The bootstrap installs both files, so a VM without them refuses every tick until it runs.
+
+To turn the firewall off, and farmhand with it:
 
 ```bash
 orb -m almanac-runner -u root systemctl disable --now nftables.service

@@ -46,7 +46,9 @@ stub() { { echo '#!/usr/bin/env bash'; cat; } >"$TMP/vm/$1"; }
 stub id </dev/null
 stub gpg <<<'cat >/dev/null'
 stub loginctl <<<'echo yes'
-stub stat <<<'echo root 644'
+stub stat <<'STUB'
+case "${@: -1}" in */nftables.conf) echo root 644 ;; */sudoers.d/*) echo root 440 ;; *) echo root 755 ;; esac
+STUB
 stub dpkg <<<'echo arm64'
 stub curl <<<"echo fetch >>'$TMP/calls'"
 stub dpkg-query <<<"[ -e '$TMP/installed' ] && [ \"\${@: -1}\" != gh ] && echo 'install ok installed'"

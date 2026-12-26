@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Exits 0 only when the rules loaded in this VM are the ones /etc/nftables.conf says; otherwise says
+# why and exits 1. scripts/farmhand-run asks before every tick, through sudo, since only root can
+# read the rules. scripts/runner-vm-bootstrap installs it, root's, as
+# /usr/local/lib/farmhand/firewall-loaded.
+set -uo pipefail
+refuse() {
+  echo "$*"
+  exit 1
+}
+
+loaded=$(nft list ruleset 2>&1) || refuse "can't read the loaded rules: ${loaded%%$'\n'*}"
+[[ $loaded == *'policy drop'* ]] || refuse "not loaded"
+# What the file loads in an empty network namespace is what should be loaded here, and nothing else.
+want=$(unshare --net sh -c 'nft -f /etc/nftables.conf && nft list ruleset' 2>&1) \
+  || refuse "/etc/nftables.conf doesn't load: ${want%%$'\n'*}"
+[[ $loaded == "$want" ]] || refuse "what's loaded isn't what /etc/nftables.conf says"

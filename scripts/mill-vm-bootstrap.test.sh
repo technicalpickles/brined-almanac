@@ -26,7 +26,7 @@ STUB
 # GitHub's answer for a release, GitHub itself, and nothing served anywhere else.
 cat >"$TMP/bin/curl" <<STUB
 #!/usr/bin/env bash
-case "\$*" in *api.github.com/repos/*/releases/tags/*) echo "\${!#}" >>"$TMP/asked"; cat "$TMP/http" ;; *api.github.com*) exit "$(cat "$TMP/curl-rc")" ;; *) exit 7 ;; esac
+case "\$*" in *api.github.com/repos/*/releases/tags/*) echo "\${!#}" >>"$TMP/asked"; cat "$TMP/http" ;; *api.github.com*) exit "\$(cat "$TMP/curl-rc")" ;; *) exit 7 ;; esac
 STUB
 chmod +x "$TMP/bin/orb" "$TMP/bin/curl"
 echo 200 >"$TMP/http"
