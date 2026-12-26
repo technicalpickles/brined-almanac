@@ -43,6 +43,15 @@ func chooseErr(t *testing.T, pairs map[string]string) string {
 	return err.Error()
 }
 
+func taskwarriorConfig(t *testing.T, r wiring.Route) taskwarrior.Config {
+	t.Helper()
+	tasks, ok := r.Tasks.(wiring.TaskwarriorTasks)
+	if !ok {
+		t.Fatalf("got %v, want taskwarrior tasks", r)
+	}
+	return tasks.Config
+}
+
 func taskchampion(extra map[string]string, drop ...string) map[string]string {
 	env := map[string]string{
 		"TASKCHAMPION_SYNC_URL":          "https://sync.example.test",
@@ -81,14 +90,14 @@ func TestTasksAloneWithoutADatabaseMeanStoreRequired(t *testing.T) {
 
 func TestNoSyncURLMeansLogOnTheTasksSide(t *testing.T) {
 	r := route(t, choose(t, map[string]string{"DATABASE_URL": "postgres://db", "GITHUB_TOKEN": "a-token"}))
-	if r.GithubToken != "a-token" || r.Tasks != nil {
+	if r.GithubToken != "a-token" || r.Tasks != (wiring.LogTasks{}) {
 		t.Fatalf("got %v, want GitHub issues and logged tasks", r)
 	}
 }
 
 func TestNoTokenMeansLogOnTheIssuesSide(t *testing.T) {
 	r := route(t, choose(t, taskchampion(map[string]string{"DATABASE_URL": "postgres://db"})))
-	if r.GithubToken != "" || r.Tasks == nil {
+	if _, ok := r.Tasks.(wiring.TaskwarriorTasks); r.GithubToken != "" || !ok {
 		t.Fatalf("got %v, want logged issues and taskwarrior tasks", r)
 	}
 }
@@ -104,7 +113,8 @@ func TestAFullConfigurationBuildsBoth(t *testing.T) {
 			URL: "https://sync.example.test", ClientID: clientID, EncryptionSecret: "s3cret-as-stored",
 		}},
 	}
-	if r.Tasks == nil || r.Tasks.DataDir != want.DataDir || *r.Tasks.Server.Remote != *want.Server.Remote {
+	got := taskwarriorConfig(t, r)
+	if got.DataDir != want.DataDir || *got.Server.Remote != *want.Server.Remote {
 		t.Fatalf("tasks side: %v", r)
 	}
 }
@@ -137,7 +147,7 @@ func TestAClientIDInAnyFormRustAcceptsIsHyphenated(t *testing.T) {
 		"urn:uuid:6f1d2c3b-4a5e-4f60-8172-839a4b5c6d7e",
 	} {
 		r := route(t, choose(t, taskchampion(map[string]string{"DATABASE_URL": "postgres://db", "TASKCHAMPION_CLIENT_ID": form})))
-		if got := r.Tasks.Server.Remote.ClientID; got != clientID {
+		if got := taskwarriorConfig(t, r).Server.Remote.ClientID; got != clientID {
 			t.Errorf("%s: client id %s, want %s", form, got, clientID)
 		}
 	}
@@ -150,8 +160,8 @@ func TestAClientIDInAnyFormRustAcceptsIsHyphenated(t *testing.T) {
 
 func TestTheReplicaDirDefaults(t *testing.T) {
 	r := route(t, choose(t, taskchampion(map[string]string{"DATABASE_URL": "postgres://db"}, "TASKCHAMPION_REPLICA_DIR")))
-	if r.Tasks.DataDir != "/var/lib/brined-almanac/taskchampion" {
-		t.Fatal(r.Tasks.DataDir)
+	if dir := taskwarriorConfig(t, r).DataDir; dir != "/var/lib/brined-almanac/taskchampion" {
+		t.Fatal(dir)
 	}
 }
 
@@ -168,7 +178,7 @@ func TestATokenWithoutADatabaseOrTasksMeansStoreRequired(t *testing.T) {
 }
 
 func TestNothingSetPrintsBothSides(t *testing.T) {
-	if r := route(t, choose(t, nil)); r.GithubToken != "" || r.Tasks != nil {
+	if r := route(t, choose(t, nil)); r.GithubToken != "" || r.Tasks != (wiring.LogTasks{}) {
 		t.Fatalf("got %v", r)
 	}
 }
@@ -201,23 +211,23 @@ func TestARouteNeverPrintsItsSecrets(t *testing.T) {
 	}
 }
 
-func TestSyncCheckConfigNeedsASyncURL(t *testing.T) {
-	_, err := wiring.SyncCheckConfig(envOf(nil), "x")
-	if err == nil || err.Error() != "TASKCHAMPION_SYNC_URL is not set" {
+func TestSyncCheckNeedsATasksSide(t *testing.T) {
+	_, err := wiring.SyncCheckTasks(envOf(nil), "x")
+	if err == nil || err.Error() != "neither SKIFT_ADDRESS nor TASKCHAMPION_SYNC_URL is set" {
 		t.Fatal(err)
 	}
 }
 
-func TestSyncCheckConfigUsesTheDirectoryItIsGiven(t *testing.T) {
+func TestSyncCheckUsesTheDirectoryItIsGiven(t *testing.T) {
 	env := envOf(map[string]string{
 		"TASKCHAMPION_SYNC_URL":          "https://sync.example",
 		"TASKCHAMPION_CLIENT_ID":         "8b46d55e-0000-4000-8000-000000000000",
 		"TASKCHAMPION_ENCRYPTION_SECRET": "s",
 		"DATABASE_URL":                   "postgres://x",
 	})
-	config, err := wiring.SyncCheckConfig(env, "/tmp/check")
-	if err != nil || config.DataDir != "/tmp/check" {
-		t.Fatal(config, err)
+	tasks, err := wiring.SyncCheckTasks(env, "/tmp/check")
+	if tw, ok := tasks.(wiring.TaskwarriorTasks); err != nil || !ok || tw.Config.DataDir != "/tmp/check" {
+		t.Fatal(tasks, err)
 	}
 }
 

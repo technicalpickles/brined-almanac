@@ -28,8 +28,9 @@ m=github.com/technicalpickles/brined-almanac
 # Each hands hostile text to something outside almanac: the Bugsink shipper, the scan that writes
 # the alerts event, the taskwarrior tracker and the printing tracker.
 boundaries="$m/bugsink,$m/securityalerts,$m/taskwarrior,$m/wiring"
-# Each has a tracker that wraps another: routing.Router and wiring.PrivateOnly. hostilevet does
-# not check what a wrapper passes on, so review their File, Ask and Resolve when they change.
+# Each has a tracker that wraps another: routing.Router, routing.ProjectTargets and
+# wiring.PrivateOnly. hostilevet does not check what a wrapper passes on, so review their File,
+# Ask and Resolve when they change.
 wrappers="$m/routing,$m/wiring"
 
 tmp=$(mktemp -d)

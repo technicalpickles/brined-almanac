@@ -2,6 +2,8 @@ package routing_test
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,5 +83,28 @@ func TestATaskTargetWithABadProjectGoesNowhere(t *testing.T) {
 		if len(issues.calls)+len(tasks.calls) != 0 {
 			t.Errorf("ask=%v: something was filed: %v %v", ask, issues.calls, tasks.calls)
 		}
+	}
+}
+
+func TestAProjectTargetsTrackerHandsOnTheBareProject(t *testing.T) {
+	inner := &recorder{}
+	tasks := routing.ProjectTargets{Tracker: inner}
+	ctx, target := context.Background(), hostile.MustParseSlug("task:picklehome")
+	err := errors.Join(
+		tasks.File(ctx, "k1", effect.Issue{Target: target}),
+		tasks.Ask(ctx, "k2", effect.Question{Target: target}),
+		tasks.Resolve(ctx, "k3", effect.Closing{Target: target}),
+	)
+	want := []string{"file k1 picklehome", "ask k2 picklehome", "resolve k3 picklehome"}
+	if err != nil || !slices.Equal(inner.calls, want) {
+		t.Fatal(err, inner.calls)
+	}
+}
+
+func TestATargetWithoutTheTaskPrefixIsRefusedBeforeTheTrackerSeesIt(t *testing.T) {
+	inner := &recorder{}
+	err := routing.ProjectTargets{Tracker: inner}.File(context.Background(), "k", effect.Issue{Target: hostile.MustParseSlug("technicalpickles/brineworks")})
+	if err == nil || !strings.Contains(err.Error(), "not a task target") || len(inner.calls) != 0 {
+		t.Fatal(err, inner.calls)
 	}
 }

@@ -67,10 +67,10 @@ Found by importing `go-rewrite` at `86122f2` from outside its module. Running `h
 | `boundaries` | `securityalerts` | `plain.go` writes alert text into the event's JSON |
 | `boundaries` | `taskwarrior` | The tracker writes the annotation on `task import` stdin |
 | `boundaries` | `wiring` | `LogTracker` prints the body it would file |
-| `wrappers` | `routing` | `Router` sends `task:` targets to one tracker and the rest to another |
+| `wrappers` | `routing` | `Router` sends `task:` targets to one tracker and the rest to another, and `ProjectTargets` hands skift the bare project |
 | `wrappers` | `wiring` | `PrivateOnly` refuses public repositories, and `LogTracker.Ask` calls its own `File` |
 
-`hostilevet` does not check what a declared wrapper passes on, so that is read by hand. `Router` and `PrivateOnly` hand the key and the issue, question or closing to the wrapped tracker unchanged. `LogTracker.Ask` prints a question as an issue, with the same key, target and body and the question as the title.
+`hostilevet` does not check what a declared wrapper passes on, so that is read by hand. `Router` and `PrivateOnly` hand the key and the issue, question or closing to the wrapped tracker unchanged. `ProjectTargets` changes one thing, the target, from `task:<project>` to `<project>`, and refuses any other target. `LogTracker.Ask` prints a question as an issue, with the same key, target and body and the question as the title.
 
 ## Gaps this port introduces on its own
 
@@ -78,7 +78,8 @@ Found by importing `go-rewrite` at `86122f2` from outside its module. Running `h
 - **Required JSON fields.** serde rejects a response missing a field, Go leaves it zero (`bugsinkapi`).
 - **Error text.** Messages that came from the OS or the decoder differ in wording, with the same prefixes.
 - **The first malformed pointer, when several fields are bad.** Rust's `host_state` decodes `/check`, `/status` and `/since` as optional slugs before it checks presence, so an event missing `/check` with a non-slug `/since` is malformed at `/since` in Rust and at `/check` in Go. Both refuse it. Inferred from reading both parsers, not run. `compare` records only the ingest status, so it cannot see this.
-- **The skift tasks side.** Rust's `choose` reads `SKIFT_ADDRESS` and files `task:` targets to upstream's skift tracker. The skift tracker exists only in upstream's Rust `main`, so Go's `wiring` doesn't read `SKIFT_ADDRESS`. With `SKIFT_ADDRESS` in place of `TASKCHAMPION_SYNC_URL`, Go refuses to start while the compose file still injects the taskchampion client id and secret, and prints `task:` findings once those are gone. Go's `sync-check` has no skift branch either. Upstream `main` now has a Go skift tracker (`skift.NewTracker`), so what is left is wiring it (2026-12-24).
+- **One-page reads from skift.** Upstream's Go `skift.Client` reads every page of a listing and takes no page size, so `sync-check` asks for a label no node carries. Rust asks for one node.
+- **The health listener and prod's `ALMANAC_LISTEN`.** `compose.prod.yaml` sets `ALMANAC_LISTEN: 0.0.0.0:8788` and publishes that port. Upstream's daemon refuses any address that is not loopback, so `run` exits with prod's settings as they stand (measured 2026-12-26). The healthcheck inside the container works on a loopback address. The published port does not. The Go service definition has to settle this before cutover.
 - **A blocked node delays that check's next outage.** skift 0.6.0 refuses to complete a node past an open blocker, such as a gate. Both sides leave the node open. Rust gives up after 5 tries. Go doesn't count skift's refusal as a refusal, so it tries 100 times over about 22 hours, and closes the node if the blocker goes away in that time (`TestABlockedNodeStaysOpenAndClosesOnceItsBlockerIsDone`). Until it gives up, the check's next outage waits and files nothing: 22h11m, measured with a fake clock and a node that stays blocked (2026-12-24). One refused node also stops the ones after it from closing in that try. The fix is upstream, in `skift.Tracker.Resolve` and `runtime`'s list of refusals.
 
 ## Carried changes
@@ -95,7 +96,7 @@ None. `go.mod` pins almanac's `main` commit `30fbb87` with no `replace`.
 | Scans (host reports, Bugsink issues, security alerts) | `vocab.Scan(...)` registered in the vocabulary | Each reads its source through providers, as `renovate.failing_pulls` does |
 | Events `HostFinding`, `Unaddressed`, `SecurityFinding` | Vocabulary event parsers | Fields that were `Slug` become `hostile.Slug`, whose alphabet is `._/-:@[]` plus letters and digits |
 | `Tracker` (issues side) | `github.NewIssues(client, person)` | Unchanged from upstream |
-| `Tracker` (tasks side) | brined's own `effect.Tracker` that runs `task` | Must refuse writes when `Setting.Switches.ReadOnly` is set, because it writes through a concrete type |
+| `Tracker` (tasks side) | upstream's `skift.NewTracker` behind `routing.ProjectTargets`, or brined's own `effect.Tracker` that runs `task` | The runtime refuses tracker writes when `ALMANAC_READ_ONLY` is set, and a dry run delivers nothing |
 | `Router` | brined's `effect.Tracker` wrapping the two above | Uses `routing.Project` and `routing.FromTarget`, already ported |
 | Tiers, host reports, Bugsink reader, alerts client | `providers.Provide[...]` in a `Setup` func shaped like `almanacs/renovate/wiring` | The alerts client needs its own token: `securityalerts.NewClient(base, token)` builds almanac's `github.Client` and brined's status call from one pair |
 | `sync-check`, `cutover` | `app.Almanac.Verbs` (flags via `Verb.Flags`) | `cutover --apply` also honors ReadOnly |
