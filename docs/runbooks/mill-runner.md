@@ -53,7 +53,7 @@ If it fails: `orb -m mill-runner -u root journalctl -u mill-store -n 50`.
 
 All of them work from a phone. For the ones on the Mac, use an SSH client: connect with `ssh -t`, with the OrbStack app running.
 
-**Done on 2026-12-15:** the App `technicalpickles-mill` exists, and the 1Password vault `mill-runner` has its item `github-app`, with the field `client-id` and the attached `private-key.pem`. [How to make them again](#making-the-app-again) is below. The App isn't installed on anything.
+**Done on 2026-12-15:** the App `technicalpickles-mill` exists, and the 1Password vault `mill-runner` has its item `github-app`, with the field `client-id` and the attached `private-key.pem`. [How to make them again](#making-the-app-again) is below. The App has been installed on `sb` since 2026-12-25.
 
 1. **Make a service account that reads one vault.** Sign in at 1password.com in the phone's browser.
    1. Go to Developer, Directory. Under Infrastructure Secrets Management, select Other, then Create a Service Account.
@@ -82,13 +82,13 @@ All of them work from a phone. For the ones on the Mac, use an SSH client: conne
    scripts/mill-vm-bootstrap --check-app
    ```
 
-   While the App isn't installed, this is the right answer:
+   This is the right answer. Before the App is installed, it says `installed on: nothing`:
 
    ```
    vaults it can read: mill-runner: ok
    app: technicalpickles-mill
    permissions: checks=read,contents=write,metadata=read,pull_requests=write,statuses=read
-   installed on: nothing
+   installed on: technicalpickles (selected repositories)
    App permissions: ok
    no token was minted
    ```

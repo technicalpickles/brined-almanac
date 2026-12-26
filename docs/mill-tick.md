@@ -1,6 +1,6 @@
 # mill-tick
 
-`scripts/mill-tick` decides whether [mill](https://github.com/steading-ai/mill) may take one node off the backlog, a security finding or an ordinary node marked for it, and with `--run --repo <name>` it hands that one node to stock `mill run`. It's off: no repository in `tiers.toml` declares `fair_game`, and the LaunchAgent that would run it on a schedule isn't installed. No real run has happened yet.
+`scripts/mill-tick` decides whether [mill](https://github.com/steading-ai/mill) may take one node off the backlog, a security finding or an ordinary node marked for it, and with `--run --repo <name>` it hands that one node to stock `mill run`. It only runs when started by hand: `sb` is the one repository in `tiers.toml` that declares `fair_game`, and the LaunchAgent that would run it on a schedule isn't installed. No real run has happened yet.
 
 Without `--run` it prints its decision and reads skift, nothing more. It reads skift at `$SKIFT_ADDRESS` only, so a dry run on the Mac needs that too: `SKIFT_ADDRESS=http://<skift>:<port> scripts/mill-tick`. The refusal reasons are in the script (`refusal` and `busy` for findings, `passed_over` and `occupied` for ordinary nodes).
 
@@ -12,7 +12,7 @@ A security finding goes first. When none is eligible, the tick looks at the open
 
 **To mark a node,** read its title and body first. They tell mill what to build, and they can end up in the pull request. Then set the label with `skift update <node> -l mill-ready`. That replaces the node's labels, so repeat `-l` for each one it already has. Only I set it, or a session I tell to. skift doesn't enforce that, and the tick can't see who set it or whether the text changed afterwards. Leave the label on until the node is done, because the tick needs it to finish the run after you answer the gate.
 
-**Marking turns nothing on.** No repository declares `fair_game`, so every marked node is passed over.
+**Marking a node in `sb` puts it in line.** `sb` declares `fair_game`, so the next tick there may take it. Marked nodes in every other repository are passed over.
 
 **What it leaves:**
 
