@@ -23,13 +23,14 @@ case "\$1" in
   *) exit 1 ;;
 esac
 STUB
-# GitHub's answer for a release, and nothing served anywhere else.
+# GitHub's answer for a release, GitHub itself, and nothing served anywhere else.
 cat >"$TMP/bin/curl" <<STUB
 #!/usr/bin/env bash
-case "\$*" in *api.github.com/repos/*/releases/tags/*) echo "\${!#}" >>"$TMP/asked"; cat "$TMP/http" ;; *) exit 7 ;; esac
+case "\$*" in *api.github.com/repos/*/releases/tags/*) echo "\${!#}" >>"$TMP/asked"; cat "$TMP/http" ;; *api.github.com*) exit "$(cat "$TMP/curl-rc")" ;; *) exit 7 ;; esac
 STUB
 chmod +x "$TMP/bin/orb" "$TMP/bin/curl"
 echo 200 >"$TMP/http"
+echo 0 >"$TMP/curl-rc"
 export PATH="$TMP/bin:$PATH"
 
 fails=0
@@ -151,6 +152,15 @@ for state in "enabled active" "disabled active" "enabled failed"; do
   case $state in "enabled active") want="mill's store: ok" ;; *) want="mill's store: FAIL $state, want enabled active" ;; esac
   check "--verify with a store that's $state" "$want" "$(grep "^mill's store" "$TMP/out")"
 done
+
+# A curl that fails at everything can't tell a closed port from an open one.
+echo 2 >"$TMP/curl-rc"
+run "mill-runner running" "$good" --verify
+check "--verify with a broken curl on the Mac" "no port served on the Mac: FAIL curl" \
+  "$(grep '^no port served on the Mac' "$TMP/out" | cut -c1-36)"
+echo 0 >"$TMP/curl-rc"
+run "mill-runner running" "$good" --verify
+check "--verify with a curl that works" "no port served on the Mac: ok" "$(grep '^no port served on the Mac' "$TMP/out")"
 
 # --verify's checks as mill of what the store holds, on stubs. A workflow saved for one project as well
 # would be the one a run takes.

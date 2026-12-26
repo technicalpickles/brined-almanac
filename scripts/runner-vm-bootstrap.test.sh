@@ -11,7 +11,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fs=$TMP/fs
 mkdir -p "$TMP/bin" "$TMP/vm" "$TMP/net" "$TMP/home/.claude/plugins" \
-  "$fs/etc/apt/sources.list.d" "$fs/usr/share/keyrings"
+  "$fs/etc/apt/sources.list.d" "$fs/usr/share/keyrings" "$fs/etc/sudoers.d"
 echo '{"m":{"source":{"repo":"o/m"}}}' >"$TMP/home/.claude/plugins/known_marketplaces.json"
 
 cat >"$TMP/bin/orb" <<STUB
@@ -24,7 +24,7 @@ case "\$*" in
   *" ss "*) echo LISTEN ;;
   *"-u root bash"*)
     echo root >>"$TMP/calls"
-    sed -E 's#/(etc|usr/share)/#$fs&#g' >"$TMP/root.sh"
+    sed -E 's#/(etc|usr/share|usr/local/lib)/#$fs&#g' >"$TMP/root.sh"
     PATH="$TMP/vm:\$PATH" exec bash "$TMP/root.sh" "\${@:8}" ;;
   *"-u runner bash"*)
     echo runner >>"$TMP/calls"
@@ -33,8 +33,13 @@ case "\$*" in
 esac
 STUB
 printf '#!/usr/bin/env bash\necho %s\n' "'[{\"id\":\"pstack@m\",\"enabled\":true}]'" >"$TMP/bin/claude"
-# A port opened in the VM: served on the Mac only when a case says so.
-printf '#!/usr/bin/env bash\n[ -e "%s/served" ]\n' "$TMP" >"$TMP/bin/curl"
+# A port opened in the VM is served on the Mac only when a case says so. GitHub always answers, unless
+# curl itself is broken.
+cat >"$TMP/bin/curl" <<STUB
+#!/usr/bin/env bash
+[ ! -e "$TMP/curl-broken" ] || exit 2
+case "\$*" in *api.github.com*) ;; *) [ -e "$TMP/served" ] ;; esac
+STUB
 
 # What root's script calls in the VM.
 stub() { { echo '#!/usr/bin/env bash'; cat; } >"$TMP/vm/$1"; }
@@ -50,10 +55,16 @@ stub nft <<STUB
 [ -e "$TMP/installed" ] || exit 127
 case "\$1" in
   -c) [ ! -e "$TMP/bad-rules" ] ;;
-  list) [ ! -e "$TMP/loaded" ] || echo 'type filter hook output priority filter; policy drop;' ;;
+  list) [ ! -e "$TMP/loaded" ] || cat "$TMP/loaded" ;;
   *) echo "nft \$*" >>"$TMP/calls" ;;
 esac
 STUB
+# What the VM's file loads in an empty namespace, or nft's error when it doesn't load.
+stub unshare <<STUB
+[ ! -e "$TMP/wont-load" ] || { echo "nft: cgroupv2 path fails"; exit 1; }
+cat "$fs/etc/nftables.conf"
+STUB
+stub visudo </dev/null
 stub systemctl <<STUB
 case "\$*" in
   "enable --quiet nftables.service") touch "$TMP/enabled" ;;
@@ -65,6 +76,12 @@ STUB
 # shellcheck disable=SC2016 # it expands in the stub
 printf '#!/usr/bin/env bash\ncat "%s/answer" >&2\nexit "$(cat "%s/answer-rc")"\n' "$TMP" "$TMP" >"$TMP/net/timeout"
 printf '#!/usr/bin/env bash\n' >"$TMP/net/curl"
+cat >"$TMP/net/sudo" <<STUB
+#!/usr/bin/env bash
+echo "\$*" >"$TMP/sudo-args"
+cat "$TMP/gate"
+exit "\$(cat "$TMP/gate-rc")"
+STUB
 chmod +x "$TMP/bin/"* "$TMP/vm/"* "$TMP/net/"*
 
 mounts=$(printf '%s\n' "$TMP/home/.claude/projects" "$TMP/state/transcripts" "$TMP/home/.local/state/brined-almanac/almanac-work" \
@@ -108,6 +125,10 @@ check "rules nft refuses: stops before the runner's half, old rules still loaded
 rm "$TMP/bad-rules"
 run
 
+gate=$fs/usr/local/lib/farmhand/firewall-loaded
+check "the tick's firewall check, and the runner's leave to ask it, are this checkout's" "yes yes" \
+  "$(yes_no cmp "$here/../runner/firewall-loaded" "$gate") $(yes_no cmp "$here/../runner/sudoers" "$fs/etc/sudoers.d/farmhand-firewall")"
+
 run --verify
 check "--verify: passes on what the bootstrap set up" "0 yes " \
   "$rc $(yes_no grep -qx 'firewall: ok' "$TMP/out") $(grep FAIL "$TMP/out" || true)"
@@ -119,16 +140,24 @@ fails_on() {
   check "--verify fails on $1" "1 yes" "$rc $(yes_no grep -qF "$2" "$TMP/out")"
 }
 echo "# edited" >>"$fs/etc/nftables.conf"
-fails_on "rules that aren't this checkout's" "firewall file: FAIL"
+fails_on "rules that aren't this checkout's" "installed $fs/etc/nftables.conf: FAIL"
 cp "$conf" "$fs/etc/nftables.conf"
 mv "$TMP/loaded" "$TMP/unloaded"
 fails_on "rules that aren't loaded" "firewall: FAIL not loaded"
+echo "older rules, policy drop" >"$TMP/loaded"
+fails_on "older rules still loaded" "firewall: FAIL what's loaded isn't what /etc/nftables.conf says"
 mv "$TMP/unloaded" "$TMP/loaded"
+touch "$TMP/wont-load"
+fails_on "a file that won't load at the next boot" "firewall: FAIL /etc/nftables.conf doesn't load: nft: cgroupv2 path fails"
+rm "$TMP/wont-load"
 rm "$TMP/enabled"
 fails_on "a firewall that won't start at boot" "firewall at boot: FAIL"
 touch "$TMP/enabled" "$TMP/served"
 fails_on "a port in the VM served on the Mac" "no port served on the Mac: FAIL"
 rm "$TMP/served"
+touch "$TMP/curl-broken"
+fails_on "a broken curl on the Mac" "no port served on the Mac: FAIL curl"
+rm "$TMP/curl-broken"
 echo 1 >"$TMP/network-rc"
 fails_on "network checks that don't finish" "network checks: FAIL did not finish"
 
@@ -147,8 +176,21 @@ check "network: one that answers for itself fails" 4 "$(answers 1 "bash: connect
 check "network: one that times out fails" 4 "$(answers 124 "" ': FAIL no answer')"
 check "network: no other VM to try fails" 1 "$(answers 1 "bash: connect: No route to host" 'other VMs: FAIL' "")"
 
+# The tick's own question, asked as the runner.
+echo "not loaded" >"$TMP/gate"
+for rc in 0 1; do
+  echo "$rc" >"$TMP/gate-rc"
+  case $rc in 0) want="farmhand's firewall check: ok" ;; *) want="farmhand's firewall check: FAIL not loaded" ;; esac
+  check "network: the tick's firewall check exits $rc" "$want -n /usr/local/lib/farmhand/firewall-loaded" \
+    "$(bash "$TMP/network.sh" 203.0.113.7 203.0.113.9 2>&1 | grep '^farmhand') $(cat "$TMP/sudo-args" 2>/dev/null)"
+done
+
 # Two files, one set of rules: only comments and the table's name may differ.
 rules() { sed -e 's/^ *#.*//' -e "s/^table inet $2 {/table inet VM {/" "$1" | grep -v '^$'; }
 check "the same rules as mill-runner's" "$(rules "$here/../mill/vm/nftables.conf" mill)" "$(rules "$conf" runner)"
+
+mkdir -p "${gate%/*}"
+echo "exit 0" >"$gate"
+fails_on "a firewall check that isn't this checkout's" "installed $gate: FAIL"
 
 [ "$fails" -eq 0 ] || exit 1
