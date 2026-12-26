@@ -65,6 +65,15 @@ load_runner_credentials() {
   unset OP_SERVICE_ACCOUNT_TOKEN OP_TOKEN_FILE
 }
 
+# Runner mode only, and first: no tick without the VM's firewall. The runner can't read the rules, so
+# root's own check does, through the one command runner/sudoers allows. sudo failing for any reason
+# is a refusal too.
+require_firewall() {
+  local why
+  why=$(sudo -n /usr/local/lib/farmhand/firewall-loaded 2>&1) \
+    || fail "the VM's firewall isn't loaded, or can't be checked, so nothing runs (docs/runbooks/almanac-runner.md#the-firewall): $why"
+}
+
 # Runner mode only: never run against stale code, nor against anything an earlier run wrote. The
 # reset and clean come first, before anything from the checkout runs, and on every pass: the first
 # pass of a tick that pulls may be the old copy of this file, without them. .scratch/ survives: it
@@ -230,6 +239,7 @@ if [[ $source == skift && $target != */* && ! $target =~ ^[0-9a-f-]{36}$ ]]; the
 log_dir="${ALMANAC_WORK_LOG_DIR:-$HOME/.local/state/brined-almanac/almanac-work}"
 transcripts="${ALMANAC_BUDGET_TRANSCRIPTS:-$HOME/.claude/projects}"
 
+((runner)) && require_firewall
 ((runner)) && update_checkout
 ((runner)) && use_installed_gh
 ((runner)) && load_runner_credentials

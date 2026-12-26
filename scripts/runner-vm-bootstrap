@@ -54,6 +54,11 @@ in_vm() {
 served_on_mac() {
   local port=$1 addr served=''
   shift
+  # The checks below pass when curl fails, so first it has to work.
+  if ! curl -s -o /dev/null --max-time 15 http://api.github.com/; then
+    echo "no port served on the Mac: FAIL curl on the Mac can't reach GitHub, so nothing was tested"
+    return
+  fi
   orb -m "$vm" -u root runuser -u "$user" -- env -i PATH=/usr/bin:/bin \
     timeout 30 python3 -m http.server --bind 0.0.0.0 "$port" >/dev/null 2>&1 &
   for _ in $(seq 1 25); do
@@ -93,7 +98,7 @@ marketplace_for() {
 
 cat >"$steps/root.sh" <<'EOF'
 set -euo pipefail
-user=$1 firewall=$2
+user=$1 firewall=$2 gate=$3 sudoers=$4
 say() { printf '%s\n' "$*"; }
 
 if id "$user" >/dev/null 2>&1; then say "already: user $user"; else
@@ -138,7 +143,7 @@ if dpkg-query -W -f '${Status}' gh 2>/dev/null | grep -q 'install ok installed';
   say "removed: apt gh"
 fi
 
-packages=(git jq python3 tzdata coreutils curl openssl nftables 1password-cli mise)
+packages=(git jq python3 tzdata coreutils curl openssl nftables sudo 1password-cli mise)
 missing=()
 for p in "${packages[@]}"; do
   dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
@@ -163,6 +168,20 @@ systemctl enable --quiet nftables.service
 # A reload swaps the whole ruleset in one step. A restart would leave none for a moment.
 systemctl reload-or-restart nftables.service
 say "loaded: firewall"
+
+# The tick's firewall check, and the runner's leave to ask it. sudo skips a name with a dot in it, so
+# the .new file does nothing until it's checked and renamed.
+check=/usr/local/lib/farmhand/firewall-loaded
+rule=/etc/sudoers.d/farmhand-firewall
+mkdir -p "${check%/*}"
+printf '%s' "$gate" | base64 -d >"$check.new"
+chmod 755 "$check.new"
+mv "$check.new" "$check"
+printf '%s' "$sudoers" | base64 -d >"$rule.new"
+chmod 440 "$rule.new"
+visudo -cqf "$rule.new"
+mv "$rule.new" "$rule"
+say "installed: the tick's firewall check"
 EOF
 
 cat >"$steps/runner.sh" <<'EOF'
@@ -308,16 +327,20 @@ EOF
 
 cat >"$steps/verify-root.sh" <<'EOF'
 set -uo pipefail
-firewall=$1
-conf=/etc/nftables.conf
+firewall=$1 gate=$2 sudoers=$3
 line() { printf '%s: %s\n' "$1" "$2"; }
-if [ "$(stat -c '%U %a' "$conf" 2>/dev/null)" = "root 644" ] && printf '%s' "$firewall" | base64 -d | cmp -s - "$conf"; then
-  line "firewall file" ok
-else
-  line "firewall file" "FAIL $conf differs from this checkout; run the bootstrap again"
-fi
-# Not a pipe into grep -q: that kills nft early, and pipefail then calls a loaded firewall missing.
-if [[ $(nft list chain inet runner output 2>/dev/null) == *'policy drop'* ]]; then line firewall ok; else line firewall "FAIL not loaded"; fi
+installed() {
+  if [ "$(stat -c '%U %a' "$1" 2>/dev/null)" = "root $2" ] && printf '%s' "$3" | base64 -d | cmp -s - "$1"; then
+    line "installed $1" ok
+  else
+    line "installed $1" "FAIL differs from this checkout; run the bootstrap again"
+  fi
+}
+installed /etc/nftables.conf 644 "$firewall"
+installed /usr/local/lib/farmhand/firewall-loaded 755 "$gate"
+installed /etc/sudoers.d/farmhand-firewall 440 "$sudoers"
+# This checkout's check, not the installed one, which could be older.
+if why=$(printf '%s' "$gate" | base64 -d | bash); then line firewall ok; else line firewall "FAIL $why"; fi
 if systemctl is-enabled --quiet nftables.service; then line "firewall at boot" ok; else line "firewall at boot" "FAIL nftables.service is not enabled"; fi
 extra=$(cat /etc/nftables.d/*.nft 2>/dev/null | grep -v '^ *\(#.*\)\?$' | tr '\n' ';')
 [ -z "$extra" ] || line "firewall exceptions" "$extra"
@@ -346,9 +369,14 @@ for ip in host.orb.internal host.docker.internal $mac_ips; do blocked "no networ
 [ -n "$other_ips" ] || line "no network to other VMs" "FAIL no other VM is running, so nothing was tested"
 for ip in $other_ips; do blocked "no network to other VMs" "$ip"; done
 if curl -sS -o /dev/null --max-time 15 https://api.github.com/zen; then line "network to GitHub" ok; else line "network to GitHub" FAIL; fi
+# What scripts/farmhand-run asks before a tick, the same way.
+if why=$(sudo -n /usr/local/lib/farmhand/firewall-loaded 2>&1); then line "farmhand's firewall check" ok; else line "farmhand's firewall check" "FAIL $why"; fi
 EOF
 
-firewall=$(base64 <"$repo_root/runner/nftables.conf" | tr -d '\n')
+encoded() { base64 <"$repo_root/runner/$1" | tr -d '\n'; }
+firewall=$(encoded nftables.conf)
+gate=$(encoded firewall-loaded)
+sudoers=$(encoded sudoers)
 
 if ((verify)); then
   out=$(
@@ -364,7 +392,7 @@ if ((verify)); then
       other_ips=$(orb list --format json | jq -r --arg vm "$vm" '.[] | select(.name != $vm and .state == "running") | .name' \
         | while read -r name; do orb info "$name" --format json | jq -r '.ip4 // empty'; done | tr '\n' ' ')
       mac_ips=$(/sbin/ifconfig | awk '$1 == "inet" && $2 !~ /^127\./ { print $2 }' | sort -u | tr '\n' ' ')
-      in_vm root verify-root.sh "$firewall" || echo "firewall checks: FAIL did not finish"
+      in_vm root verify-root.sh "$firewall" "$gate" "$sudoers" || echo "firewall checks: FAIL did not finish"
       in_vm "$user" verify-network.sh "$mac_ips" "$other_ips" || echo "network checks: FAIL did not finish"
       vm_ip=$(orb info "$vm" --format json | jq -r '.ip4 // empty')
       # shellcheck disable=SC2086 # one address per word
@@ -430,6 +458,6 @@ env_body=$(
   printf 'OP_TOKEN_FILE="$HOME/.config/almanac-runner/op-token"\n'
 )
 
-in_vm root root.sh "$user" "$firewall"
+in_vm root root.sh "$user" "$firewall" "$gate" "$sudoers"
 in_vm "$user" runner.sh "$marketplace" "$marketplace_source" "$required_plugin" "$repo_url" "$env_body"
 echo "runner-vm-bootstrap: done. Next: scripts/runner-vm-bootstrap --verify"

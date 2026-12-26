@@ -122,6 +122,13 @@ case "\$1" in
   which) [ -x "\$gh_bin" ] && echo "\$gh_bin" || { echo "mise ERROR gh is not installed" >&2; exit 1; } ;;
 esac
 STUB
+# sudo: the firewall check root installs in the VM. It passes unless SUDO_RC says otherwise.
+cat >"$TMP/bin/sudo" <<STUB
+#!/usr/bin/env bash
+printf 'sudo %s\n' "\$*" >>"$TMP/calls"
+[ "\${SUDO_RC:-0}" = 0 ] || echo "\${SUDO_SAYS:-not loaded}"
+exit "\${SUDO_RC:-0}"
+STUB
 # The mise shim the VM's env file puts first on PATH; it logs, then runs gh. The run must never reach it.
 mkdir -p "$TMP/home/.local/share/mise/shims"
 printf '#!/usr/bin/env bash\necho "shim gh $*" >>"%s/calls"\nexec "%s/bin/gh" "$@"\n' "$TMP" "$TMP" >"$TMP/home/.local/share/mise/shims/gh"
@@ -160,7 +167,7 @@ reset() {
   mkdir -p "$TMP/transcripts"
   touch "$TMP/calls"
   rm -f "$TMP/head" "$TMP/fetches"
-  unset OP_ITEMS OP_LIST_RC MINTER_RC GH_AUTH_RC GH_ISSUES OP_RC GIT_RC GIT_FETCH_FAILS GIT_MOVES OP_CLAUDE_VALUE CLAUDE_IS_ERROR CLAUDE_LOGGED_IN
+  unset OP_ITEMS OP_LIST_RC MINTER_RC GH_AUTH_RC GH_ISSUES OP_RC GIT_RC GIT_FETCH_FAILS GIT_MOVES OP_CLAUDE_VALUE CLAUDE_IS_ERROR CLAUDE_LOGGED_IN SUDO_RC SUDO_SAYS
   if [ "${1:-0}" = 1 ]; then
     cat >"$TMP/env" <<ENV
 BRINED_ALMANAC_STATE=$TMP/state
@@ -302,6 +309,23 @@ run_wrapper --when-idle brineworks
 named=$(grep -c 'op://almanac-runner/github-pat/credential' <<<"$out" || true)
 leaked=$(grep -c "$SECRET" <<<"$out" || true)
 check "op-read-fails" "1 none 1 0" "$rc $(marker) $named $leaked"
+
+# The VM's firewall comes before everything: no fetch, no credentials, no run. sudo failing for any
+# reason (the rules are gone, or runner may not ask) is a refusal.
+reset 1
+run_wrapper --when-idle brineworks
+check "firewall-loaded" "0 marker sudo -n /usr/local/lib/farmhand/firewall-loaded" "$rc $(marker) $(head -n1 "$TMP/calls")"
+for says in "not loaded" "sudo: a password is required"; do
+  reset 1
+  export SUDO_RC=1 SUDO_SAYS=$says
+  run_wrapper --when-idle brineworks
+  check "firewall-refuses ($says)" "1 none git=0 op=0 claude=0 said=1" \
+    "$rc $(marker) git=$(called git) op=$(called op) claude=$(called claude) said=$(grep -c "firewall.*$says" <<<"$out" || true)"
+done
+reset
+export SUDO_RC=1
+run_wrapper --when-idle brineworks
+check "firewall-not-asked-on-the-mac" "0 marker 0" "$rc $(marker) $(called sudo)"
 
 reset 1
 export GIT_RC=1

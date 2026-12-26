@@ -200,6 +200,7 @@ printf 'mise %s (cwd %s)\n' "$*" "$PWD" >>"$FAKE_CASE/calls"
 [ -x "$FAKE_CASE/installs/$2" ] || exit 1
 echo "$FAKE_CASE/installs/$2"
 STUB
+printf '#!/usr/bin/env bash\n' >"$TMP/bin/sudo"
 chmod +x "$TMP/bin"/* "$TMP/skift"
 # Resolved before HOME moves, as in farmhand-run.test.sh.
 ln -s "$(python3 -c 'import sys; print(sys.executable)')" "$TMP/bin/python3"

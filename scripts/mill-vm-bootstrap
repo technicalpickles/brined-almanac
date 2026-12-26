@@ -68,6 +68,11 @@ in_vm_as_mill() {
 served_on_mac() {
   local port=$1 addr served=''
   shift
+  # The checks below pass when curl fails, so first it has to work.
+  if ! curl -s -o /dev/null --max-time 15 http://api.github.com/; then
+    echo "no port served on the Mac: FAIL curl on the Mac can't reach GitHub, so nothing was tested"
+    return
+  fi
   orb -m "$vm" -u root runuser -u "$user" -- env -i PATH=/usr/bin:/bin \
     timeout 30 python3 -m http.server --bind 0.0.0.0 "$port" >/dev/null 2>&1 &
   for _ in $(seq 1 25); do

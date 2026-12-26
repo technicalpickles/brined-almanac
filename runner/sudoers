@@ -1,0 +1,3 @@
+# /etc/sudoers.d/farmhand-firewall in the almanac-runner VM. The runner may ask whether the firewall
+# is loaded, with no arguments, and nothing else.
+runner ALL=(root) NOPASSWD: /usr/local/lib/farmhand/firewall-loaded ""
