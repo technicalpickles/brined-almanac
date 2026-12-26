@@ -717,6 +717,9 @@ func TestALineWithALoneSurrogateEscapeIsSkippedAndCounted(t *testing.T) {
 		"high before an escaped u":        escapeLine("", `\ud83d\\ude00`),
 		"after an escaped backslash":      escapeLine("", `\\\ud83d`),
 		"upper case":                      escapeLine("", `\uDFFF`),
+		"the last high":                   escapeLine("", `\udbff`),
+		"high after a pair":               escapeLine("", `\ud83d\ude00\ud83d`),
+		"high before a bare u":            escapeLine("", `\ud83dxudc00`),
 		"in a key":                        escapeLine(`"\ud800":1,`, "x"),
 		"in a nested key":                 escapeLine(`"a":[{"b\udc00":1}],`, "x"),
 		"in a value a later key replaces": escapeLine(`"a":"\ud800","a":1,`, "x"),
@@ -738,6 +741,8 @@ func TestALineWhoseSurrogateEscapesArePairedIsRead(t *testing.T) {
 		"two escaped backslashes":    escapeLine("", `\\\\ud83d`),
 		"the code units around them": escapeLine("", `\ud7ff\ue000`),
 		"U+0000":                     escapeLine("", `\u0000`),
+		"the last pair":              escapeLine("", `\udbff\udfff`),
+		"another escape then hex":    escapeLine("", `\ndc00`),
 	} {
 		result := readLines(t, line)
 
