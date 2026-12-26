@@ -37,3 +37,29 @@ select_stack() {
       ;;
   esac
 }
+
+# inside DIR PARENT: DIR, an absolute path, is PARENT or under it. -ef compares inodes, so a symlink
+# or another letter case cannot hide it.
+inside() {
+  local dir=$1
+  while [[ ! $dir -ef $2 ]]; do
+    [[ $dir != / ]] || return 1
+    dir=$(dirname "$dir")
+  done
+}
+
+# shares_rust_state DIR RUST_DIR...: the Go state dir DIR, or its backups dir, is one of these Rust
+# state dirs or its backups dir, or is inside one. Both stacks name a day's dump almanac-<date>.sql,
+# so one would take the other's for its own.
+shares_rust_state() {
+  local own=$1 dir rust
+  shift
+  for dir in "$own" "$own/backups"; do
+    [[ -d $dir ]] || continue
+    dir=$(cd "$dir" && pwd -P)
+    for rust in "$@"; do
+      if inside "$dir" "$rust" || inside "$dir" "$rust/backups"; then return 0; fi
+    done
+  done
+  return 1
+}

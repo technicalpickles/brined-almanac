@@ -18,7 +18,11 @@ esac
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 unset COMPOSE_PROJECT_NAME
+# shellcheck source=scripts/stacks.sh
+source scripts/stacks.sh
+select_stack go
 for name in GITHUB_TOKEN GITHUB_ALERTS_TOKEN TIERS_SHA256 TASKCHAMPION_CLIENT_ID TASKCHAMPION_ENCRYPTION_SECRET BUGSINK_DSN BUGSINK_API_TOKEN; do
   export "BRINED_ALMANAC_$name=unused"
 done
-exec docker compose -f compose.go.prod.yaml "$@"
+# -p, because a .env here or COMPOSE_ENV_FILES could name another project, such as the Rust stack's.
+exec docker compose -f "$stack_file" -p "$stack_project" "$@"

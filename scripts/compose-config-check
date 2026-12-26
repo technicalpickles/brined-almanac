@@ -120,6 +120,9 @@ problems=$(jq -r --argjson rust "$rust" --arg state "$(cd "$tmp" && pwd)" '
       and .services.db.environment.POSTGRES_USER == "brined_almanac_go" and .services.db.environment.POSTGRES_DB == "brined_almanac_go"
       and .services.backup.environment.PGUSER == "brined_almanac_go" and .services.backup.environment.PGDATABASE == "brined_almanac_go"),
     expect("db is healthy before a new volume is ready, since it is not asked over TCP"; .services.db.healthcheck.test | index("-h") != null and index("127.0.0.1") != null),
+    expect("a service does not restart unless stopped"; all(.services[]; .restart == "unless-stopped")),
+    expect("almanac or backup does not wait for a healthy db"; all($a, .services.backup; .depends_on.db.condition == "service_healthy")),
+    expect("the almanac healthcheck does not ask its own /healthz"; $a.healthcheck.test == ["CMD", "curl", "-fsS", "http://127.0.0.1:8790/healthz"]),
     expect("the almanac gets less than 31s to stop"; $a.stop_grace_period == "45s"),
     ((($r.environment | keys) - $from_prod_env - $its_own)[] | select($a.environment[.] != $r.environment[.]) | "the almanac does not get \(.) as Rust does"),
     expect("the almanac does not mount the container paths Rust does"; ([$a.volumes[].target] | sort) == ([$r.volumes[].target] | sort)),
@@ -140,5 +143,29 @@ check_placeholders
 for name in "${guarded[@]}"; do
   expect_guard_failure "$name"
 done
+
+# With neither state dir set, each stack's files come from its own default dir under HOME. The two
+# prod.env files differ, so the address says which one was read. docker finds its plugins through HOME.
+share=$tmp/home/.local/share
+mkdir -p "$share/brined-almanac" "$share/brined-almanac-go"
+printf 'SKIFT_ADDRESS=https://rust.invalid\n' >"$share/brined-almanac/prod.env"
+printf 'SKIFT_ADDRESS=https://go.invalid\n' >"$share/brined-almanac-go/prod.env"
+defaults=$(
+  docker_config=${DOCKER_CONFIG:-$HOME/.docker}
+  unset BRINED_ALMANAC_STATE BRINED_ALMANAC_GO_STATE
+  for name in "${guarded[@]}"; do export "BRINED_ALMANAC_$name=x"; done
+  HOME=$tmp/home DOCKER_CONFIG=$docker_config docker compose -f "$file" config --format json |
+    jq -r --arg share "$(cd "$share" && pwd)/" '.services | .almanac.environment.SKIFT_ADDRESS,
+      (.almanac.volumes + .backup.volumes | .[] | select(.type == "bind") | "\(.target) \(.source | ltrimstr($share))")'
+)
+want='https://go.invalid
+/transcripts brined-almanac/transcripts
+/host-state brined-almanac/host-state
+/etc/brined-almanac/tiers.toml brined-almanac-go/tiers.toml
+/backups brined-almanac-go/backups'
+[[ $defaults == "$want" ]] || {
+  printf 'compose-config-check: compose.go.prod.yaml by default reads:\n%s\nwant:\n%s\n' "$defaults" "$want" >&2
+  exit 1
+}
 
 echo "compose-config-check: ok"

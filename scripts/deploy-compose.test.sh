@@ -190,13 +190,29 @@ check "go throwaway: Go prod's volume is refused" "volume brined-almanac-go-prod
   "$(go_throwaway_guard "${go_good/$'\n  pgdata:\n'/$'\n  pgdata: { name: brined-almanac-go-prod_pgdata }\n'}" "$skift")"
 check "go throwaway: a tasks side outside the project is refused" \
   "SKIFT_ADDRESS is not a service in the compose file, so the daemon would file to it" "$(go_throwaway_guard "$go_good" 'SKIFT_ADDRESS=https://skift.example.net\n')"
+check "go throwaway: api.github.com is the container itself" "api.github.com=127.0.0.1" \
+  "$(env BRINED_ALMANAC_GO_STATE="$go_state" BRINED_ALMANAC_STATE="$go_state" \
+    BRINED_ALMANAC_GITHUB_TOKEN=x BRINED_ALMANAC_GITHUB_ALERTS_TOKEN=x BRINED_ALMANAC_TIERS_SHA256=x BRINED_ALMANAC_TASKCHAMPION_CLIENT_ID=x \
+    BRINED_ALMANAC_TASKCHAMPION_ENCRYPTION_SECRET=x BRINED_ALMANAC_BUGSINK_DSN=x BRINED_ALMANAC_BUGSINK_API_TOKEN=x \
+    docker compose -f compose.go.throwaway.yaml -p drill config --format json | jq -r '.services.almanac.extra_hosts[]?')"
 check "go throwaway: has every service Go prod has" "$(services compose.go.prod.yaml)" "$(services compose.go.throwaway.yaml)"
 check "go throwaway: the service list was read" "almanac backup db" "$(services compose.go.prod.yaml)"
 
 # scripts/go-prod fills in the placeholders, and creates no container that would hold them.
-for c in up create run; do
+: >"$tmp/docker-refused.log"
+for c in up create run watch scale; do
   check "go-prod $c: refused" 2 "$(PATH="$tmp/bin:$PATH" scripts/go-prod "$c" >/dev/null 2>&1; echo $?)"
 done
+# A flag before the command is compose's own, and its last -p would win.
+for c in '-p brined-almanac-prod stop' '--project-name=brined-almanac-prod stop' '-f compose.prod.yaml stop' '-- stop' ''; do
+  # shellcheck disable=SC2086
+  check "go-prod [$c]: refused" 2 "$(PATH="$tmp/bin:$PATH" scripts/go-prod $c >/dev/null 2>&1; echo $?)"
+done
+check "go-prod: a refusal calls no docker" "0" "$(wc -l <"$tmp/docker-refused.log" | tr -d ' ')"
+# An env file that compose reads by itself, as it reads .env.
+printf 'COMPOSE_PROJECT_NAME=brined-almanac-prod\n' >"$tmp/dotenv"
+check "go-prod: renders Go's project, whatever compose's env file says" brined-almanac-go-prod \
+  "$(PATH="$tmp/bin:$PATH" COMPOSE_ENV_FILES="$tmp/dotenv" BRINED_ALMANAC_GO_STATE="$go_state" BRINED_ALMANAC_STATE="$tmp/state" scripts/go-prod config --format json | jq -r .name)"
 check "go-prod: renders Go's project, whatever COMPOSE_PROJECT_NAME says" brined-almanac-go-prod \
   "$(PATH="$tmp/bin:$PATH" COMPOSE_PROJECT_NAME=dev BRINED_ALMANAC_GO_STATE="$go_state" BRINED_ALMANAC_STATE="$tmp/state" scripts/go-prod config --format json | jq -r .name)"
 
