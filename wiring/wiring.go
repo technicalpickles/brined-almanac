@@ -301,6 +301,16 @@ func AlertsClientFrom(env Env) brine.AlertsClient {
 	return brine.AlertsClient{Client: securityalerts.NewClient(api, github.Token(token), github.ReadOnly())}
 }
 
+// OpenNodesFrom is the scan's view of skift when tasks go there, and none otherwise.
+func OpenNodesFrom(choice Choice) brine.OpenNodes {
+	if route, ok := choice.(Route); ok {
+		if tasks, ok := route.Tasks.(SkiftTasks); ok {
+			return brine.OpenNodes{Client: skift.NewClient(tasks.Address)}
+		}
+	}
+	return brine.OpenNodes{}
+}
+
 // BugsinkClientFrom is the shipper for BUGSINK_DSN, or none when it is unset. The error never
 // carries the DSN, which holds a key.
 func BugsinkClientFrom(env Env, live bool) (brine.BugsinkClient, error) {
@@ -389,6 +399,7 @@ func Providers(env Env, switches runtime.Switches) (*providers.Set, error) {
 	providers.Provide(set, hosts)
 	providers.Provide(set, brine.HostReportsFrom(func(name string) string { value, _ := env(name); return value }, live))
 	providers.Provide(set, AlertsClientFrom(env))
+	providers.Provide(set, OpenNodesFrom(choice))
 	providers.Provide(set, client)
 	providers.Provide(set, reader)
 	providers.Provide(set, brine.Transcripts{Dir: transcripts})

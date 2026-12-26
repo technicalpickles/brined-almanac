@@ -8,6 +8,7 @@ package transcript
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,7 +20,9 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/ivy/almanac/hostile"
@@ -42,6 +45,8 @@ type Read struct {
 type Skipped struct {
 	NotJSON uint64
 	Undated uint64
+	// NoID counts failed results with no string id, which cannot be told apart from a repeat.
+	NoID uint64
 }
 
 // ToolError is one failed tool call.
@@ -76,41 +81,85 @@ func surfaceOf(name string) hostile.Slug {
 	return hostile.MustParseSlug(found)
 }
 
-// At is an ISO 8601 timestamp that starts with a calendar day.
+// At is an RFC 3339 timestamp in UTC, spelled YYYY-MM-DDTHH:MM:SS[.f]Z with the fraction cut of
+// its trailing zeros. One instant has one spelling, so equality and Compare follow the instant,
+// and the text holds only characters a hostile.Slug accepts.
 type At struct{ text string }
 
-// ParseAt accepts text whose first 11 bytes are a day and a T.
+// atMaxLen is the longest accepted timestamp: seconds, nine fraction digits and a +HH:MM offset.
+const atMaxLen = 19 + 10 + 6
+
+// timestamp is the only shape accepted: a full date, T, time, an optional fraction of 1 to 9
+// digits, and Z or an offset, nothing more. ParseAt checks the ranges.
+var timestamp = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?(?:Z|([+-])([0-9]{2}):([0-9]{2}))$`)
+
+// ParseAt is a timestamp with a full date, time and zone, an offset converted to Z. It accepts
+// what Rust's At::parse accepts, which is not what time.Parse accepts: a leap second is kept, as
+// the last nanosecond before it, where UTC has one, and an offset stops at 23:59.
 func ParseAt(raw string) (At, bool) {
-	if len(raw) < 11 {
+	if len(raw) > atMaxLen {
 		return At{}, false
 	}
-	for i := range 11 {
-		c := raw[i]
-		switch i {
-		case 4, 7:
-			if c != '-' {
-				return At{}, false
-			}
-		case 10:
-			if c != 'T' {
-				return At{}, false
-			}
-		default:
-			if c < '0' || c > '9' {
-				return At{}, false
-			}
-		}
+	m := timestamp.FindStringSubmatch(raw)
+	if m == nil {
+		return At{}, false
 	}
-	return At{text: raw}, true
+	// The pattern allows only digits, so an empty group, for no offset, is the one failure.
+	number := func(i int) int {
+		n, _ := strconv.Atoi(m[i])
+		return n
+	}
+	year, month, day := number(1), time.Month(number(2)), number(3)
+	hour, minute, second := number(4), number(5), number(6)
+	offsetHour, offsetMinute := number(9), number(10)
+	if hour > 23 || minute > 59 || second > 60 || offsetHour > 23 || offsetMinute > 59 {
+		return At{}, false
+	}
+	nanos, _ := strconv.Atoi((m[7] + "000000000")[:9])
+	leap := second == 60
+	if leap {
+		second, nanos = 59, 999_999_999
+	}
+	local := time.Date(year, month, day, hour, minute, second, nanos, time.UTC)
+	// time.Date carries an impossible day or month into the next, so it has to come back as given.
+	if local.Month() != month || local.Day() != day {
+		return At{}, false
+	}
+	offset := time.Duration(offsetHour)*time.Hour + time.Duration(offsetMinute)*time.Minute
+	if m[8] == "-" {
+		offset = -offset
+	}
+	at := local.Add(-offset)
+	if at.Year() < 0 || at.Year() > 9999 {
+		return At{}, false
+	}
+	// UTC has a leap second only at the end of a month.
+	if leap && (at.Hour() != 23 || at.Minute() != 59 || at.Second() != 59 || at.AddDate(0, 0, 1).Day() != 1) {
+		return At{}, false
+	}
+	return At{text: at.Format("2006-01-02T15:04:05.999999999Z")}, true
 }
 
-// Day is the calendar day the timestamp starts with.
+// Day is the calendar day, in UTC.
 func (a At) Day() hostile.Slug { return hostile.MustParseSlug(a.text[:10]) }
 
 func (a At) String() string { return a.text }
 
-// Before reports whether a sorts earlier than b as text.
-func (a At) Before(b At) bool { return a.text < b.text }
+// Compare orders by instant. Comparing the whole text would put 10:00:00.5Z before 10:00:00Z.
+func (a At) Compare(b At) int {
+	second, fraction := a.parts()
+	otherSecond, otherFraction := b.parts()
+	return cmp.Or(strings.Compare(second, otherSecond), strings.Compare(fraction, otherFraction))
+}
+
+// Before reports whether a is the earlier instant.
+func (a At) Before(b At) bool { return a.Compare(b) < 0 }
+
+// parts is the second, and the fraction digits, which have no trailing zero, so digit order is
+// numeric order.
+func (a At) parts() (second, fraction string) {
+	return a.text[:19], strings.Trim(a.text[19:], ".Z")
+}
 
 // Sample is error text from a transcript. It is hostile, so it prints as a placeholder and the
 // only ways out are a question about it (hostile.Narrow on Hostile) or a bounded excerpt.
@@ -233,7 +282,11 @@ func ReadDir(dir string) (Read, error) {
 				continue
 			}
 			id, ok := get(ev, "id").(string)
-			if !ok || seen[id] {
+			if !ok {
+				skipped.NoID++
+				continue
+			}
+			if seen[id] {
 				continue
 			}
 			seen[id] = true
@@ -267,10 +320,7 @@ func ReadDir(dir string) (Read, error) {
 	}
 
 	slices.SortStableFunc(found, func(a, b ToolError) int {
-		if c := strings.Compare(a.At.text, b.At.text); c != 0 {
-			return c
-		}
-		return strings.Compare(a.ID, b.ID)
+		return cmp.Or(a.At.Compare(b.At), strings.Compare(a.ID, b.ID))
 	})
 	return Read{Errors: found, Skipped: skipped}, nil
 }
