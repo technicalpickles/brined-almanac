@@ -119,7 +119,9 @@ Nothing here schedules a cutover. This section records what a cutover onto a fre
 
 `.scratch/cutover-proof.sh` (not committed, since `.scratch` is ignored) runs every SQL statement and pipe below against two throwaway Postgres 17 containers. Rust's schema comes from the pinned crate's migrations, and Go's from the Go binary's own `check`. Its checks are named after the step slugs below. It never touches prod, and it runs neither side's backfill, which needs prod's tokens, so it stands in for the two dry runs with hand-inserted rows.
 
-Rust stays live through steps 1 and 2, so a failed gate leaves prod running. Step 7 is the point of no return. Before it, roll back by starting Rust again with the runbook's `start almanac` and dropping the Go database. After it, Go files work that Rust's `seen` does not hold, so starting Rust again would file it a second time, and this plan has no rollback for that. The shell helpers name the containers. Rust's prod database is not published to the host ([ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so every command goes through `docker exec`. `brined-almanac-prod-db-1` is the container the runbook uses. `brined-almanac-go-prod-db-1` is the database of `compose.go.prod.yaml`, which [runbooks/go-prod.md](runbooks/go-prod.md) deploys.
+Steps 3 to 7 are now one command, `mise run switch -- --to go`, and `mise run switch -- --to rust` is the way back. [runbooks/go-prod.md](runbooks/go-prod.md#switch) has the commands to run. Use the script and not the steps, which stay here for the reasons behind them. Rust stays live through steps 1 and 2, so a failed gate leaves prod running.
+
+The shell helpers name the containers. Rust's prod database is not published to the host ([ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so every command goes through `docker exec`. `brined-almanac-prod-db-1` is the container the runbook uses. `brined-almanac-go-prod-db-1` is the database of `compose.go.prod.yaml`, which [runbooks/go-prod.md](runbooks/go-prod.md) deploys.
 
 ```sh
 rustdb() { docker exec -i brined-almanac-prod-db-1 psql -X -q -v ON_ERROR_STOP=1 -U almanac almanac "$@"; }
@@ -202,7 +204,7 @@ copy_seen() {
 
    `GREATEST` makes a rerun safe and never moves Go's sequence back. The proof sets Rust to 41 and gets 1041 on Go twice, then 1042 from Go's next `nextval`, and leaves a Go sequence already at 5000 at 5000. With `GREATEST` removed, that last check fails (measured). This avoids the #34 drop at cutover. It does not cover a later restore from a dump, which still needs #34.
 
-5. **Copy Rust's `seen` rows into the Go store** (`copy-seen`). The two `seen` tables match column for column (`almanac`, `source`, `delivery_id`, `seen_at`), with no workflow column (read from both migrations). One command does the first copy and every rerun, through a pipe, so no file is left on either container:
+5. **Copy Rust's `seen`, `runs` and applied `outbox` rows into the Go store** (`copy-seen`). The two `seen` tables match column for column (`almanac`, `source`, `delivery_id`, `seen_at`), with no workflow column (read from both migrations). One command does the first copy and every rerun, through a pipe, so no file is left on either container:
 
    ```sh
    copy_seen rustdb godb
@@ -210,7 +212,11 @@ copy_seen() {
    diff <(rustdb -At -c "$q") <(godb -At -c "$q") && echo "seen copied"
    ```
 
-   Run the check before Go starts, since Go adds rows from then on. In the proof, an id with commas, double quotes and a backslash, and one with a newline, arrive byte-identical. A rerun adds nothing, and a row added to Rust between runs arrives on the next one. Without `ON CONFLICT DO NOTHING` the rerun fails on `seen_pkey` (all measured). No `runs`, `outbox`, `ledger`, `pending` or `tripped` row crosses over, so this is still a fresh store, and no workflow name crosses.
+   Run the check before Go starts, since Go adds rows from then on. In the proof, an id with commas, double quotes and a backslash, and one with a newline, arrive byte-identical. A rerun adds nothing, and a row added to Rust between runs arrives on the next one. Without `ON CONFLICT DO NOTHING` the rerun fails on `seen_pkey` (all measured).
+
+   An earlier version of this step said that no `runs` or `outbox` row crosses. That was wrong. To close a task, both sides look for the applied filing in `outbox`, joined to its run by workflow and outage. With neither copied, Go finds no key, records the resolve as applied, and the task Rust filed stays open for good (measured). So all of Rust's live `runs` cross, and the `outbox` rows that are `applied`. Go generates `runs.id` from `seq`, so the copy leaves `id` out on the way to Go and includes it on the way back. `pending`, `would-apply` and `failed` rows, `ledger`, `tripped` and `run_subjects` do not cross. [runbooks/go-prod.md](runbooks/go-prod.md#what-does-not-cross) says what becomes of them.
+
+   Go's database is a new one, not the one the read-only week wrote to. That one already has runs with ids that Rust also gave out.
 
 6. **Keep the Bugsink cursor.** `BUGSINK_CURSOR` is a file, not the store. Mount the same volume or copy the file. A missing cursor resends history. Bugsink drops a repeated event id, and both sides derive it the same way, so this wastes work but should not duplicate, as long as Bugsink still keeps the old events (inferred).
 
@@ -224,7 +230,7 @@ copy_seen() {
    done
    ```
 
-7. **Start Go live.** This is the point of no return. Rust stays stopped. Go defaults to a read-only dry run (porting-plan row 13, [ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so set `ALMANAC_MODE=live` and `ALMANAC_READ_ONLY=0` in its `prod.env` and run `mise run deploy -- --go`, as in [runbooks/go-prod.md](runbooks/go-prod.md#go-live). Deploy refuses while Rust's `almanac` runs. Leave Rust's `puller` running, since Go reads what it writes.
+7. **Start Go live.** Rust stays stopped. From here Go files work that Rust's `seen` does not hold, so starting Rust by hand would file it again. The switch back carries it. Go defaults to a read-only dry run (porting-plan row 13, [ADR 0002](adrs/0002-own-ports-and-database-for-the-go-port.md)), so set `ALMANAC_MODE=live` and `ALMANAC_READ_ONLY=0` in its `prod.env` and run `mise run deploy -- --go`, as in [runbooks/go-prod.md](runbooks/go-prod.md#go-live). Deploy refuses while Rust's `almanac` runs. Leave Rust's `puller` running, since Go reads what it writes.
 
 ### Read-only queries Josh runs for the sizes
 

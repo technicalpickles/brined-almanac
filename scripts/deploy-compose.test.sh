@@ -30,11 +30,10 @@ check "tag set: both images take it" "brined-almanac:abc1234 brined-almanac-pull
 
 # The mode guard asks compose what ALMANAC_MODE the almanac gets, so it agrees with compose's
 # env_file dialect, and so does the tasks-address check. Runs the real deploy against the real
-# compose file: --rollback skips the clean tree check, and a stub op that refuses the tiers.toml
-# fetch stops it right after the guards, so a refusal names ALMANAC_MODE or the tasks address and a
-# pass reaches the fetch. A docker shim lets only `compose ... config` through to the real docker;
-# any other call is logged and fails, so the test cannot touch the stack if the stub op ever stops
-# stopping the deploy first.
+# compose file: --rollback skips the clean tree check. A docker shim lets only `compose ... config`
+# through to the real docker; any other call is logged and fails, so the test cannot touch the
+# stack. A refusal names ALMANAC_MODE or the tasks address, and a pass reaches the docker ps that
+# looks for a live Go almanac. A stub op refuses the tiers.toml fetch, for the runs that get there.
 mkdir -p "$tmp/bin" "$tmp/state/transcripts"
 : >"$tmp/state/known_hosts"
 printf '#!/bin/sh\nexit 1\n' >"$tmp/bin/op"
@@ -59,7 +58,8 @@ mode_guard() {
     echo refused
   elif [[ $err == *"no TASKCHAMPION_SYNC_URL or SKIFT_ADDRESS"* ]]; then
     echo no-address
-  elif [[ $err == *"could not fetch tiers.toml"* ]]; then
+  # The shim answers no docker call but compose config, so a run past these guards stops at the Go check.
+  elif [[ $err == *"could not say whether a live Go almanac is running"* ]]; then
     echo passed
   else
     echo "other: $err"
@@ -86,7 +86,8 @@ for a in '' 'SKIFT_ADDRESS=\n' 'SKIFT_ADDRESS=x\nSKIFT_ADDRESS=\n' '#SKIFT_ADDRE
   check "address [$a]: refused" no-address "$(mode_guard 'ALMANAC_MODE=live\n' "$a")"
 done
 
-check "the docker shim refused nothing: no docker call but compose config" "0" "$(wc -l <"$tmp/docker-refused.log" | tr -d ' ')"
+check "the docker shim refused only the passing runs' docker ps" "15 15" \
+  "$(wc -l <"$tmp/docker-refused.log" | tr -d ' ') $(grep -c '^docker ps -q --filter ' "$tmp/docker-refused.log")"
 
 # A throwaway deploy checks what compose would start. These run the real deploy on the real
 # compose.throwaway.yaml and on edited copies, through the same shim. --rollback builds nothing,

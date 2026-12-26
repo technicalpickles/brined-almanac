@@ -36,7 +36,10 @@ case "\$*" in
       services: {skift: {}, almanac: {environment: {SKIFT_ADDRESS: "http://skift:8080"}, volumes: [{type: "bind", source: (\$s + "/transcripts")}]}},
       volumes: {pgdata: {name: (\$p + "_pgdata")}}}' ;;
   *" exec -T almanac curl "*) [ -z "\${HEALTHZ_FAIL:-}" ] || exit 22; echo ok ;;
+  # Which almanacs run: GO_RUNNING is the ALMANAC settings of the running Go one.
+  "ps -q --filter label=com.docker.compose.project=brined-almanac-go-prod "*) [ -z "\${PS_FAIL:-}" ] || exit 1; [ -z "\${GO_RUNNING:-}" ] || echo go123 ;;
   "ps -q --filter "*) [ -z "\${PS_FAIL:-}" ] || exit 1; [ -z "\${RUST_RUNNING:-}" ] || echo rust123 ;;
+  "inspect --format "*" go123") [ "\$GO_RUNNING" != live ] || echo xx ;;
   "image inspect --format {{.Id}} brined-almanac-go:prod") [ -n "\${PROD_ID:-}" ] || exit 1; echo "\$PROD_ID" ;;
   *" config --format json almanac")
     grep -E '^[A-Z_]+=' "\$BRINED_ALMANAC_STATE/prod.env" |
@@ -195,6 +198,39 @@ check "mode missing: refused, says missing" "1 0 1" "$rc $(acted) $(grep -c 'is 
 state
 run_deploy
 check "mode: deploy asks compose for the almanac's environment" "1" "$(called '^docker compose -f compose.prod.yaml config --format json almanac ')"
+
+# One live almanac at a time: Rust's deploy looks for a live Go one as Go's looks for Rust's.
+state
+export GO_RUNNING=live
+run_deploy
+check "beside a live Go almanac: refused before a build" "1 0 1" "$rc $(called '^docker build') $(grep -c 'file everything twice' "$TMP/err" || true)"
+run_deploy --rollback abc1234
+check "rollback beside a live Go almanac: refused before up" "1 0" "$rc $(called ' up -d')"
+export GO_RUNNING=read-only
+run_deploy
+check "beside a read-only Go almanac: deploys" "0" "$rc"
+unset GO_RUNNING
+export PS_FAIL=1
+run_deploy
+check "docker cannot say whether Go runs live: refused" "1 0" "$rc $(called '^docker build')"
+unset PS_FAIL
+state
+run_deploy
+check "asked again after the build, right before the up" "ask build ask up " \
+  "$(sed -n -e 's/^docker ps -q --filter label=com.docker.compose.project=brined-almanac-go-prod.*/ask/p' -e 's/^docker build.*/build/p' -e 's/^docker compose.* up -d --wait.*/up/p' "$LOG" | uniq | tr '\n' ' ')"
+# A Go that is meant to be live and is down is still the one that holds what was filed.
+for live in go switching-to-go switching-to-rust golang; do
+  state
+  echo "$live 20261228t010203z" >"$STATE_DIR/live-stack"
+  run_deploy
+  check "live-stack [$live]: refused before a build, and names the way back" "1 0 1" "$rc $(called '^docker build') $(grep -c 'scripts/switch --to rust' "$TMP/err" || true)"
+done
+run_deploy --db-only
+check "live-stack [golang]: the db alone still comes up, since it files nothing" "0" "$rc"
+state
+echo rust >"$STATE_DIR/live-stack"
+run_deploy
+check "live-stack [rust]: deploys" "0" "$rc"
 
 # deploy-promote-after-healthy
 state
@@ -609,7 +645,20 @@ go_state 'ALMANAC_MODE=live'
 run_deploy --go
 check "go: a mode copied from Rust's prod.env stays read-only" "0 1" "$rc $(grep -c 'read-only dry run' "$TMP/out" || true)"
 
+# A Go stack nobody switched to has a store that never heard of what Rust filed.
+for live in '' rust switching-to-go switching-to-rust; do
+  go_state 'ALMANAC_MODE=live' 'ALMANAC_READ_ONLY=0'
+  [ -z "$live" ] || echo "$live" >"$RUST_STATE/live-stack"
+  run_deploy --go
+  check "go live, live-stack [$live]: refused before a build, and names the switch" "1 0 1" "$rc $(called '^docker build') $(grep -c 'scripts/switch --to go' "$TMP/err" || true)"
+done
+go_state
+echo rust >"$RUST_STATE/live-stack"
+run_deploy --go
+check "go read-only, live-stack [rust]: deploys" "0" "$rc"
+
 go_state 'ALMANAC_MODE=live' 'ALMANAC_READ_ONLY=0'
+echo go >"$RUST_STATE/live-stack"
 run_deploy --go
 check "go: live needs both settings, and says so" "0 1 0" "$rc $(grep -c 'deploy: LIVE' "$TMP/out" || true) $(grep -c 'read-only dry run' "$TMP/out" || true)"
 check "go live: asked whether Rust's almanac runs" "1" \

@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-# The two prod stacks, sourced by scripts/deploy, scripts/restore and scripts/restore-drill.
+# The two prod stacks, sourced by scripts/deploy, scripts/restore, scripts/restore-drill and
+# scripts/switch.
 # select_stack rust|go sets what differs between them, as stack_* variables.
 # shellcheck disable=SC2034
 select_stack() {
@@ -36,4 +37,38 @@ select_stack() {
       stack_migration_sql='select coalesce(max(version_id), 0) from store_schema_version where is_applied'
       ;;
   esac
+}
+
+# inside DIR PARENT: DIR, an absolute path, is PARENT or under it. -ef compares inodes, so a symlink
+# or another letter case cannot hide it.
+inside() {
+  local dir=$1
+  while [[ ! $dir -ef $2 ]]; do
+    [[ $dir != / ]] || return 1
+    dir=$(dirname "$dir")
+  done
+}
+
+# live_stack RUST-STATE-DIR: which stack is meant to file for real. scripts/switch writes it to
+# live-stack there, as rust, go, or switching-to-<one> and the switch's id. No file means rust.
+live_stack() {
+  local live=''
+  if [[ -e $1/live-stack ]]; then
+    read -r live _ <"$1/live-stack" || true
+    echo "${live:-unreadable}"
+  else
+    echo rust
+  fi
+}
+
+# live_go PROJECT: prints the id of a running Go almanac that files for real, and nothing for one
+# that is a read-only dry run. The template prints an x per setting, never the environment, which
+# holds the tokens. Fails when docker cannot say.
+live_go() {
+  local id marks
+  for id in $(docker ps -q --filter "label=com.docker.compose.project=$1" --filter label=com.docker.compose.service=almanac || echo failed); do
+    [[ $id != failed ]] || return 1
+    marks=$(docker inspect --format '{{range .Config.Env}}{{if or (eq . "ALMANAC_MODE=live") (eq . "ALMANAC_READ_ONLY=0")}}x{{end}}{{end}}' "$id") || return 1
+    [[ $marks != xx ]] || echo "$id"
+  done
 }

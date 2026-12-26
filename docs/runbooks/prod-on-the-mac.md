@@ -883,6 +883,10 @@ checks/stack-health
 Each prints one status line. The exit code is 0 OK, 1 warning, 2 critical, 3
 unknown.
 
+`stack-health` checks the stack that is meant to be live. After
+[a switch to Go](go-prod.md#switch) that is Go's three services and this
+stack's puller, and it goes critical if this stack's `almanac` runs beside them.
+
 Run the collector by hand:
 
 ```sh

@@ -134,16 +134,6 @@ refuse_throwaway() {
   exit 1
 }
 
-# inside DIR PARENT: DIR, an absolute path, is PARENT or under it. -ef compares inodes, so a symlink
-# or another letter case cannot hide it.
-inside() {
-  local dir=$1
-  while [[ ! $dir -ef $2 ]]; do
-    [[ $dir != / ]] || return 1
-    dir=$(dirname "$dir")
-  done
-}
-
 if ((throwaway)); then
   project=${BRINED_ALMANAC_COMPOSE_PROJECT:-}
   file=${BRINED_ALMANAC_COMPOSE_FILE:-}
@@ -289,6 +279,25 @@ if [[ $stack == rust ]]; then
     echo "deploy: $STATE/prod.env gives the almanac no TASKCHAMPION_SYNC_URL or SKIFT_ADDRESS with a value; see $runbook" >&2
     exit 1
   fi
+
+  # The Rust almanac is always live, so this is asked again right before the up. --db-only starts none.
+  refuse_beside_go() {
+    local go_running live
+    if ! go_running=$(live_go brined-almanac-go-prod); then
+      echo "deploy: docker could not say whether a live Go almanac is running, and two live ones file everything twice" >&2
+      exit 1
+    fi
+    if [[ -n $go_running ]]; then
+      echo "deploy: the Go almanac is running live, and two live ones file everything twice; go back with scripts/switch --to rust, which stops it and brings back what it filed" >&2
+      exit 1
+    fi
+    live=$(live_stack "$STATE")
+    if [[ $live != rust ]]; then
+      echo "deploy: $STATE/live-stack says $live, so this store does not hold all that was filed, and starting on it files some of it twice; go back with scripts/switch --to rust, see docs/runbooks/go-prod.md, section Switch" >&2
+      exit 1
+    fi
+  }
+  ((throwaway || db_only)) || refuse_beside_go
 else
   # Go writes nothing unless ALMANAC_MODE is live and ALMANAC_READ_ONLY is 0. Anything between the two
   # is a run that someone meant to be live, or meant not to be, so it is refused.
@@ -303,7 +312,12 @@ else
         exit 1
       fi
       if [[ -n $rust_running ]]; then
-        echo "deploy: the Rust almanac is running, and two live ones file everything twice; follow the cutover in docs/go-port-parity-plan.md, which stops it first" >&2
+        echo "deploy: the Rust almanac is running, and two live ones file everything twice; use scripts/switch --to go, which stops it and copies what it filed" >&2
+        exit 1
+      fi
+      live=$(live_stack "$pulled")
+      if [[ $live != go ]]; then
+        echo "deploy: $pulled/live-stack says ${live}, not go, so this store does not hold what the Rust one filed, and going live on it files all of that again; use scripts/switch --to go, see $runbook, section Switch" >&2
         exit 1
       fi
     fi
@@ -459,6 +473,7 @@ up_then_promote() {
     back="Fix forward, or run scripts/deploy${stack_flag:+ $stack_flag} --rollback ${earlier:-<earlier sha, from docker images $stack_image>}"
   fi
   save_daemon_logs
+  [[ $stack != rust ]] || ((throwaway)) || refuse_beside_go
   waiting "${via_op}docker compose up --wait, until every service is healthy"
   if ! with_secrets docker compose "${compose_args[@]}" up -d --wait; then
     echo "deploy: up --wait failed on $tag, so :prod stays on $stays, but containers may already be on $tag; read the logs as in $runbook, section When it breaks. $back" >&2

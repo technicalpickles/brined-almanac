@@ -13,7 +13,7 @@ The repository is `~/github.com/technicalpickles/brinestead`. Paths below that s
 
 | Question | Read |
 | --- | --- |
-| Is almanac up and scanning | `docker ps` for the four `brined-almanac-prod-*` containers, then `docker logs brined-almanac-prod-almanac-1 2>&1 \| grep -E 'scheduled scan finished\|ERROR' \| tail -5`. A scan is due every 15 minutes. |
+| Is almanac up and scanning | `checks/stack-health`, which follows the live stack. `live-stack` in `~/.local/share/brined-almanac` says `go` after the switch to Go, and then the log to read is `brined-almanac-go-prod-almanac-1`'s. Until then `docker ps` for the four `brined-almanac-prod-*` containers, then `docker logs brined-almanac-prod-almanac-1 2>&1 \| grep -E 'scheduled scan finished\|ERROR' \| tail -5`. A scan is due every 15 minutes. |
 | What it filed to skift | `skift node list -l almanac --status open --page-size 200 -o json`, keeping nodes with an `almanac-key:` label. The plain `almanac` label is also on hand-written tasks. |
 | What it filed to GitHub | `gh issue list -R technicalpickles/<repo> --label almanac --state open`, for `brineworks` and `pickleclaw`. |
 | Has farmhand worked a report | `~/.local/state/brined-almanac/almanac-work/.awaiting-<repo>`, JSON with one entry per open report that has a comment: `number`, `latest_comment_at`, `hold`, `url`. |
